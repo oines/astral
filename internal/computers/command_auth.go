@@ -113,6 +113,7 @@ func (h *Hub) ReconcileAgentCommands(ctx context.Context, agentID string) {
 	for _, credential := range revoked {
 		credential.cancel()
 	}
+	h.NotifySkills()
 }
 
 // commandRequest derives authority from the Server's credential record. The

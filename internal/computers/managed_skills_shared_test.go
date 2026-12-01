@@ -17,7 +17,7 @@ func TestManagedSharedRecoversInterruptedReplacement(t *testing.T) {
 			m := newManagedSkills(root)
 			first, firstData := managedTestArchive(t, "example", 1, "first")
 			second, secondData := managedTestArchive(t, "example", 2, "second")
-			if err := m.applyShared(ctx, first, firstData); err != nil {
+			if err := m.applyShared(ctx, testSkillBot, first, firstData); err != nil {
 				t.Fatal(err)
 			}
 			archive, err := secondData()
@@ -28,12 +28,12 @@ func TestManagedSharedRecoversInterruptedReplacement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			entry := m.state.Load().Shared[first.Name]
+			entry := m.state.Load().SharedByBot[testSkillBot][first.Name]
 			entry.Pending = &sharedInstall{Stage: filepath.Base(stage), Version: second}
-			if err := m.saveSharedEntryLocked(first.Name, entry); err != nil {
+			if err := m.saveSharedEntryLocked(testSkillBot, first.Name, entry); err != nil {
 				t.Fatal(err)
 			}
-			path := m.sharedPath(first.Name)
+			path := m.sharedPath(testSkillBot, first.Name)
 			backup := filepath.Join(stage, ".previous")
 			if err := moveManagedSkillPath(path, backup, false); err != nil {
 				t.Fatal(err)
@@ -58,7 +58,7 @@ func TestManagedSharedRecoversInterruptedReplacement(t *testing.T) {
 				writeManagedSkillTestFile(t, filepath.Join(path, "reference.txt"), contents)
 			}
 			m = newManagedSkills(root)
-			status, err := m.status(ctx)
+			status, err := m.status(ctx, testSkillBot)
 			if err != nil || status.SyncError != "" || len(status.Shared) != 1 || status.Shared[0].Revision != want.Revision {
 				t.Fatalf("unexpected recovered version: %+v %v", status, err)
 			}
@@ -80,19 +80,19 @@ func TestManagedSharedRecoversInterruptedRemoval(t *testing.T) {
 	m := newManagedSkills(root)
 	first, firstData := managedTestArchive(t, "example", 1, "first")
 	removed := skills.Version{Name: first.Name, Revision: 2}
-	if err := m.applyShared(ctx, first, firstData); err != nil {
+	if err := m.applyShared(ctx, testSkillBot, first, firstData); err != nil {
 		t.Fatal(err)
 	}
 	stage, err := os.MkdirTemp(m.sharedStageRoot(), ".staging-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := m.state.Load().Shared[first.Name]
+	entry := m.state.Load().SharedByBot[testSkillBot][first.Name]
 	entry.Pending = &sharedInstall{Stage: filepath.Base(stage), Version: removed}
-	if err := m.saveSharedEntryLocked(first.Name, entry); err != nil {
+	if err := m.saveSharedEntryLocked(testSkillBot, first.Name, entry); err != nil {
 		t.Fatal(err)
 	}
-	path := m.sharedPath(first.Name)
+	path := m.sharedPath(testSkillBot, first.Name)
 	if err := moveManagedSkillPath(path, filepath.Join(stage, ".previous"), false); err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestManagedSharedRecoversInterruptedRemoval(t *testing.T) {
 	writeManagedSkillTestFile(t, newPath, newBody)
 
 	m = newManagedSkills(root)
-	if err := m.applyShared(ctx, removed, nil); err != nil {
+	if err := m.applyShared(ctx, testSkillBot, removed, nil); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(newPath); err != nil || string(data) != newBody {

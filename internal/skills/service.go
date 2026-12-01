@@ -22,14 +22,15 @@ import (
 )
 
 const (
-	publicationKind = "skill-publication"
-	receiptKind     = "skill-publish-receipt"
+	publicationKindPrefix = "bot-skill-publication/"
+	receiptKind           = "bot-skill-publish-receipt"
 )
 
 type publication struct {
 	domain.Meta
-	Name   string `json:"name"`
-	Digest string `json:"digest"`
+	AgentID string `json:"agent_id"`
+	Name    string `json:"name"`
+	Digest  string `json:"digest"`
 }
 
 func (p publication) version() Version {
@@ -38,6 +39,7 @@ func (p publication) version() Version {
 
 type publishReceipt struct {
 	domain.Meta
+	AgentID   string  `json:"agent_id"`
 	Published Version `json:"published"`
 }
 
@@ -89,16 +91,23 @@ func New(store *persistence.Store) (*Service, error) {
 	}, nil
 }
 
-func (s *Service) Manifest(ctx context.Context) (Manifest, error) {
-	rows, err := s.store.List(ctx, publicationKind)
+func (s *Service) Manifest(ctx context.Context, agentID string) (Manifest, error) {
+	shared, err := sharedManifest(ctx, s.store, agentID)
+	return Manifest{Builtin: s.builtin, SharedManifest: shared}, err
+}
+
+func sharedManifest(ctx context.Context, db interface {
+	List(context.Context, string) ([]persistence.Record, error)
+}, agentID string) (SharedManifest, error) {
+	rows, err := db.List(ctx, publicationKindPrefix+agentID)
 	if err != nil {
-		return Manifest{}, err
+		return SharedManifest{}, err
 	}
-	manifest := Manifest{Builtin: s.builtin, Shared: make([]Version, 0, len(rows))}
+	manifest := SharedManifest{Shared: make([]Version, 0, len(rows))}
 	for _, row := range rows {
 		var record publication
 		if err = json.Unmarshal(row.Data, &record); err != nil {
-			return Manifest{}, err
+			return SharedManifest{}, err
 		}
 		if record.Digest == "" {
 			manifest.Removed = append(manifest.Removed, record.version())
@@ -109,13 +118,57 @@ func (s *Service) Manifest(ctx context.Context) (Manifest, error) {
 	return manifest, nil
 }
 
-func (s *Service) Download(ctx context.Context, sel Selector) (Version, io.ReadCloser, error) {
+func (s *Service) SyncManifest(ctx context.Context, computerID string) (SyncManifest, error) {
+	manifest := SyncManifest{Builtin: s.builtin, Bots: make(map[string]SharedManifest)}
+	err := s.store.Update(ctx, func(tx *persistence.Tx) error {
+		if err := checkSyncComputer(ctx, tx, computerID); err != nil {
+			return err
+		}
+		rows, err := tx.List(ctx, "agents")
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			var agent domain.Agent
+			if err := json.Unmarshal(row.Data, &agent); err != nil {
+				return err
+			}
+			if !botMayUseComputer(agent, computerID) {
+				continue
+			}
+			shared, err := sharedManifest(ctx, tx, row.ID)
+			if err != nil {
+				return err
+			}
+			manifest.Bots[row.ID] = shared
+		}
+		return nil
+	})
+	return manifest, err
+}
+
+func checkSyncComputer(ctx context.Context, tx *persistence.Tx, computerID string) error {
+	var computer domain.Computer
+	if err := tx.Get(ctx, "computers", computerID, &computer); err != nil {
+		return err
+	}
+	if computer.Revoked || computer.Temporary {
+		return domain.Forbidden("the Computer may not sync shared skills")
+	}
+	return nil
+}
+
+func botMayUseComputer(agent domain.Agent, computerID string) bool {
+	return !agent.Deletion && slices.Contains(agent.AllowedComputers, computerID)
+}
+
+func (s *Service) Download(ctx context.Context, computerID string, sel Selector) (Version, io.ReadCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return Version{}, nil, err
 	}
 	switch sel.Kind {
 	case Builtin:
-		if sel.Name != "" || sel.Revision != 0 || !validDigest(sel.Digest) {
+		if sel.AgentID != "" || sel.Name != "" || sel.Revision != 0 || !validDigest(sel.Digest) {
 			return Version{}, nil, domain.Invalid("Built-in download requires its bundle digest")
 		}
 		if sel.Digest != s.builtin.Digest {
@@ -123,11 +176,24 @@ func (s *Service) Download(ctx context.Context, sel Selector) (Version, io.ReadC
 		}
 		return s.builtin, io.NopCloser(bytes.NewReader(s.builtinArchive)), nil
 	case Shared:
-		if !ValidName(sel.Name) || sel.Revision <= 0 || sel.Digest != "" && !validDigest(sel.Digest) {
-			return Version{}, nil, domain.Invalid("Shared download requires a skill name and positive revision")
+		if sel.AgentID == "" || !ValidName(sel.Name) || sel.Revision <= 0 || sel.Digest != "" && !validDigest(sel.Digest) {
+			return Version{}, nil, domain.Invalid("Shared download requires a Bot, skill name, and positive revision")
 		}
 		var record publication
-		if err := s.store.Get(ctx, publicationKind, sel.Name, &record); err != nil {
+		err := s.store.Update(ctx, func(tx *persistence.Tx) error {
+			if err := checkSyncComputer(ctx, tx, computerID); err != nil {
+				return err
+			}
+			var agent domain.Agent
+			if err := tx.Get(ctx, "agents", sel.AgentID, &agent); err != nil && !domain.IsMissing(err) {
+				return err
+			}
+			if !botMayUseComputer(agent, computerID) {
+				return domain.Forbidden("the Bot may not use this Computer")
+			}
+			return tx.Get(ctx, publicationKindPrefix+sel.AgentID, sel.Name, &record)
+		})
+		if err != nil {
 			return Version{}, nil, err
 		}
 		if record.Digest == "" || record.Revision != sel.Revision || sel.Digest != "" && sel.Digest != record.Digest {
@@ -159,7 +225,7 @@ func checkPublishAccess(ctx context.Context, tx *persistence.Tx, b domain.Execut
 	if err := tx.Get(ctx, "agents", b.AgentID, &agent); err != nil {
 		return err
 	}
-	if agent.Deletion || !slices.Contains(agent.AllowedComputers, b.ComputerID) {
+	if !botMayUseComputer(agent, b.ComputerID) {
 		return domain.Forbidden("the Bot may not use this Computer")
 	}
 	var computer domain.Computer
@@ -228,9 +294,9 @@ type reader interface {
 	Get(context.Context, string, string, any) error
 }
 
-func checkBase(ctx context.Context, db reader, name string, base int64) (publication, error) {
+func checkBase(ctx context.Context, db reader, kind, name string, base int64) (publication, error) {
 	record := publication{Meta: domain.Meta{ID: name}, Name: name}
-	err := db.Get(ctx, publicationKind, name, &record)
+	err := db.Get(ctx, kind, name, &record)
 	if err != nil && !domain.IsMissing(err) {
 		return publication{}, err
 	}
@@ -252,7 +318,8 @@ func (s *Service) Publish(ctx context.Context, b domain.ExecutionBinding, name, 
 	if err != nil {
 		return Version{}, err
 	}
-	if _, err = checkBase(ctx, s.store, name, base); err != nil {
+	kind := publicationKindPrefix + b.AgentID
+	if _, err = checkBase(ctx, s.store, kind, name, base); err != nil {
 		// A concurrent retry can commit after the first receipt lookup.
 		if v, done, lookupErr := s.publishReceipt(ctx, b, name, id); done || lookupErr != nil {
 			return v, lookupErr
@@ -281,12 +348,13 @@ func (s *Service) Publish(ctx context.Context, b domain.ExecutionBinding, name, 
 		if err != nil || found {
 			return err
 		}
-		record, err := checkBase(ctx, tx, name, base)
+		record, err := checkBase(ctx, tx, kind, name, base)
 		if err != nil {
 			return err
 		}
+		record.AgentID = b.AgentID
 		record.Digest = digest
-		if err = tx.Save(ctx, publicationKind, &record.Meta, &record); err != nil {
+		if err = tx.Save(ctx, kind, &record.Meta, &record); err != nil {
 			return err
 		}
 		version = record.version()
@@ -312,8 +380,9 @@ func (s *Service) Delete(ctx context.Context, b domain.ExecutionBinding, name, i
 			version = previous
 			return err
 		}
+		kind := publicationKindPrefix + b.AgentID
 		var record publication
-		if err := tx.Get(ctx, publicationKind, name, &record); err != nil {
+		if err := tx.Get(ctx, kind, name, &record); err != nil {
 			if domain.IsMissing(err) {
 				return domain.Missing("Shared Skill", name)
 			}
@@ -322,7 +391,7 @@ func (s *Service) Delete(ctx context.Context, b domain.ExecutionBinding, name, i
 		if record.Digest != "" {
 			// Keep the revision monotonic when a deleted name is published again.
 			record.Digest = ""
-			if err := tx.Save(ctx, publicationKind, &record.Meta, &record); err != nil {
+			if err := tx.Save(ctx, kind, &record.Meta, &record); err != nil {
 				return err
 			}
 		}
@@ -336,7 +405,7 @@ func (s *Service) Delete(ctx context.Context, b domain.ExecutionBinding, name, i
 }
 
 func saveReceipt(ctx context.Context, tx *persistence.Tx, b domain.ExecutionBinding, id string, version Version) error {
-	receipt := publishReceipt{Meta: domain.Meta{ID: receiptID(b, id)}, Published: version}
+	receipt := publishReceipt{Meta: domain.Meta{ID: receiptID(b, id)}, AgentID: b.AgentID, Published: version}
 	return tx.Save(ctx, receiptKind, &receipt.Meta, &receipt)
 }
 

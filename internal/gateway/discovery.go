@@ -113,11 +113,11 @@ var capabilitySpecs = []capabilitySpec{
 		},
 	},
 	{
-		id: "skills", description: "List managed Skills, publish a local Shared Skill, or delete a Shared Skill.",
+		id: "skills", description: "List managed Skills and publish or delete the current Bot's Shared Skills.",
 		notes: []string{
-			"Publish a local Shared Skill only on request. Publishing replaces its complete installed directory; deletion removes installed copies as Computers sync. Reuse the same Idempotency-Key when checking an uncertain result.",
+			"Publish a local Shared Skill only on request. Computers authorized for this Bot sync its full skill directory and remove installed copies after deletion. Reuse the same Idempotency-Key when checking an uncertain result.",
 		},
-		examples: []CapabilityExample{{Description: "List managed Skills and their local paths.", Method: "GET", Path: "/v1/skills"}},
+		examples: []CapabilityExample{{Description: "List this Bot's managed Skills and their local paths.", Method: "GET", Path: "/v1/skills"}},
 	},
 	{
 		id: "environment", description: "Inspect the API's bound Bot, Session, source Computer and available Computers.",

@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	ManagedSkillsCapability = "skills.v1"
+	ManagedSkillsCapability = "skills.v2"
 	skillManifestMethod     = "skills.manifest"
 	skillDownloadMethod     = "skills.download"
 	skillChangedMethod      = "skills.changed"
@@ -51,7 +51,7 @@ func (m *managedSkills) syncLoop(ctx context.Context, generation *daemonConnecti
 	poll := time.NewTicker(skillSyncInterval)
 	defer poll.Stop()
 	for ctx.Err() == nil {
-		m.setSyncError(m.sync(ctx, generation.peer))
+		m.syncErr.Store(m.sync(ctx, generation.peer))
 		select {
 		case <-ctx.Done():
 			return
@@ -63,32 +63,51 @@ func (m *managedSkills) syncLoop(ctx context.Context, generation *daemonConnecti
 	}
 }
 
-func (m *managedSkills) sync(ctx context.Context, peer *transport.Peer) error {
+func (m *managedSkills) sync(ctx context.Context, peer *transport.Peer) *managedSkillErrors {
 	if _, err := m.snapshot(); err != nil {
-		return err
+		return &managedSkillErrors{general: err}
 	}
 	manifestCtx, cancel := context.WithTimeout(ctx, skillTransferTimeout)
-	var manifest skills.Manifest
+	var manifest skills.SyncManifest
 	err := peer.JSON(manifestCtx, skillManifestMethod, struct{}{}, &manifest)
 	cancel()
 	if err != nil {
-		return err
+		return &managedSkillErrors{general: err}
 	}
-	if err = m.directory(m.sharedRoot(), true); err != nil {
+	result := &managedSkillErrors{byBot: make(map[string]error)}
+	if err = m.applyBuiltin(ctx, manifest.Builtin, func() ([]byte, error) {
+		return downloadManagedSkill(ctx, peer, skills.Selector{Kind: skills.Builtin, Digest: manifest.Builtin.Digest}, manifest.Builtin)
+	}); err != nil {
+		result.general = fmt.Errorf("sync built-in skills: %w", err)
+	}
+	for botID, shared := range manifest.Bots {
+		if err = ctx.Err(); err != nil {
+			break
+		}
+		if err = m.syncShared(ctx, peer, botID, shared); err != nil {
+			result.byBot[botID] = err
+		}
+	}
+	return result
+}
+
+func (m *managedSkills) syncShared(ctx context.Context, peer *transport.Peer, botID string, manifest skills.SharedManifest) error {
+	if !validSharedBotID(botID) {
+		return domain.Invalid("invalid Bot for shared skills")
+	}
+	if err := m.directory(m.sharedRoot(botID), true); err != nil {
 		return err
 	}
 	var errs []error
-	if err = m.applyBuiltin(ctx, manifest.Builtin, func() ([]byte, error) {
-		return downloadManagedSkill(ctx, peer, skills.Builtin, manifest.Builtin)
-	}); err != nil {
-		errs = append(errs, fmt.Errorf("sync built-in skills: %w", err))
-	}
 	for _, version := range manifest.Shared {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err = m.applyShared(ctx, version, func() ([]byte, error) {
-			return downloadManagedSkill(ctx, peer, skills.Shared, version)
+		if err := m.applyShared(ctx, botID, version, func() ([]byte, error) {
+			selector := skills.Selector{
+				Kind: skills.Shared, AgentID: botID, Name: version.Name, Revision: version.Revision, Digest: version.Digest,
+			}
+			return downloadManagedSkill(ctx, peer, selector, version)
 		}); err != nil {
 			errs = append(errs, fmt.Errorf("sync %s: %w", version.Name, err))
 		}
@@ -97,17 +116,17 @@ func (m *managedSkills) sync(ctx context.Context, peer *transport.Peer) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := m.applyShared(ctx, version, nil); err != nil {
+		if err := m.applyShared(ctx, botID, version, nil); err != nil {
 			errs = append(errs, fmt.Errorf("remove %s: %w", version.Name, err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func downloadManagedSkill(ctx context.Context, peer *transport.Peer, kind string, expected skills.Version) ([]byte, error) {
+func downloadManagedSkill(ctx context.Context, peer *transport.Peer, selector skills.Selector, expected skills.Version) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, skillTransferTimeout)
 	defer cancel()
-	meta, body, err := peer.Call(ctx, skillDownloadMethod, skills.Selector{Kind: kind, Name: expected.Name, Revision: expected.Revision, Digest: expected.Digest}, nil)
+	meta, body, err := peer.Call(ctx, skillDownloadMethod, selector, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -138,13 +157,13 @@ func (d *Daemon) handleManagedSkills(ctx context.Context, request transport.Requ
 	}
 	switch request.Method {
 	case skillStatusMethod:
-		status, err := d.skills.status(ctx)
+		status, err := d.skills.status(ctx, call.Binding.AgentID)
 		if err != nil {
 			return err
 		}
 		return out.JSON(status)
 	case skillExportMethod:
-		archive, revision, err := d.skills.export(ctx, call.Name)
+		archive, revision, err := d.skills.export(ctx, call.Binding.AgentID, call.Name)
 		if err != nil {
 			return err
 		}
