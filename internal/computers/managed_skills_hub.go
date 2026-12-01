@@ -50,7 +50,7 @@ func (h *Hub) serveSkillSync(ctx context.Context, id string, active *connection,
 		return domain.Offline("the original computer connection is unavailable")
 	}
 	if request.Method == skillManifestMethod {
-		manifest, err := h.Skills.Manifest(ctx)
+		manifest, err := h.Skills.SyncManifest(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -60,7 +60,7 @@ func (h *Hub) serveSkillSync(ctx context.Context, id string, active *connection,
 	if err := json.Unmarshal(request.Params, &selector); err != nil {
 		return domain.Invalid("invalid skill download selector")
 	}
-	version, archive, err := h.Skills.Download(ctx, selector)
+	version, archive, err := h.Skills.Download(ctx, id, selector)
 	if err != nil {
 		return err
 	}

@@ -7,7 +7,7 @@ When you repeat the same formatting rules or multi-step workflow, save it as a *
 
 | Purpose | File | Scope |
 | --- | --- | --- |
-| Reusable methods (with optional scripts or templates) | `SKILL.md` | Current project, local user, or **Shared skills** synced across all computers |
+| Reusable methods (with optional scripts or templates) | `SKILL.md` | Current project, local user, or one Bot across its computers |
 | Folder layout and project rules | `AGENTS.md` | **Current working directory only** (parent folders are not searched) |
 
 ## Built-in skills
@@ -62,14 +62,14 @@ Ask the Bot to confirm its working directory and summarize the conventions it re
 
 ## Sync across computers: Shared skills
 
-Use **shared skills** to keep one published version synced across every connected computer:
+Use a **shared skill** when one Bot needs the same skill on several computers. Each Bot has its own published skills, even when several Bots use the same computer.
 
 1. Ask the Bot to create or edit a shared skill and test it locally first (unpublished edits stay on the current computer).
 2. Ensure [**Enable Astral API**](/docs/computers/connect/#control-what-the-computer-can-call) is enabled on this computer, then explicitly ask the Bot to **publish** it.
-3. Other computers sync the published version automatically—even those with Astral API turned off (sync replaces the folder; copy any local edits to a project or user skill to preserve them).
-4. To remove a shared skill everywhere, ask the Bot by name from a computer with Astral API enabled (offline computers clean up when reconnecting).
+3. The permanent computers this Bot is allowed to use sync the published version automatically, including those with Astral API turned off. Sync replaces the skill folder. To keep unpublished local edits, copy them to a project or user skill first.
+4. To remove a published skill from this Bot's computers, ask the same Bot to delete the shared skill by name from a computer with Astral API enabled. Its offline computers catch up when they reconnect.
 
-Older computer services need a [Daemon update](/docs/computers/connect/#update-a-connected-daemon) to publish and sync under these rules. Regular project and user skills stay local—copy them manually and install required software on other machines.
+Older computer services need a [Daemon update](/docs/computers/connect/#update-a-connected-daemon) to publish and sync under these rules. To reuse a skill previously published for the whole server, create it for the Bot that needs it and publish it again. Project and user skills stay local. Copy them manually and install any required software on the computers where you use them.
 
 ## Skill not showing up?
 

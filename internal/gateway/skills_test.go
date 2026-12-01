@@ -68,6 +68,28 @@ func TestManagedSkillsPublishAndSyncAcrossComputers(t *testing.T) {
 			clients = append(clients, testkit.ComputerAPI(t, p, b))
 		}
 	}
+	otherBot := domain.Agent{
+		Name:              "Second Bot",
+		DefaultModelID:    p.Profile.ID,
+		DefaultComputerID: bindings[0].ComputerID,
+		AllowedComputers:  []string{bindings[0].ComputerID, bindings[1].ComputerID},
+	}
+	if err := p.Harness.SaveAgent(ctx, &otherBot); err != nil {
+		t.Fatal(err)
+	}
+	otherSession, err := p.Harness.CreateSession(ctx, otherBot.ID, "Second Bot Session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSource, err := p.Hub.Bind(ctx, otherBot.ID, otherSession.ID, bindings[0].ComputerID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherDestination, err := p.Hub.Bind(ctx, otherBot.ID, otherSession.ID, bindings[1].ComputerID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherClient := testkit.ComputerAPI(t, p, otherSource)
 	var readOnly domain.Computer
 	if err := p.Store.Get(ctx, "computers", bindings[2].ComputerID, &readOnly); err != nil {
 		t.Fatal(err)
@@ -84,11 +106,11 @@ func TestManagedSkillsPublishAndSyncAcrossComputers(t *testing.T) {
 		call(t, client, "DELETE", url+"/shared/code-review", http.Header{"Idempotency-Key": {"disabled-delete"}}, http.StatusForbidden)
 	})
 
-	waitForSkill := func(computer int, name, scope, body string) string {
+	waitForSkill := func(binding domain.ExecutionBinding, name, scope, body string) string {
 		t.Helper()
 		var path string
 		testkit.Await(t, ctx, func() bool {
-			result, err := p.Hub.Discover(ctx, bindings[computer])
+			result, err := p.Hub.Discover(ctx, binding)
 			if err != nil {
 				return false
 			}
@@ -106,7 +128,7 @@ func TestManagedSkillsPublishAndSyncAcrossComputers(t *testing.T) {
 		return path
 	}
 	for _, name := range []string{"skill-creator", "session-history", "astral-api"} {
-		path := waitForSkill(2, name, "astral-builtin", "")
+		path := waitForSkill(bindings[2], name, "astral-builtin", "")
 		if name == "astral-api" {
 			cli := filepath.Join(filepath.Dir(path), "scripts", "astral_api.py")
 			if info, err := os.Stat(cli); err != nil || !info.Mode().IsRegular() {
@@ -114,15 +136,16 @@ func TestManagedSkillsPublishAndSyncAcrossComputers(t *testing.T) {
 			}
 		}
 	}
-	status := func(computer int) gateway.ManagedSkillsView {
+	readStatus := func(client *http.Client, binding domain.ExecutionBinding) gateway.ManagedSkillsView {
 		t.Helper()
 		var view gateway.ManagedSkillsView
-		raw := call(t, clients[computer], "GET", bindings[computer].APIURL+"/v1/skills", nil, http.StatusOK)
+		raw := call(t, client, "GET", binding.APIURL+"/v1/skills", nil, http.StatusOK)
 		if err := json.Unmarshal(raw, &view); err != nil {
 			t.Fatal(err)
 		}
 		return view
 	}
+	status := func(computer int) gateway.ManagedSkillsView { return readStatus(clients[computer], bindings[computer]) }
 	write := func(path, body string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -133,9 +156,9 @@ func TestManagedSkillsPublishAndSyncAcrossComputers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mutate := func(computer int, method, suffix, intent string, want int) skills.Version {
+	mutate := func(client *http.Client, binding domain.ExecutionBinding, method, suffix, intent string, want int) skills.Version {
 		t.Helper()
-		raw := call(t, clients[computer], method, bindings[computer].APIURL+"/v1/skills/shared/code-review"+suffix,
+		raw := call(t, client, method, binding.APIURL+"/v1/skills/shared/code-review"+suffix,
 			http.Header{"Idempotency-Key": {intent}}, want)
 		var version skills.Version
 		if want == http.StatusOK {
@@ -144,6 +167,10 @@ func TestManagedSkillsPublishAndSyncAcrossComputers(t *testing.T) {
 			}
 		}
 		return version
+	}
+	mutateFirstBot := func(method, suffix, intent string) skills.Version {
+		t.Helper()
+		return mutate(clients[0], bindings[0], method, suffix, intent, http.StatusOK)
 	}
 	waitForRevision := func(revision int64) {
 		t.Helper()
@@ -157,27 +184,54 @@ func TestManagedSkillsPublishAndSyncAcrossComputers(t *testing.T) {
 		})
 	}
 
+	write(filepath.Join(p.Daemons[0].Root, "skills", "astral-shared", "legacy", "SKILL.md"), "old global skill")
 	pathA := filepath.Join(status(0).Local.SharedRoot, "code-review", "SKILL.md")
 	write(pathA, "initial revision")
-	first := mutate(0, "POST", "/publish", "initial", http.StatusOK)
-	if first.Revision != 1 || mutate(0, "POST", "/publish", "initial", http.StatusOK) != first {
+	first := mutateFirstBot("POST", "/publish", "initial")
+	if first.Revision != 1 || mutateFirstBot("POST", "/publish", "initial") != first {
 		t.Fatal("publish retry did not return the initial revision")
 	}
 	waitForRevision(first.Revision)
-	pathB := waitForSkill(1, "code-review", "astral-shared", "initial revision")
-	pathC := waitForSkill(2, "code-review", "astral-shared", "initial revision")
+	pathB := waitForSkill(bindings[1], "code-review", "astral-shared", "initial revision")
+	pathC := waitForSkill(bindings[2], "code-review", "astral-shared", "initial revision")
+	otherStatus := readStatus(otherClient, otherSource)
+	if otherStatus.Local.SharedRoot == status(0).Local.SharedRoot || len(otherStatus.Local.Shared) != 0 || len(otherStatus.Manifest.Shared) != 0 {
+		t.Fatalf("second Bot received the first Bot's skills: %+v", otherStatus)
+	}
+	otherDiscovery, err := p.Hub.Discover(ctx, otherSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, skill := range otherDiscovery.Skills {
+		if skill.Scope == "astral-shared" {
+			t.Fatalf("second Bot discovered another Bot's or a legacy skill: %+v", skill)
+		}
+	}
+	otherPath := filepath.Join(otherStatus.Local.SharedRoot, "code-review", "SKILL.md")
+	write(otherPath, "second Bot wording")
+	otherPublished := mutate(otherClient, otherSource, "POST", "/publish", "initial", http.StatusOK)
+	if otherPublished.Revision != 1 || otherPublished.Digest == first.Digest {
+		t.Fatalf("second Bot did not get its own first revision: %+v", otherPublished)
+	}
+	otherSynced := waitForSkill(otherDestination, "code-review", "astral-shared", "second Bot wording")
+	if otherSynced == pathB {
+		t.Fatal("both Bots share the same skill path on the same Computer")
+	}
+	if view := status(0); len(view.Manifest.Shared) != 1 || view.Manifest.Shared[0] != first {
+		t.Fatalf("second Bot affected the first Bot's manifest: %+v", view.Manifest)
+	}
 	localOnly := filepath.Join(filepath.Dir(filepath.Dir(pathB)), "local-only", "SKILL.md")
 	write(localOnly, "never published")
 	write(pathB, "unpublished B edit")
 	write(pathA, "new published files")
-	second := mutate(0, "POST", "/publish", "second", http.StatusOK)
+	second := mutateFirstBot("POST", "/publish", "second")
 	if second.Revision != 2 {
 		t.Fatalf("unexpected second revision: %+v", second)
 	}
-	if waitForSkill(2, "code-review", "astral-shared", "new published files") != pathC {
+	if waitForSkill(bindings[2], "code-review", "astral-shared", "new published files") != pathC {
 		t.Fatal("remote sync changed the path of C's unmodified copy")
 	}
-	if waitForSkill(1, "code-review", "astral-shared", "new published files") != pathB {
+	if waitForSkill(bindings[1], "code-review", "astral-shared", "new published files") != pathB {
 		t.Fatal("remote sync changed the path of B's edited copy")
 	}
 	waitForRevision(second.Revision)
@@ -185,7 +239,7 @@ func TestManagedSkillsPublishAndSyncAcrossComputers(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(pathB, "unpublished edit before deletion")
-	deleted := mutate(0, "DELETE", "", "delete", http.StatusOK)
+	deleted := mutateFirstBot("DELETE", "", "delete")
 	if deleted.Revision != 3 || len(status(0).Manifest.Shared) != 0 {
 		t.Fatalf("unexpected deletion: %+v", deleted)
 	}
@@ -198,6 +252,12 @@ func TestManagedSkillsPublishAndSyncAcrossComputers(t *testing.T) {
 	}
 	waitForRemoval(pathA)
 	waitForRemoval(pathB)
+	if view := readStatus(otherClient, otherSource); len(view.Manifest.Shared) != 1 || view.Manifest.Shared[0] != otherPublished {
+		t.Fatalf("first Bot's deletion affected the second Bot's manifest: %+v", view.Manifest)
+	}
+	if data, err := os.ReadFile(otherSynced); err != nil || !strings.Contains(string(data), "second Bot wording") {
+		t.Fatalf("first Bot's deletion affected the second Bot's file: %s %v", data, err)
+	}
 	if _, err := os.Stat(localOnly); err != nil {
 		t.Fatalf("sync removed an unpublished Skill: %v", err)
 	}
@@ -217,11 +277,30 @@ func TestManagedSkillsPublishAndSyncAcrossComputers(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(pathA, "published again")
-	recreated := mutate(0, "POST", "/publish", "recreate", http.StatusOK)
-	if recreated.Revision != 4 || mutate(0, "DELETE", "", "delete", http.StatusOK) != deleted {
+	recreated := mutateFirstBot("POST", "/publish", "recreate")
+	if recreated.Revision != 4 || mutateFirstBot("DELETE", "", "delete") != deleted {
 		t.Fatalf("unexpected recreation or deletion retry: %+v", recreated)
 	}
-	waitForSkill(2, "code-review", "astral-shared", "published again")
+	waitForSkill(bindings[2], "code-review", "astral-shared", "published again")
+	otherRelativePath, err := filepath.Rel(p.Daemons[0].Root, otherPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(p.Daemons[2].Root, otherRelativePath)); !os.IsNotExist(err) {
+		t.Fatalf("a Computer outside the second Bot's grants received its skill: %v", err)
+	}
+	if _, err := p.Hub.Bind(ctx, otherBot.ID, otherSession.ID, bindings[2].ComputerID, ""); err == nil {
+		t.Fatal("the second Bot bound a Computer outside its grants")
+	}
+	otherBot.AllowedComputers = append(otherBot.AllowedComputers, bindings[2].ComputerID)
+	if err := p.Harness.SaveAgent(ctx, &otherBot); err != nil {
+		t.Fatal(err)
+	}
+	newlyGranted, err := p.Hub.Bind(ctx, otherBot.ID, otherSession.ID, bindings[2].ComputerID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForSkill(newlyGranted, "code-review", "astral-shared", "second Bot wording")
 	if p.Requests.Load() != 0 {
 		t.Fatal("managed skill operations invoked a model")
 	}

@@ -94,7 +94,7 @@ func discoverEnvironment(ctx context.Context, home string, b domain.ExecutionBin
 	}
 	if len(managed) > 0 && managed[0] != nil {
 		s.managed = managed[0]
-		installed, err := managed[0].discoveryRoots()
+		installed, err := managed[0].discoveryRoots(b.AgentID)
 		if err != nil {
 			s.issue(managed[0].root, "managed_skills_unavailable", err.Error())
 		}

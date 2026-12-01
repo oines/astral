@@ -22,7 +22,7 @@ func validSharedStage(stage string) bool {
 }
 
 func (m *managedSkills) sharedStageRoot() string {
-	return filepath.Join(m.root, ".shared-staging")
+	return filepath.Join(m.root, ".shared-bot-staging")
 }
 
 func validSharedRemoval(version skills.Version, name string) bool {
@@ -44,9 +44,11 @@ func (m *managedSkills) cleanSharedStages() error {
 		return err
 	}
 	pending := map[string]bool{}
-	for _, entry := range m.state.Load().Shared {
-		if entry.Pending != nil {
-			pending[entry.Pending.Stage] = true
+	for _, shared := range m.state.Load().SharedByBot {
+		for _, entry := range shared {
+			if entry.Pending != nil {
+				pending[entry.Pending.Stage] = true
+			}
 		}
 	}
 	for _, entry := range entries {
@@ -57,29 +59,29 @@ func (m *managedSkills) cleanSharedStages() error {
 	return err
 }
 
-func (m *managedSkills) applyShared(ctx context.Context, version skills.Version, fetch func() ([]byte, error)) error {
+func (m *managedSkills) applyShared(ctx context.Context, botID string, version skills.Version, fetch func() ([]byte, error)) error {
 	name := version.Name
 	removed := fetch == nil
-	if !skills.ValidName(name) || removed && !validSharedRemoval(version, name) || !removed && !validInstalledSkill(version, name) {
+	if !validSharedBotID(botID) || !skills.ValidName(name) || removed && !validSharedRemoval(version, name) || !removed && !validInstalledSkill(version, name) {
 		return domain.Invalid("invalid shared skill version")
 	}
 	state, err := m.snapshot()
 	if err != nil {
 		return err
 	}
-	entry := state.Shared[name]
+	entry := state.SharedByBot[botID][name]
 	if entry.Pending != nil {
 		m.mu.Lock()
-		entry = m.state.Load().Shared[name]
+		entry = m.state.Load().SharedByBot[botID][name]
 		if entry.Pending != nil {
-			err = m.recoverSharedLocked(name, entry)
+			err = m.recoverSharedLocked(botID, name, entry)
 		}
 		m.mu.Unlock()
 		if err != nil {
 			return err
 		}
 	}
-	entry = m.state.Load().Shared[name]
+	entry = m.state.Load().SharedByBot[botID][name]
 	base := entry.Version
 	if base.Revision >= version.Revision {
 		if base.Revision == version.Revision && base != version {
@@ -123,25 +125,25 @@ func (m *managedSkills) applyShared(ctx context.Context, version skills.Version,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	current := m.state.Load().Shared[name]
+	current := m.state.Load().SharedByBot[botID][name]
 	if current.Pending != nil || current.Version != base {
 		return domain.Conflict("shared skill base changed during sync; retry on the next refresh")
 	}
 	if stage == "" {
 		// Remember the removal revision without touching a never-installed directory.
-		return m.saveSharedEntryLocked(name, installedShared{Version: version})
+		return m.saveSharedEntryLocked(botID, name, installedShared{Version: version})
 	}
-	if err := m.directory(m.sharedRoot(), true); err != nil {
+	if err := m.directory(m.sharedRoot(botID), true); err != nil {
 		return err
 	}
 	current.Pending = &sharedInstall{Stage: filepath.Base(stage), Version: version}
-	if err := m.saveSharedEntryLocked(name, current); err != nil {
-		keepStage = m.state.Load().Shared[name].Pending != nil
+	if err := m.saveSharedEntryLocked(botID, name, current); err != nil {
+		keepStage = m.state.Load().SharedByBot[botID][name].Pending != nil
 		return err
 	}
 	keepStage = true
-	err = m.activateShared(m.sharedPath(name), stage, removed)
-	return errors.Join(err, m.recoverSharedLocked(name, current))
+	err = m.activateShared(m.sharedPath(botID, name), stage, removed)
+	return errors.Join(err, m.recoverSharedLocked(botID, name, current))
 }
 
 func (m *managedSkills) activateShared(path, stage string, removed bool) error {
@@ -170,13 +172,13 @@ func (m *managedSkills) activateShared(path, stage string, removed bool) error {
 
 // Renames mark which operation reached the stable path. Complete that
 // operation or restore its backup before accepting another update.
-func (m *managedSkills) recoverSharedLocked(name string, entry installedShared) error {
+func (m *managedSkills) recoverSharedLocked(botID, name string, entry installedShared) error {
 	install := entry.Pending
-	path := m.sharedPath(name)
+	path := m.sharedPath(botID, name)
 	stage := filepath.Join(m.sharedStageRoot(), install.Stage)
 	backup := filepath.Join(stage, ".previous")
 	entry.Pending = nil
-	if err := m.directory(m.sharedRoot(), true); err != nil {
+	if err := m.directory(m.sharedRoot(botID), true); err != nil {
 		return err
 	}
 	_, pathErr := os.Lstat(path)
@@ -206,13 +208,13 @@ func (m *managedSkills) recoverSharedLocked(name string, entry installedShared) 
 			entry.Version = install.Version
 		}
 	}
-	if err := syncManagedSkillDir(m.sharedRoot()); err != nil {
+	if err := m.syncSkillDirs(m.sharedRoot(botID)); err != nil {
 		return err
 	}
 	if err := syncManagedSkillDir(stage); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := m.saveSharedEntryLocked(name, entry); err != nil {
+	if err := m.saveSharedEntryLocked(botID, name, entry); err != nil {
 		return err
 	}
 	return os.RemoveAll(stage)

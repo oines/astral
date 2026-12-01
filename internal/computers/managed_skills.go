@@ -23,6 +23,7 @@ import (
 const (
 	builtinSkillScope           = "astral-builtin"
 	sharedSkillScope            = "astral-shared"
+	sharedBotSkillDirectory     = "astral-shared-bots"
 	maxSkillState               = 16 << 20
 	managedSkillCacheEntries    = 128
 	managedSkillCacheEntryBytes = 4 << 10
@@ -50,8 +51,13 @@ type installedShared struct {
 }
 
 type installedSkills struct {
-	Builtin skills.Version             `json:"builtin"`
-	Shared  map[string]installedShared `json:"shared"`
+	Builtin     skills.Version                        `json:"builtin"`
+	SharedByBot map[string]map[string]installedShared `json:"shared_by_bot"`
+}
+
+type managedSkillErrors struct {
+	general error
+	byBot   map[string]error
 }
 
 type managedSkills struct {
@@ -62,7 +68,7 @@ type managedSkills struct {
 	sharedMu      sync.RWMutex // Keeps Shared readers clear of directory replacement.
 	state         atomic.Pointer[installedSkills]
 	loadErr       error
-	syncErr       atomic.Pointer[error]
+	syncErr       atomic.Pointer[managedSkillErrors]
 	metadata      managedSkillCache
 }
 
@@ -82,13 +88,16 @@ func newManagedSkills(root string) *managedSkills {
 			err = errors.Join(err, m.saveLocked(state))
 		}
 		m.state.Store(&state)
-		for name, entry := range state.Shared {
-			if entry.Pending != nil {
-				err = errors.Join(err, m.recoverSharedLocked(name, entry))
+		syncErrors := &managedSkillErrors{byBot: make(map[string]error)}
+		for botID, shared := range state.SharedByBot {
+			for name, entry := range shared {
+				if entry.Pending != nil {
+					syncErrors.byBot[botID] = errors.Join(syncErrors.byBot[botID], m.recoverSharedLocked(botID, name, entry))
+				}
 			}
 		}
-		err = errors.Join(err, m.cleanSharedStages())
-		m.setSyncError(err)
+		syncErrors.general = errors.Join(err, m.cleanSharedStages())
+		m.syncErr.Store(syncErrors)
 	}
 	return m
 }
@@ -128,10 +137,19 @@ func (c *managedSkillCache) frontmatter(digest string, data []byte) (string, str
 }
 
 func (m *managedSkills) builtinRoot() string { return filepath.Join(m.root, builtinSkillScope) }
-func (m *managedSkills) sharedRoot() string  { return filepath.Join(m.root, sharedSkillScope) }
 func (m *managedSkills) statePath() string   { return filepath.Join(m.root, "state.json") }
 
-func (m *managedSkills) sharedPath(name string) string { return filepath.Join(m.sharedRoot(), name) }
+func (m *managedSkills) sharedRoot(botID string) string {
+	return filepath.Join(m.root, sharedBotSkillDirectory, botID)
+}
+
+func (m *managedSkills) sharedPath(botID, name string) string {
+	return filepath.Join(m.sharedRoot(botID), name)
+}
+
+func validSharedBotID(botID string) bool {
+	return validIdentity(botID) && filepath.IsLocal(botID)
+}
 
 func validInstalledSkill(version skills.Version, name string) bool {
 	if version.Name != name || name == "" && version.Revision != 0 || name != "" && version.Revision <= 0 {
@@ -201,15 +219,20 @@ func (m *managedSkills) load() error {
 		state.Builtin != (skills.Version{}) && !validInstalledSkill(state.Builtin, "") {
 		return errors.New("invalid managed skills state")
 	}
-	for name, entry := range state.Shared {
-		if !skills.ValidName(name) || entry.Version != (skills.Version{}) &&
-			!validInstalledSkill(entry.Version, name) && !validSharedRemoval(entry.Version, name) {
-			return errors.New("invalid shared skill state")
+	for botID, shared := range state.SharedByBot {
+		if !validSharedBotID(botID) {
+			return errors.New("invalid Bot in shared skill state")
 		}
-		if pending := entry.Pending; pending != nil && (!validSharedStage(pending.Stage) ||
-			!validInstalledSkill(pending.Version, name) && !validSharedRemoval(pending.Version, name) ||
-			pending.Version.Revision <= entry.Version.Revision) {
-			return errors.New("invalid pending shared skill update")
+		for name, entry := range shared {
+			if !skills.ValidName(name) || entry.Version != (skills.Version{}) &&
+				!validInstalledSkill(entry.Version, name) && !validSharedRemoval(entry.Version, name) {
+				return errors.New("invalid shared skill state")
+			}
+			if pending := entry.Pending; pending != nil && (!validSharedStage(pending.Stage) ||
+				!validInstalledSkill(pending.Version, name) && !validSharedRemoval(pending.Version, name) ||
+				pending.Version.Revision <= entry.Version.Revision) {
+				return errors.New("invalid pending shared skill update")
+			}
 		}
 	}
 	m.state.Store(&state)
@@ -247,14 +270,6 @@ func (m *managedSkills) saveLocked(state installedSkills) error {
 
 func (m *managedSkills) snapshot() (installedSkills, error) {
 	return *m.state.Load(), m.loadErr
-}
-
-func (m *managedSkills) setSyncError(err error) {
-	if err == nil {
-		m.syncErr.Store(nil)
-	} else {
-		m.syncErr.Store(&err)
-	}
 }
 
 func flushManagedSkillTree(ctx context.Context, path string) error {
@@ -344,30 +359,39 @@ func (m *managedSkills) syncSkillDirs(parent string) error {
 	}
 }
 
-func (m *managedSkills) saveSharedEntryLocked(name string, entry installedShared) error {
+func (m *managedSkills) saveSharedEntryLocked(botID, name string, entry installedShared) error {
 	next := *m.state.Load()
-	next.Shared = maps.Clone(next.Shared)
+	next.SharedByBot = maps.Clone(next.SharedByBot)
+	if next.SharedByBot == nil {
+		next.SharedByBot = make(map[string]map[string]installedShared)
+	}
+	shared := maps.Clone(next.SharedByBot[botID])
 	if entry == (installedShared{}) {
-		delete(next.Shared, name)
+		delete(shared, name)
 	} else {
-		if next.Shared == nil {
-			next.Shared = make(map[string]installedShared)
+		if shared == nil {
+			shared = make(map[string]installedShared)
 		}
-		next.Shared[name] = entry
+		shared[name] = entry
+	}
+	if len(shared) == 0 {
+		delete(next.SharedByBot, botID)
+	} else {
+		next.SharedByBot[botID] = shared
 	}
 	return m.saveLocked(next)
 }
 
-func (m *managedSkills) export(ctx context.Context, name string) ([]byte, int64, error) {
-	if !skills.ValidName(name) {
-		return nil, 0, domain.Invalid("invalid shared skill name")
+func (m *managedSkills) export(ctx context.Context, botID, name string) ([]byte, int64, error) {
+	if !validSharedBotID(botID) || !skills.ValidName(name) {
+		return nil, 0, domain.Invalid("invalid shared skill name or Bot")
 	}
 	if m.loadErr != nil {
 		return nil, 0, m.loadErr
 	}
 	// Pin the directory and its applied revision together while packing.
 	m.mu.Lock()
-	entry := m.state.Load().Shared[name]
+	entry := m.state.Load().SharedByBot[botID][name]
 	if entry.Pending != nil {
 		m.mu.Unlock()
 		return nil, 0, domain.Conflict("shared skill is still synchronizing")
@@ -375,7 +399,7 @@ func (m *managedSkills) export(ctx context.Context, name string) ([]byte, int64,
 	m.sharedMu.RLock()
 	m.mu.Unlock()
 	defer m.sharedMu.RUnlock()
-	path := m.sharedPath(name)
+	path := m.sharedPath(botID, name)
 	if err := m.directory(path, false); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, 0, domain.Missing("local Shared Skill", name)
@@ -386,14 +410,18 @@ func (m *managedSkills) export(ctx context.Context, name string) ([]byte, int64,
 	return archive, entry.Version.Revision, err
 }
 
-func (m *managedSkills) localSharedNames() ([]string, error) {
-	if err := m.directory(m.sharedRoot(), false); err != nil {
+func (m *managedSkills) localSharedNames(botID string) ([]string, error) {
+	if !validSharedBotID(botID) {
+		return nil, domain.Invalid("invalid Bot for shared skills")
+	}
+	root := m.sharedRoot(botID)
+	if err := m.directory(root, false); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	dir, err := os.Open(m.sharedRoot())
+	dir, err := os.Open(root)
 	if err != nil {
 		return nil, err
 	}
@@ -414,7 +442,7 @@ func (m *managedSkills) localSharedNames() ([]string, error) {
 	return names, nil
 }
 
-func (m *managedSkills) discoveryRoots() ([]DiscoveryRoot, error) {
+func (m *managedSkills) discoveryRoots(botID string) ([]DiscoveryRoot, error) {
 	state, err := m.snapshot()
 	if err != nil {
 		return nil, err
@@ -424,21 +452,24 @@ func (m *managedSkills) discoveryRoots() ([]DiscoveryRoot, error) {
 		roots = append(roots, DiscoveryRoot{Path: m.builtinRoot(), Scope: builtinSkillScope, Status: "ok"})
 	}
 	m.sharedMu.RLock()
-	names, err := m.localSharedNames()
+	names, err := m.localSharedNames(botID)
 	m.sharedMu.RUnlock()
 	for _, name := range names {
-		roots = append(roots, DiscoveryRoot{Path: m.sharedPath(name), Scope: sharedSkillScope, Status: "ok"})
+		roots = append(roots, DiscoveryRoot{Path: m.sharedPath(botID, name), Scope: sharedSkillScope, Status: "ok"})
 	}
 	sort.Slice(roots, func(i, j int) bool { return roots[i].Path < roots[j].Path })
 	return roots, err
 }
 
-func (m *managedSkills) status(ctx context.Context) (LocalSkillsStatus, error) {
+func (m *managedSkills) status(ctx context.Context, botID string) (LocalSkillsStatus, error) {
+	if !validSharedBotID(botID) {
+		return LocalSkillsStatus{}, domain.Invalid("invalid Bot for shared skills")
+	}
 	state, loadErr := m.snapshot()
-	status := LocalSkillsStatus{BuiltinRoot: m.builtinRoot(), SharedRoot: m.sharedRoot(), Shared: []LocalSkill{}}
+	status := LocalSkillsStatus{BuiltinRoot: m.builtinRoot(), SharedRoot: m.sharedRoot(botID), Shared: []LocalSkill{}}
 	var syncErr error
 	if current := m.syncErr.Load(); current != nil {
-		syncErr = *current
+		syncErr = errors.Join(current.general, current.byBot[botID])
 	}
 	if err := errors.Join(loadErr, syncErr); err != nil {
 		status.SyncError = err.Error()
@@ -450,10 +481,10 @@ func (m *managedSkills) status(ctx context.Context) (LocalSkillsStatus, error) {
 		status.Builtin = &LocalSkill{Path: m.builtinRoot(), Digest: state.Builtin.Digest}
 	}
 	m.mu.Lock()
-	shared := m.state.Load().Shared
+	shared := m.state.Load().SharedByBot[botID]
 	m.sharedMu.RLock()
 	m.mu.Unlock()
-	names, err := m.localSharedNames()
+	names, err := m.localSharedNames(botID)
 	m.sharedMu.RUnlock()
 	if err != nil {
 		return LocalSkillsStatus{}, fmt.Errorf("list local Shared Skills: %w", err)
@@ -464,7 +495,7 @@ func (m *managedSkills) status(ctx context.Context) (LocalSkillsStatus, error) {
 		}
 		base := shared[name].Version
 		status.Shared = append(status.Shared, LocalSkill{
-			Name: name, Path: m.sharedPath(name), Revision: base.Revision, Digest: base.Digest,
+			Name: name, Path: m.sharedPath(botID, name), Revision: base.Revision, Digest: base.Digest,
 		})
 	}
 	sort.Slice(status.Shared, func(i, j int) bool { return status.Shared[i].Name < status.Shared[j].Name })

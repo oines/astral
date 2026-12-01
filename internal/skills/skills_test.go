@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -163,7 +164,7 @@ func TestSharedSkillCurrentPublicationSurvivesRestartAndDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest, err := service.Manifest(ctx)
+	manifest, err := service.Manifest(ctx, binding.AgentID)
 	if err != nil || len(manifest.Shared) != 1 || manifest.Shared[0] != v2 || manifest.Builtin.Digest == "" {
 		t.Fatalf("restored manifest: %+v, %v", manifest, err)
 	}
@@ -177,7 +178,7 @@ func TestSharedSkillCurrentPublicationSurvivesRestartAndDeletion(t *testing.T) {
 	}
 	assertUnavailable := func(v Version) {
 		t.Helper()
-		_, content, err := service.Download(ctx, Selector{Kind: Shared, Name: v.Name, Revision: v.Revision, Digest: v.Digest})
+		_, content, err := service.Download(ctx, binding.ComputerID, Selector{Kind: Shared, AgentID: binding.AgentID, Name: v.Name, Revision: v.Revision, Digest: v.Digest})
 		if content != nil {
 			_ = content.Close()
 		}
@@ -186,7 +187,7 @@ func TestSharedSkillCurrentPublicationSurvivesRestartAndDeletion(t *testing.T) {
 		}
 	}
 	assertUnavailable(v1)
-	current, content, err := service.Download(ctx, Selector{Kind: Shared, Name: v2.Name, Revision: v2.Revision})
+	current, content, err := service.Download(ctx, binding.ComputerID, Selector{Kind: Shared, AgentID: binding.AgentID, Name: v2.Name, Revision: v2.Revision})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +207,7 @@ func TestSharedSkillCurrentPublicationSurvivesRestartAndDeletion(t *testing.T) {
 	if err != nil || removed.Name != "demo" || removed.Revision != 3 || removed.Digest != "" {
 		t.Fatalf("deleting shared skill: %+v, %v", removed, err)
 	}
-	manifest, err = service.Manifest(ctx)
+	manifest, err = service.Manifest(ctx, binding.AgentID)
 	if err != nil || len(manifest.Shared) != 0 || len(manifest.Removed) != 1 || manifest.Removed[0] != removed {
 		t.Fatalf("manifest after deletion: %+v, %v", manifest, err)
 	}
@@ -224,9 +225,120 @@ func TestSharedSkillCurrentPublicationSurvivesRestartAndDeletion(t *testing.T) {
 	if err != nil || retry != removed {
 		t.Fatalf("replaying the old deletion: %+v, %v", retry, err)
 	}
-	manifest, err = service.Manifest(ctx)
+	manifest, err = service.Manifest(ctx, binding.AgentID)
 	if err != nil || len(manifest.Shared) != 1 || manifest.Shared[0] != v4 || len(manifest.Removed) != 0 {
 		t.Fatalf("recreated publication missing after old deletion retry: %+v, %v", manifest, err)
+	}
+}
+
+func TestSharedPublicationsAndDownloadsAreScopedToBot(t *testing.T) {
+	ctx := t.Context()
+	store, first := fixtureStore(t)
+	secondComputer := domain.Computer{Meta: domain.Meta{ID: "second-computer"}}
+	secondBot := domain.Agent{Meta: domain.Meta{ID: "second-bot"}, AllowedComputers: []string{secondComputer.ID}}
+	secondSession := domain.Session{Meta: domain.Meta{ID: "second-session"}, AgentID: secondBot.ID, ComputerID: secondComputer.ID}
+	second := domain.ExecutionBinding{AgentID: secondBot.ID, ComputerID: secondComputer.ID, SessionID: secondSession.ID}
+
+	// These documents existed before shared skills belonged to a Bot.
+	oldPublication := publication{Meta: domain.Meta{ID: "demo"}, Name: "demo", Digest: Digest([]byte("old"))}
+	if err := store.Update(ctx, func(tx *persistence.Tx) error {
+		if err := tx.Save(ctx, "computers", &secondComputer.Meta, &secondComputer); err != nil {
+			return err
+		}
+		if err := tx.Save(ctx, "agents", &secondBot.Meta, &secondBot); err != nil {
+			return err
+		}
+		if err := tx.Save(ctx, "sessions", &secondSession.Meta, &secondSession); err != nil {
+			return err
+		}
+		if err := tx.Save(ctx, "skill-publication", &oldPublication.Meta, &oldPublication); err != nil {
+			return err
+		}
+		oldReceipt := publishReceipt{Meta: domain.Meta{ID: receiptID(first, "publish")}, Published: oldPublication.version()}
+		return tx.Save(ctx, "skill-publish-receipt", &oldReceipt.Meta, &oldReceipt)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	service, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := service.Manifest(ctx, first.AgentID)
+	if err != nil || len(manifest.Shared) != 0 {
+		t.Fatalf("legacy publication became visible: %+v, %v", manifest, err)
+	}
+
+	firstData := archiveFixture(t, "demo", "first Bot")
+	secondData := archiveFixture(t, "demo", "second Bot")
+	firstVersion, err := service.Publish(ctx, first, "demo", "publish", exportFixture(firstData, 0))
+	if err != nil || firstVersion.Revision != 1 || firstVersion.Digest != Digest(firstData) {
+		t.Fatalf("first Bot could not publish its own revision: %+v, %v", firstVersion, err)
+	}
+	secondVersion, err := service.Publish(ctx, second, "demo", "publish", exportFixture(secondData, 0))
+	if err != nil || secondVersion.Revision != 1 || secondVersion.Digest != Digest(secondData) {
+		t.Fatalf("second Bot could not publish its own revision: %+v, %v", secondVersion, err)
+	}
+
+	assertSync := func(computerID, agentID string, want Version) {
+		t.Helper()
+		sync, err := service.SyncManifest(ctx, computerID)
+		if err != nil || len(sync.Bots) != 1 || !slices.Equal(sync.Bots[agentID].Shared, []Version{want}) {
+			t.Fatalf("sync for %q should contain only %q's publication: %+v, %v", computerID, agentID, sync, err)
+		}
+	}
+	assertSync(first.ComputerID, first.AgentID, firstVersion)
+	assertSync(second.ComputerID, second.AgentID, secondVersion)
+
+	selector := Selector{Kind: Shared, AgentID: second.AgentID, Name: secondVersion.Name, Revision: secondVersion.Revision, Digest: secondVersion.Digest}
+	assertDownloadForbidden := func(computerID string) {
+		t.Helper()
+		_, archive, err := service.Download(ctx, computerID, selector)
+		if archive != nil {
+			_ = archive.Close()
+		}
+		var problem *domain.Error
+		if !errors.As(err, &problem) || problem.Status != 403 {
+			t.Fatalf("computer %q could request %q's archive: %v", computerID, selector.AgentID, err)
+		}
+	}
+	assertDownloadForbidden(first.ComputerID)
+	if _, err = service.Delete(ctx, first, "demo", "delete"); err != nil {
+		t.Fatal(err)
+	}
+	assertSync(second.ComputerID, second.AgentID, secondVersion)
+	downloaded, archive, err := service.Download(ctx, second.ComputerID, selector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(archive)
+	_ = archive.Close()
+	if err != nil || downloaded != secondVersion || !bytes.Equal(data, secondData) {
+		t.Fatalf("second Bot's publish changed after first Bot deleted its copy: %+v, %v", downloaded, err)
+	}
+
+	secondBot.AllowedComputers = nil
+	if err = store.Save(ctx, "agents", &secondBot.Meta, &secondBot); err != nil {
+		t.Fatal(err)
+	}
+	assertDownloadForbidden(second.ComputerID)
+	sync, err := service.SyncManifest(ctx, second.ComputerID)
+	if err != nil || len(sync.Bots) != 0 {
+		t.Fatalf("revoked Bot should be absent from the sync manifest: %+v, %v", sync, err)
+	}
+
+	if err = store.Update(ctx, func(tx *persistence.Tx) error {
+		return tx.PurgeAgentData(ctx, second.AgentID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err = service.Manifest(ctx, second.AgentID)
+	if err != nil || len(manifest.Shared) != 0 {
+		t.Fatalf("purged Bot retained its publication: %+v, %v", manifest, err)
+	}
+	var receipt publishReceipt
+	if err = store.Get(ctx, receiptKind, receiptID(second, "publish"), &receipt); !domain.IsMissing(err) {
+		t.Fatalf("purged Bot retained its publish receipt: %v", err)
 	}
 }
 
@@ -274,7 +386,7 @@ func TestPublishHonorsExistingComputerAPIAccess(t *testing.T) {
 			if _, err := service.Delete(ctx, binding, "demo", "delete"); !errors.As(err, &problem) || problem.Status != 403 {
 				t.Fatalf("deletion was not denied after %s: %v", change, err)
 			}
-			manifest, err := service.Manifest(ctx)
+			manifest, err := service.Manifest(ctx, binding.AgentID)
 			if err != nil || len(manifest.Shared) != 1 || manifest.Shared[0] != v1 {
 				t.Fatalf("denied publication changed the manifest: %+v, %v", manifest, err)
 			}
@@ -284,16 +396,16 @@ func TestPublishHonorsExistingComputerAPIAccess(t *testing.T) {
 
 func TestEmbeddedBuiltinDownloadsAtManifestDigest(t *testing.T) {
 	ctx := context.Background()
-	store, _ := fixtureStore(t)
+	store, binding := fixtureStore(t)
 	service, err := New(store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest, err := service.Manifest(ctx)
+	manifest, err := service.Manifest(ctx, binding.AgentID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	version, body, err := service.Download(ctx, Selector{Kind: Builtin, Digest: manifest.Builtin.Digest})
+	version, body, err := service.Download(ctx, binding.ComputerID, Selector{Kind: Builtin, Digest: manifest.Builtin.Digest})
 	if err != nil {
 		t.Fatal(err)
 	}

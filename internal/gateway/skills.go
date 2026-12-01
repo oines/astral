@@ -22,7 +22,7 @@ func (s *Service) skillRoutes() {
 			return view, domain.Missing("capability", "skills")
 		}
 		var err error
-		if view.Manifest, err = hub.Skills.Manifest(ctx); err != nil {
+		if view.Manifest, err = hub.Skills.Manifest(ctx, b.AgentID); err != nil {
 			return view, err
 		}
 		if view.Local, err = hub.SkillsStatus(ctx, b); err != nil {
