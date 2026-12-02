@@ -555,10 +555,7 @@ func (m *boundModel) Stream(ctx context.Context, req core.Request, emit func(cor
 }
 
 func (m *boundModel) stream(ctx context.Context, emit func(core.ModelEvent), invoke func(context.Context, func(core.ModelEvent)) (core.Reply, error)) (core.Reply, error) {
-	if m.sessionID != "" {
-		ctx = models.WithRequestHeaders(ctx, integration.SessionHeaders(m.presetID, m.sessionID))
-	}
-	reply, err := invoke(ctx, emit)
+	reply, err := invoke(m.withSessionContext(ctx), emit)
 	if err != nil {
 		err = safeProviderError(err)
 		if reply.Message.Role != "" {
@@ -568,12 +565,22 @@ func (m *boundModel) stream(ctx context.Context, emit func(core.ModelEvent), inv
 	return reply, err
 }
 
+func (m *boundModel) withSessionContext(ctx context.Context) context.Context {
+	if m.sessionID == "" {
+		return ctx
+	}
+	if m.presetID == "codex" {
+		ctx = models.WithPromptCacheKey(ctx, m.sessionID)
+	}
+	return models.WithRequestHeaders(ctx, integration.SessionHeaders(m.presetID, m.sessionID))
+}
+
 func (m *boundModel) PrepareExecution(ctx context.Context, request core.Request) (core.RequestExecution, error) {
 	preparer, ok := m.adapter.(core.RequestExecutionPreparer)
 	if !ok {
 		return nil, nil
 	}
-	execution, err := preparer.PrepareExecution(ctx, request)
+	execution, err := preparer.PrepareExecution(m.withSessionContext(ctx), request)
 	if err != nil || execution == nil {
 		return execution, err
 	}

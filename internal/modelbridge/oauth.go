@@ -146,6 +146,8 @@ type credentialStore struct {
 	id     string
 }
 
+func (s credentialStore) CredentialID() string { return s.id }
+
 func (s credentialStore) Load(ctx context.Context) (auth.Tokens, error) {
 	var tokens auth.Tokens
 	value, err := s.bridge.Store.Secret(ctx, s.id)
