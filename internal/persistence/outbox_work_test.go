@@ -67,7 +67,7 @@ func readOutboxWork(ctx context.Context, s *Store, legacy bool) ([]domain.Outbox
 
 func TestOutboxWorkExcludesAcceptedWithoutSchemaOrReadWrites(t *testing.T) {
 	s := outboxWorkFixture(t)
-	if _, err := s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+	if _, err := s.writeDB.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.OutboxWork(t.Context())
@@ -79,10 +79,10 @@ func TestOutboxWorkExcludesAcceptedWithoutSchemaOrReadWrites(t *testing.T) {
 		t.Fatalf("read wrote WAL: %v %v", wal, err)
 	}
 	var version, indexes int
-	if err = s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
+	if err = s.writeDB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
 		t.Fatalf("format=%d err=%v", version, err)
 	}
-	if err = s.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='index' AND name LIKE 'outbox_dispatch_%'").Scan(&indexes); err != nil || indexes != 0 {
+	if err = s.writeDB.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='index' AND name LIKE 'outbox_dispatch_%'").Scan(&indexes); err != nil || indexes != 0 {
 		t.Fatalf("added indexes=%d err=%v", indexes, err)
 	}
 }

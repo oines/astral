@@ -31,7 +31,7 @@ func saveMaintenance(ctx context.Context, writer interface {
 	return err
 }
 func (s *Store) Maintenance(ctx context.Context, kind, id string, target any) error {
-	return maintenance(ctx, s.db, kind, id, target)
+	return maintenance(ctx, s.readDB, kind, id, target)
 }
 
 func (tx *Tx) Maintenance(ctx context.Context, kind, id string, target any) error {
@@ -53,7 +53,7 @@ func maintenance(ctx context.Context, reader interface {
 }
 
 func (s *Store) PendingMaintenance(ctx context.Context, kind string) ([]json.RawMessage, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT data FROM operations WHERE kind=? AND state<>'complete'", kind)
+	rows, err := s.readDB.QueryContext(ctx, "SELECT data FROM operations WHERE kind=? AND state<>'complete'", kind)
 	if err != nil {
 		return nil, err
 	}

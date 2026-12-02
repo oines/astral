@@ -24,19 +24,22 @@ import (
 	"github.com/oines/astral-core/models/provider/openai/completions"
 	"github.com/oines/astral-core/models/provider/openai/responses"
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/keylock"
 	"github.com/oines/astral/internal/persistence"
 )
 
 type RequestValidator func(context.Context) error
 
 type Bridge struct {
-	Store        *persistence.Store
-	HTTPClient   *http.Client
-	ModelCatalog *ModelCatalog
-	Version      string
-	authMu       sync.Mutex
-	authFlows    map[string]*authFlow
-	oauthSDK     *auth.Client
+	Store         *persistence.Store
+	HTTPClient    *http.Client
+	ModelCatalog  *ModelCatalog
+	Version       string
+	authMu        sync.Mutex
+	authFlows     map[string]*authFlow
+	authProviders keylock.Locks
+	oauthOnce     sync.Once
+	oauthSDK      auth.Client
 }
 
 func ValidateURL(raw string) error {

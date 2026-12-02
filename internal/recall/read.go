@@ -165,18 +165,22 @@ func (s *Service) Read(ctx context.Context, agentID, sessionID string, request R
 	if ref.HeadID == "" {
 		return page, nil
 	}
-	s.mu.Lock()
-	// Authorization before loading Core is insufficient when this request was
-	// queued behind a permanent deletion while waiting for the index mutex.
-	if _, err = s.authorize(ctx, agentID, sessionID); err != nil {
-		s.mu.Unlock()
+	db, release, err := s.acquireDatabase(ctx)
+	if err != nil {
 		return page, err
 	}
-	db, err := s.database(ctx)
+	defer release()
+	unlock, err := s.rollouts.Lock(ctx, ref.RolloutID)
+	if err != nil {
+		return page, err
+	}
+	defer unlock()
+	// A permanent deletion may have completed while this request was waiting
+	// to build the rollout index. Reauthorize before looking at index rows.
+	_, err = s.authorize(ctx, agentID, sessionID)
 	if err == nil {
 		err = s.indexHead(ctx, db, state.RolloutID, state.Branch.HeadID)
 	}
-	s.mu.Unlock()
 	if err != nil {
 		return page, err
 	}

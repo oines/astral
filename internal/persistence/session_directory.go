@@ -5,7 +5,7 @@ import "context"
 // BotSessionRecords loads only this Bot's non-private root sessions, or the
 // direct children of a parent already authorized by the caller.
 func (s *Store) BotSessionRecords(ctx context.Context, botID, parentID string) ([]Record, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 SELECT id, revision, data FROM documents
 WHERE kind = 'sessions' AND json_extract(data, '$.agent_id') = ?
   AND COALESCE(json_extract(data, '$.subagent_parent_id'), '') = ?
@@ -31,7 +31,7 @@ ORDER BY id`, botID, parentID, parentID)
 // before their children. The caller has already validated the root and holds
 // its tree lock. Private descendants have the same ownership as public ones.
 func (s *Store) SessionSubtreeIDs(ctx context.Context, botID, rootID string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 WITH RECURSIVE bot_children(id, parent) AS MATERIALIZED (
   SELECT id, json_extract(data, '$.subagent_parent_id') FROM documents
   WHERE kind = 'sessions' AND json_extract(data, '$.agent_id') = ?
@@ -68,7 +68,7 @@ type SessionDirectoryEntry struct {
 // a stored working directory. The caller can continue from the last ID even
 // if that session has since been deleted.
 func (s *Store) ListVisibleBotSessions(ctx context.Context, botID, cwd, afterID string, limit int) ([]SessionDirectoryEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 SELECT id, json_extract(data, '$.cwd'), COALESCE(json_extract(data, '$.title'), '')
 FROM documents
 WHERE kind = 'sessions' AND id > ? AND json_extract(data, '$.agent_id') = ?

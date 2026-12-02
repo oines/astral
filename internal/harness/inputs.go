@@ -543,6 +543,18 @@ func (s *Service) ResumeContext(ctx context.Context, id string) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if err := r.requireRunnable(ctx); err != nil {
+		return err
+	}
+	snapshot, err := r.snapshot()
+	if err != nil {
+		return err
+	}
+	if !snapshot.Running && !snapshot.Maintenance {
+		if err = r.syncBusinessConfig(ctx); err != nil {
+			return err
+		}
+	}
 	return r.resumeContextLocked(ctx)
 }
 

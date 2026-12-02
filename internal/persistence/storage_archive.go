@@ -21,7 +21,7 @@ type ArchiveInfo struct {
 }
 
 func (s *Store) ConversationStorageBytes(ctx context.Context) (map[string]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT conversation_id,COALESCE(SUM(length(payload)),0) FROM observations WHERE COALESCE(json_extract(payload,'$.kind'),'')<>? GROUP BY conversation_id`, PrunedObservation)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT conversation_id,COALESCE(SUM(length(payload)),0) FROM observations WHERE COALESCE(json_extract(payload,'$.kind'),'')<>? GROUP BY conversation_id`, PrunedObservation)
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +40,7 @@ func (s *Store) ConversationStorageBytes(ctx context.Context) (map[string]int64,
 
 func (s *Store) ConversationArchiveInfo(ctx context.Context, id string) (ArchiveInfo, error) {
 	var result ArchiveInfo
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(length(payload)),0),COALESCE(MIN(json_extract(payload,'$.received_at')),''),COALESCE(MAX(json_extract(payload,'$.received_at')),'') FROM observations WHERE conversation_id=? AND COALESCE(json_extract(payload,'$.kind'),'')<>?`, id, PrunedObservation).Scan(&result.Count, &result.Bytes, &result.Oldest, &result.Newest)
+	err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(length(payload)),0),COALESCE(MIN(json_extract(payload,'$.received_at')),''),COALESCE(MAX(json_extract(payload,'$.received_at')),'') FROM observations WHERE conversation_id=? AND COALESCE(json_extract(payload,'$.kind'),'')<>?`, id, PrunedObservation).Scan(&result.Count, &result.Bytes, &result.Oldest, &result.Newest)
 	if err != nil {
 		return result, err
 	}

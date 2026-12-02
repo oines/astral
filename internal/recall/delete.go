@@ -8,11 +8,9 @@ import (
 
 // DeleteAgent completes the snapshot cleanup after DeleteSession has erased
 // each owned Rollout projection. Empty-result snapshots have no Session link,
-// so they must be removed by Agent ownership as well. The durable Host intent
-// and the same mutex used by snapshot/index creation prevent late rebuilds.
+// so they must be removed by Agent ownership as well. Snapshot publication
+// rechecks the durable Host intent under the same SQLite writer.
 func (s *Service) DeleteAgent(ctx context.Context, id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	var agent domain.Agent
 	if err := s.store.Get(ctx, "agents", id, &agent); err != nil {
 		if !domain.IsMissing(err) {
@@ -21,29 +19,38 @@ func (s *Service) DeleteAgent(ctx context.Context, id string) error {
 	} else if !agent.Deletion {
 		return domain.Conflict("Bot deletion intent is missing")
 	}
-	db, err := s.database(ctx)
+	db, release, err := s.acquireDatabase(ctx)
 	if err != nil {
 		return err
 	}
+	defer release()
 	_, err = db.ExecContext(ctx, "DELETE FROM snapshots WHERE agent_id=?", id)
 	return err
 }
 
-// DeleteSession erases its private Rollout projection and invalidates snapshot
-// cursors containing that Session, rather than retaining deleted passages.
+// DeleteSession erases its Rollout projection and invalidates snapshots whose
+// frozen heads depended on it, including legacy shared-history branches.
 func (s *Service) DeleteSession(ctx context.Context, id, rollout string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	db, err := s.database(ctx)
+	db, release, err := s.acquireDatabase(ctx)
 	if err != nil {
 		return err
+	}
+	defer release()
+	if rollout != "" {
+		unlock, err := s.rollouts.Lock(ctx, rollout)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "DELETE FROM snapshots WHERE id IN (SELECT snapshot_id FROM snapshot_sessions WHERE session_id=?)", id); err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM snapshots
+ WHERE id IN (SELECT snapshot_id FROM snapshot_sessions WHERE session_id=?)
+ OR (kind='search' AND ?<>'' AND id IN (SELECT snapshot_id FROM snapshot_sessions WHERE rollout_id=?))`, id, rollout, rollout); err != nil {
 		return err
 	}
 	if rollout != "" {

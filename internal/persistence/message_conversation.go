@@ -15,7 +15,7 @@ func (s *Store) MessageConversation(ctx context.Context, connectionID, externalC
 	if connectionID == "" || messageID == "" {
 		return result, domain.Missing("message source", messageID)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT c.data FROM documents c
+	rows, err := s.readDB.QueryContext(ctx, `SELECT c.data FROM documents c
 WHERE c.kind='conversations' AND json_extract(c.data,'$.connection_id')=?
 AND (?='' OR json_extract(c.data,'$.external_id')=?)
 AND EXISTS (SELECT 1 FROM observations o WHERE o.conversation_id=c.id

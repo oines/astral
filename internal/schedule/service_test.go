@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -289,6 +290,83 @@ func TestConcurrentTicksDoNotDuplicateAdmission(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("duplicate admission: %d", count)
+	}
+}
+
+func TestWorkerDispatchesLaterTickWhileAnotherPlanIsDelivering(t *testing.T) {
+	slowStarted, fastStarted := make(chan Occurrence, 1), make(chan Occurrence, 1)
+	stopping, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	s, now := fixture(t, func(ctx context.Context, occurrence Occurrence) error {
+		if occurrence.Title == "Slow" {
+			slowStarted <- occurrence
+			<-ctx.Done()
+			close(stopping)
+			<-release
+			return ctx.Err()
+		}
+		fastStarted <- occurrence
+		return nil
+	})
+	var clock atomic.Int64
+	clock.Store(now.UnixNano())
+	s.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
+	slowInput := once(now.Add(time.Minute))
+	slowInput.Title = "Slow"
+	slow := mustCreate(t, s, slowInput)
+	fastInput := once(now.Add(2 * time.Minute))
+	fastInput.Title = "Fast"
+	fast := mustCreate(t, s, fastInput)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		unblock()
+		shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := s.Close(shutdown); err != nil {
+			t.Errorf("close scheduler: %v", err)
+		}
+	})
+	awaitDelivery := func(delivery <-chan Occurrence, plan domain.Schedule) {
+		t.Helper()
+		select {
+		case occurrence := <-delivery:
+			if occurrence.ScheduleID != plan.ID || !occurrence.ScheduledAt.Equal(*plan.NextRunAt) {
+				t.Fatalf("wrong occurrence: %+v", occurrence)
+			}
+		case <-ctx.Done():
+			t.Fatalf("worker did not deliver %s: %v", plan.Title, ctx.Err())
+		}
+	}
+	clock.Store(slow.NextRunAt.UnixNano())
+	awaitDelivery(slowStarted, slow)
+	clock.Store(fast.NextRunAt.UnixNano())
+	awaitDelivery(fastStarted, fast)
+
+	closeCtx, cancelClose := context.WithCancel(ctx)
+	defer cancelClose()
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close(closeCtx) }()
+	select {
+	case <-stopping:
+	case <-ctx.Done():
+		t.Fatal("worker shutdown did not reach the active delivery")
+	}
+	cancelClose()
+	if err := <-closed; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Close returned before the active delivery finished: %v", err)
+	}
+	select {
+	case <-s.done:
+		t.Fatal("scheduler closed before its delivery returned")
+	default:
+	}
+	unblock()
+	if err := s.Close(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -2,7 +2,6 @@ package recall
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"reflect"
 	"slices"
@@ -99,17 +98,27 @@ func (s *Service) Search(ctx context.Context, agentID string, request SearchRequ
 	if err != nil {
 		return page, err
 	}
-	var db *sql.DB
 	var parameters SearchRequest
 	var terms []string
-	position := cursor{Version: 1, Kind: "search"}
 	if request.Cursor == "" {
 		parameters, terms, err = normalizeSearch(request)
-		if err == nil {
-			db, position.Snapshot, err = s.snapshot(ctx, agentID, "search", parameters, scope{ids: parameters.SessionIDs, source: parameters.Source, conversationID: parameters.ConversationID, archived: parameters.Archived})
+		if err != nil {
+			return page, err
 		}
+	}
+	if err = s.activeAgent(ctx, agentID); err != nil {
+		return page, err
+	}
+	db, release, err := s.acquireDatabase(ctx)
+	if err != nil {
+		return page, err
+	}
+	defer release()
+	position := cursor{Version: 1, Kind: "search"}
+	if request.Cursor == "" {
+		position.Snapshot, err = s.snapshot(ctx, db, agentID, "search", parameters, scope{ids: parameters.SessionIDs, source: parameters.Source, conversationID: parameters.ConversationID, archived: parameters.Archived})
 	} else {
-		db, position, err = s.resume(ctx, agentID, "search", request.Cursor, &parameters)
+		position, err = s.resume(ctx, db, agentID, "search", request.Cursor, &parameters)
 		if err == nil {
 			var supplied SearchRequest
 			supplied = request

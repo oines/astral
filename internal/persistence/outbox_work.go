@@ -6,7 +6,7 @@ import "context"
 // All other statuses remain available to the existing scheduler's ordering
 // and dependency rules, including uncertain effects that must not be retried.
 func (s *Store) OutboxWork(ctx context.Context) ([]Record, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,revision,data FROM documents WHERE kind='outbox' AND json_extract(data,'$.status') IS NOT 'accepted' ORDER BY id`)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT id,revision,data FROM documents WHERE kind='outbox' AND json_extract(data,'$.status') IS NOT 'accepted' ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}

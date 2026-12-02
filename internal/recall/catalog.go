@@ -43,6 +43,9 @@ func (s *Service) lastActivity(ctx context.Context, db *sql.DB, rollout, head st
 		err := db.QueryRowContext(ctx, `SELECT activity_at FROM entries WHERE rollout_id=? AND id=?
  UNION ALL SELECT activity_at FROM catalog_heads WHERE rollout_id=? AND head_id=? LIMIT 1`, rollout, id, rollout, id).Scan(&activity)
 		if err == nil {
+			if id == head {
+				return activity, nil
+			}
 			break
 		}
 		if !errors.Is(err, sql.ErrNoRows) {

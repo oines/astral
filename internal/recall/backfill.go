@@ -1,0 +1,184 @@
+package recall
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"math"
+	"time"
+
+	core "github.com/oines/astral-core"
+)
+
+const stageIndexSchema = `
+CREATE TEMP TABLE recall_stage_entries (
+ ordinal INTEGER PRIMARY KEY, id TEXT UNIQUE, parent_id TEXT NOT NULL,
+ writer_id TEXT NOT NULL, sequence INTEGER NOT NULL, time INTEGER NOT NULL, activity_at INTEGER NOT NULL
+);
+CREATE TEMP TABLE recall_stage_blocks (
+ ordinal INTEGER NOT NULL, part INTEGER NOT NULL, kind TEXT NOT NULL,
+ role TEXT NOT NULL, tool_name TEXT NOT NULL, text TEXT NOT NULL, folded TEXT NOT NULL,
+ PRIMARY KEY(ordinal,part)
+) WITHOUT ROWID;`
+
+const indexEntryExists = "SELECT EXISTS(SELECT 1 FROM entries WHERE rollout_id=? AND id=?)"
+const indexPageSize = 32
+
+// Core reads ancestors newest-first. Stage only the text projection on a
+// connection's private TEMP tables so source reads never hold the Recall
+// writer. Publish oldest-first in bounded batches: an indexed head always has
+// all ancestors, including if a build stops between batches.
+// The caller serializes index and deletion for the affected rollout.
+func (s *Service) indexHead(ctx context.Context, db *sql.DB, rollout, head string) error {
+	if head == "" {
+		return nil
+	}
+	var indexed bool
+	if err := db.QueryRowContext(ctx, indexEntryExists, rollout, head).Scan(&indexed); err != nil || indexed {
+		return err
+	}
+	var hasAncestors bool
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM entries WHERE rollout_id=?)", rollout).Scan(&hasAncestors); err != nil {
+		return err
+	}
+	select {
+	case s.indexSlots <- struct{}{}:
+		defer func() { <-s.indexSlots }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := conn.ExecContext(cleanup, "DROP TABLE IF EXISTS temp.recall_stage_blocks; DROP TABLE IF EXISTS temp.recall_stage_entries"); err != nil {
+			// Discard the physical connection if its private projection cannot
+			// be cleaned before returning it to the pool.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
+	if _, err = conn.ExecContext(ctx, stageIndexSchema); err != nil {
+		return err
+	}
+	batches, err := s.stageIndex(ctx, conn, rollout, head, hasAncestors)
+	if err != nil {
+		return err
+	}
+	for i := len(batches) - 1; i > 0; i-- {
+		if err = publishIndexBatch(ctx, conn, rollout, batches[i-1]+1, batches[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) stageIndex(ctx context.Context, conn *sql.Conn, rollout, head string, hasAncestors bool) ([]int, error) {
+	entries, err := conn.PrepareContext(ctx, "INSERT INTO temp.recall_stage_entries VALUES(?,?,?,?,?,?,?)")
+	if err != nil {
+		return nil, err
+	}
+	defer entries.Close()
+	blocks, err := conn.PrepareContext(ctx, "INSERT INTO temp.recall_stage_blocks VALUES(?,?,?,?,?,?,?)")
+	if err != nil {
+		return nil, err
+	}
+	defer blocks.Close()
+	batches := []int{0}
+	count := 0
+	limit := indexPageSize
+	if hasAncestors {
+		// The usual incremental update is one new message. Avoid hydrating a
+		// page of already indexed messages and attachments to locate its parent.
+		limit = 1
+	}
+	indexed := func(id string) (bool, error) {
+		var found bool
+		err := conn.QueryRowContext(ctx, indexEntryExists, rollout, id).Scan(&found)
+		return found, err
+	}
+	for current := head; current != ""; {
+		if hasAncestors && count != 0 {
+			if found, err := indexed(current); err != nil || found {
+				return batches, err
+			}
+		}
+		page, err := s.core.Scan(ctx, rollout, core.Query{PathHead: current, Limit: limit, MaxBytes: 8 << 20})
+		if errors.Is(err, core.ErrBudget) {
+			// Keep ordinary pages bounded while preserving the old ability to
+			// index a single unusually large history entry.
+			page, err = s.core.Scan(ctx, rollout, core.Query{PathHead: current, Limit: 1, MaxBytes: math.MaxInt})
+		}
+		if err != nil {
+			return nil, err
+		}
+		for i, record := range page.Records {
+			e := record.Entry
+			if record.Projection == nil || e.ID != current || e.ParentID == current {
+				return nil, core.ErrCorrupt
+			}
+			if hasAncestors && i > 0 {
+				if found, err := indexed(e.ID); err != nil {
+					return nil, err
+				} else if found {
+					return append(batches, count), nil
+				}
+			}
+			count++
+			if _, err = entries.ExecContext(ctx, count, e.ID, e.ParentID, e.SessionID, e.Sequence, e.Time.UnixNano(), activityTime(e)); err != nil {
+				return nil, err
+			}
+			for _, part := range extract(e) {
+				if _, err = blocks.ExecContext(ctx, count, part.part, part.kind, part.role, part.tool, part.text, fold(part.text)); err != nil {
+					return nil, err
+				}
+			}
+			current = e.ParentID
+		}
+		if len(page.Records) == 0 || current != page.Next {
+			return nil, core.ErrCorrupt
+		}
+		batches = append(batches, count)
+		limit = min(indexPageSize, limit*2)
+	}
+	return batches, nil
+}
+
+func publishIndexBatch(ctx context.Context, conn *sql.Conn, rollout string, first, last int) error {
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `WITH RECURSIVE activity(ordinal, at) AS (
+ SELECT s.ordinal,coalesce(nullif(s.activity_at,0),e.activity_at,0)
+ FROM temp.recall_stage_entries s LEFT JOIN entries e ON e.rollout_id=? AND e.id=s.parent_id
+ WHERE s.ordinal=?
+ UNION ALL
+ SELECT s.ordinal,coalesce(nullif(s.activity_at,0),a.at)
+ FROM activity a JOIN temp.recall_stage_entries s ON s.ordinal=a.ordinal-1 WHERE s.ordinal>=?
+)
+INSERT INTO entries SELECT ?,s.id,s.parent_id,s.writer_id,s.sequence,s.time,a.at
+ FROM activity a JOIN temp.recall_stage_entries s USING(ordinal)`, rollout, last, first, rollout)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO blocks(rollout_id,entry_id,part,kind,role,tool_name,text,folded)
+ SELECT ?,s.id,b.part,b.kind,b.role,b.tool_name,b.text,b.folded
+ FROM temp.recall_stage_blocks b JOIN temp.recall_stage_entries s USING(ordinal)
+ WHERE b.ordinal BETWEEN ? AND ?`, rollout, first, last)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO blocks_fts(rowid,folded)
+ SELECT b.id,b.folded FROM temp.recall_stage_entries s JOIN blocks b ON b.rollout_id=? AND b.entry_id=s.id
+ WHERE s.ordinal BETWEEN ? AND ?`, rollout, first, last)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}

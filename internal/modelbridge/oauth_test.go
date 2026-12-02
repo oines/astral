@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +33,90 @@ func saveAuthProvider(t *testing.T, b *Bridge, id string) domain.Provider {
 		t.Fatal(err)
 	}
 	return provider
+}
+
+func TestSlowAuthorizationDoesNotBlockAnotherProviderOrCommitSupersededFlow(t *testing.T) {
+	b := testBridge(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	first := saveAuthProvider(t, b, "github-copilot")
+	second := saveAuthProvider(t, b, "github-copilot")
+	entered, released := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	defer release()
+	var starts atomic.Int32
+	b.HTTPClient = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		switch request.URL.Path {
+		case "/login/device/code":
+			return authResponse(200, fmt.Sprintf(`{"device_code":"device-%d","user_code":"USER-CODE","verification_uri":"https://github.com/login/device"}`, starts.Add(1))), nil
+		case "/login/oauth/access_token":
+			var input map[string]string
+			if err := json.NewDecoder(request.Body).Decode(&input); err != nil {
+				return nil, err
+			}
+			if input["device_code"] == "device-1" {
+				close(entered)
+				select {
+				case <-released:
+				case <-request.Context().Done():
+					return nil, request.Context().Err()
+				}
+			}
+			return authResponse(200, `{"access_token":"fixture-token"}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected authorization path %s", request.URL.Path)
+		}
+	})}
+	old, err := b.StartAuthorization(ctx, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := b.StartAuthorization(ctx, second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldDone := make(chan error, 1)
+	go func() {
+		_, err := b.PollAuthorization(ctx, old.ID)
+		oldDone <- err
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("first provider poll did not reach the transport")
+	}
+	otherDone := make(chan error, 1)
+	go func() {
+		connected, err := b.PollAuthorization(ctx, other.ID)
+		if err == nil && (connected.Status != "connected" || connected.Provider == nil || connected.Provider.ID != second.ID) {
+			err = fmt.Errorf("second provider did not connect: %s", connected.Status)
+		}
+		if err == nil {
+			_, err = b.StartAuthorization(ctx, first.ID)
+		}
+		otherDone <- err
+	}()
+	select {
+	case err := <-otherDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("another provider could not connect and replace the old flow while its poll was in flight")
+	}
+	release()
+	select {
+	case err := <-oldDone:
+		if !domain.IsMissing(err) {
+			t.Fatalf("superseded flow committed: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("superseded poll did not finish")
+	}
+	var unchanged domain.Provider
+	if err := b.Store.Get(ctx, "providers", first.ID, &unchanged); err != nil || unchanged.CredentialID != "" {
+		t.Fatalf("superseded flow modified its provider: %v", err)
+	}
 }
 
 func TestCopilotAuthorizationThrottlesPollingAndBoundsCredentials(t *testing.T) {

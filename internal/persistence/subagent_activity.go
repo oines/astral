@@ -49,7 +49,7 @@ func (s *Store) SubagentActivities(ctx context.Context, parent, cursor string, l
 		page.Cursor = strconv.FormatUint(boundary, 10)
 	}
 	args = append(args, limit+1)
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.readDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return page, err
 	}

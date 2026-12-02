@@ -158,7 +158,7 @@ func TestMigrationAdoptsOnlySupportedBaselineAndIsIdempotent(t *testing.T) {
 		t.Fatalf("baseline replaced master.key: %v", err)
 	}
 	var count int
-	if err = st.db.QueryRow("SELECT count(*) FROM goose_db_version").Scan(&count); err != nil || count != int(FormatVersion-BaselineVersion)+2 {
+	if err = st.readDB.QueryRow("SELECT count(*) FROM goose_db_version").Scan(&count); err != nil || count != int(FormatVersion-BaselineVersion)+2 {
 		t.Fatalf("baseline applied more than once: %d %v", count, err)
 	}
 }
