@@ -341,12 +341,17 @@ func (s *Service) ModelFallbackPending(ctx context.Context, id string) (bool, er
 		if coreErr != nil && !errors.Is(coreErr, core.ErrNotFound) {
 			return false, coreErr
 		}
-		if coreState.LastRun == nil || coreState.LastRun.ID != state.ObservedRunID || coreState.LastRun.Status != "completed" {
+		last := coreState.LastRun
+		if last == nil || last.ID != state.ObservedRunID {
 			return true, nil
 		}
-		// New input may already have been accepted after natural completion.
-		// Do not hold that input behind the reconciler's next polling interval.
+		if last.Status != "completed" && (last.Status != "cancelled" || state.Resumable) {
+			return true, nil
+		}
+		// The observed Run is terminal. Release admission even if an ACP
+		// attachment cancelled it and the background worker has not caught up.
 		state.Phase = "complete"
+		state.NextProbeAt = time.Time{}
 		if probe, ok := s.modelFallbackProbes[id]; ok {
 			probe.cancel()
 			delete(s.modelFallbackProbes, id)
