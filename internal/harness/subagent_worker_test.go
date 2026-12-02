@@ -56,7 +56,7 @@ func (s *subagentWorkerStore) Scan(ctx context.Context, rollout string, query co
 
 func (s *subagentWorkerStore) Commit(ctx context.Context, id string, commit core.Commit) (core.Receipt, error) {
 	receipt, err := s.Store.Commit(ctx, id, commit)
-	if err == nil && s.uncertain.Load() {
+	if err == nil && id == s.childID && s.uncertain.Load() {
 		for _, entry := range commit.Entries {
 			if entry.Run != nil && entry.Run.Status == "completed" && s.uncertain.CompareAndSwap(true, false) {
 				s.uncertainID.Store(commit.ID)
@@ -103,9 +103,12 @@ func TestSubagentWorkerSleepsUntilDurableHostWorkChanges(t *testing.T) {
 		t.Fatal("restart did not perform the initial cold-child sweep")
 	}
 	// Join the child's first reconciliation before observing the idle period.
-	f.service.subagentMu.Lock()
+	unlock, lockErr := f.service.treeLocks.Lock(f.ctx, parent.id)
+	if lockErr != nil {
+		t.Fatal(lockErr)
+	}
 	reads := counted.stateReads.Load()
-	f.service.subagentMu.Unlock()
+	unlock()
 	requests := f.count()
 	select {
 	case <-time.After(1200 * time.Millisecond):
@@ -284,15 +287,20 @@ func testSubagentWorkerDeliveryRetry(t *testing.T, unrelatedWakes bool) {
 
 func TestSubagentWorkerObservesConfirmedUncertainTerminalCommit(t *testing.T) {
 	f := newFixture(t, 0, func(context.Context, int, map[string]any) any { return textReply("Durable child result.") })
-	parent := subagentTestSeed(t, f)
-	counted := &subagentWorkerStore{Store: f.coreStore}
+	parentID := subagentTestSeed(t, f).id
+	const executionID = "event-driven-uncertain"
+	childID := "session_subagent_" + digest([]string{parentID, executionID})[:32]
+	counted := &subagentWorkerStore{Store: f.coreStore, childID: childID}
 	counted.uncertain.Store(true)
-	// Host inspection and the newly opened child's Core share the fault Store;
-	// the already-open parent's Core remains on its original Store.
-	f.service.subagentMu.Lock()
-	f.service.CoreStore = counted
-	f.service.subagentMu.Unlock()
-	child := subagentTestSpawn(t, f, parent, "event-driven-uncertain", "Complete with a lost commit response.", false)
+	if err := f.service.Close(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.service = New(f.store, counted, f.service.Models, f.hub)
+	parent, err := f.service.open(f.ctx, parentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := subagentTestSpawn(t, f, parent, executionID, "Complete with a lost commit response.", false)
 	state := subagentTestFinished(t, f, child.SessionID)
 	subagentWorkerCheckpoint(t, f, child.SessionID, state)
 	f.idle(t, parent.id)

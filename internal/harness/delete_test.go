@@ -11,11 +11,14 @@ import (
 	"github.com/oines/astral/internal/recall"
 )
 
-func TestPermanentSessionDeletionCancelsWhileWaitingForBotDeletion(t *testing.T) {
+func TestPermanentSessionDeletionCancelsWhileWaitingForTreeDeletion(t *testing.T) {
 	f := newFixture(t, 0, func(context.Context, int, map[string]any) any { return textReply("unused") })
 	record := archiveForDeletion(t, f, f.session.ID)
-	f.service.deleteMu.Lock()
-	defer f.service.deleteMu.Unlock()
+	unlock, err := f.service.deleteLocks.Lock(f.ctx, record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
 	done := make(chan error, 1)
@@ -27,7 +30,7 @@ func TestPermanentSessionDeletionCancelsWhileWaitingForBotDeletion(t *testing.T)
 			t.Fatal("deletion ignored worker cancellation", err)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("session cleanup cannot leave the Bot deletion lock wait")
+		t.Fatal("session cleanup cannot leave the same-tree deletion lock wait")
 	}
 	var retained domain.Session
 	if err := f.store.Get(f.ctx, "sessions", record.ID, &retained); err != nil || retained.Deletion != nil {

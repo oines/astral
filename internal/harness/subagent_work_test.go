@@ -109,9 +109,12 @@ func TestSubagentWorkerDoesNotReadSettledChildrenForEitherRoot(t *testing.T) {
 	case <-f.ctx.Done():
 		t.Fatal(f.ctx.Err())
 	}
-	f.service.subagentMu.Lock()
+	unlock, lockErr := f.service.treeLocks.Lock(f.ctx, parent.id)
+	if lockErr != nil {
+		t.Fatal(lockErr)
+	}
 	reads := counted.stateReads.Load()
-	f.service.subagentMu.Unlock()
+	unlock()
 	for _, id := range []string{parent.id, other.ID} {
 		for i := range 2 {
 			if _, err := f.service.Submit(f.ctx, id, InputRequest{ID: fmt.Sprintf("selective-root-%s-%d", id, i), Text: "Complete this independent root request."}); err != nil {

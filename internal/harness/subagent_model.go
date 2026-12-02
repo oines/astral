@@ -14,18 +14,20 @@ import (
 const subagentModelChangeKind = "subagent_model_change"
 
 type subagentModelChange struct {
-	RootID     string              `json:"root_id"`
-	Selection  core.ModelSelection `json:"selection"`
-	SessionIDs []string            `json:"session_ids"`
+	RootID        string              `json:"root_id"`
+	Selection     core.ModelSelection `json:"selection"`
+	SessionIDs    []string            `json:"session_ids"`
+	PriorityBatch *string             `json:"priority_batch,omitempty"`
 }
 
 // A parent controls one direct child. Composer uses selectSubagentModels for
 // its separate, explicit operation over the complete delegation tree.
 func (s *Service) selectDirectSubagentModel(ctx context.Context, parent, id string, selection core.ModelSelection) error {
-	if err := lockSubagentContext(ctx, &s.subagentMu); err != nil {
+	unlock, err := s.lockSessionTree(ctx, parent)
+	if err != nil {
 		return err
 	}
-	defer s.subagentMu.Unlock()
+	defer unlock()
 	if err := s.requireRunnable(ctx, parent); err != nil {
 		return err
 	}
@@ -35,19 +37,23 @@ func (s *Service) selectDirectSubagentModel(ctx context.Context, parent, id stri
 	if _, err := s.Models.ResolveSelection(ctx, selection); err != nil {
 		return err
 	}
-	if err := s.reconcileSubagentModelChangesLocked(ctx); err != nil {
+	record, err := s.subagentRecord(ctx, parent, id)
+	if err != nil {
 		return err
 	}
-	if _, err := s.subagentRecord(ctx, parent, id); err != nil {
+	release, err := s.LockAgent(ctx, record.AgentID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := s.reconcileSessionModelChangesLocked(ctx, record); err != nil {
 		return err
 	}
 	if err := s.Store.Update(ctx, func(tx *persistence.Tx) error {
-		var settings subagentSettings
-		if err := tx.Get(ctx, "subagent_settings", id, &settings); err != nil {
+		if err := saveSubagentModelSelection(ctx, tx, id, selection); err != nil {
 			return err
 		}
-		settings.Configuration.Selection = selection
-		return tx.Save(ctx, "subagent_settings", &settings.Meta, &settings)
+		return removeAgentModelPrioritySessions(ctx, tx, record.AgentID, nil, func(candidate string) bool { return candidate == id })
 	}); err != nil {
 		return err
 	}
@@ -71,7 +77,7 @@ func (s *Service) selectDirectSubagentModel(ctx context.Context, parent, id stri
 		return nil
 	}
 	child.mu.Lock()
-	err := child.syncSubagentModel(ctx)
+	err = child.syncSubagentModel(ctx)
 	child.mu.Unlock()
 	if errors.Is(err, core.ErrBusy) {
 		return nil
@@ -90,97 +96,61 @@ func (s *Service) SelectModelReasoning(ctx context.Context, id, profileID string
 }
 
 func (s *Service) applySubagentModelSelection(ctx context.Context, id string, selection core.ModelSelection, keepModel bool) error {
-	if err := lockSubagentContext(ctx, &s.subagentMu); err != nil {
+	unlock, err := s.lockSessionTree(ctx, id)
+	if err != nil {
 		return err
 	}
-	defer s.subagentMu.Unlock()
-	if err := s.requireRunnable(ctx, id); err != nil {
+	resume, err := s.applySubagentModelSelectionLocked(ctx, id, selection, keepModel)
+	unlock()
+	if err != nil || !resume {
 		return err
+	}
+	return s.resumeIMSession(ctx, id)
+}
+
+func (s *Service) applySubagentModelSelectionLocked(ctx context.Context, id string, selection core.ModelSelection, keepModel bool) (bool, error) {
+	var root domain.Session
+	if err := s.Store.Get(ctx, "sessions", id, &root); err != nil {
+		return false, err
+	}
+	release, err := s.LockAgent(ctx, root.AgentID)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	if err := persistence.CheckSessionRunnable(ctx, root, s.Store); err != nil {
+		return false, err
 	}
 	if _, err := s.Models.ResolveSelection(ctx, selection); err != nil {
-		return err
+		return false, err
 	}
-	if err := s.reconcileSubagentModelChangesLocked(ctx); err != nil {
-		return err
+	if err := s.reconcileSessionModelChangesLocked(ctx, root); err != nil {
+		return false, err
 	}
+	childIDs, err := s.Store.SessionSubtreeIDs(ctx, root.AgentID, id)
+	if err != nil {
+		return false, err
+	}
+	for _, childID := range childIDs {
+		if err := s.reconcileTreeModelChangesLocked(ctx, childID); err != nil {
+			return false, err
+		}
+	}
+	change := subagentModelChange{RootID: id, Selection: selection, SessionIDs: append([]string{id}, childIDs...)}
 	r, err := s.open(ctx, id)
 	if err != nil {
-		return err
+		return false, err
 	}
-	var root domain.Session
-	if err = s.Store.Get(ctx, "sessions", id, &root); err != nil {
-		return err
-	}
-	rows, err := s.Store.List(ctx, "sessions")
-	if err != nil {
-		return err
-	}
-	selected := map[string]bool{id: true}
-	change := subagentModelChange{RootID: id, Selection: selection, SessionIDs: []string{id}}
-	for added := true; added; {
-		added = false
-		for _, row := range rows {
-			var child domain.Session
-			if err = json.Unmarshal(row.Data, &child); err != nil {
-				return err
-			}
-			if child.AgentID == root.AgentID && child.Deletion == nil && child.SubagentParentID != "" && selected[child.SubagentParentID] && !selected[child.ID] {
-				selected[child.ID], added = true, true
-				change.SessionIDs = append(change.SessionIDs, child.ID)
-			}
-		}
-	}
-	r.mu.Lock()
-	if _, scoped := persistence.CurrentSessionScope(ctx); scoped {
-		var current domain.Session
-		if err = s.Store.Get(ctx, "sessions", id, &current); err == nil {
-			err = persistence.CheckSessionAccess(ctx, current, s.Store)
-		}
-		if err != nil {
-			r.mu.Unlock()
-			return err
-		}
-	}
-	if _, err = r.readableCore(); err != nil {
-		r.mu.Unlock()
-		return err
-	}
-	active := r.core.Load().Configuration().Selection
-	if keepModel && active.ID != selection.ID {
-		r.mu.Unlock()
-		return domain.Conflict("the Session model changed; reload its configuration")
-	}
-	previous, err := s.modelPreferredSelection(ctx, id, active)
-	if err != nil {
-		r.mu.Unlock()
-		return err
-	}
-	changed := !jsonEqual(previous, selection) || !jsonEqual(active, selection)
-
-	// Record the intent before the first Core write. Recovery only propagates
-	// it if the root's durable selection confirms that write succeeded.
-	if err = s.Store.SaveMaintenance(ctx, subagentModelChangeKind, id, "running", change); err == nil {
-		err = r.core.Load().SelectModel(ctx, selection)
-		if errors.Is(err, core.ErrBusy) || errors.Is(err, core.ErrClosed) || errors.Is(err, core.ErrInvalid) {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			err = errors.Join(err, s.Store.DeleteMaintenance(cleanup, subagentModelChangeKind, id))
-			cancel()
-		}
-	}
-	r.mu.Unlock()
+	changed, err := s.commitSubagentModelSelection(ctx, r, root.AgentID, &change, keepModel)
 	if err != nil {
 		s.wakeSubagents(id) // Uncertain Core writes retain their recovery intent.
-		return err
+		return false, err
 	}
 	s.notify(id)
-	s.wakeSubagents(id)
-	if err = s.persistSubagentModelChange(ctx, change); err != nil {
-		return err
+	if err = s.persistSubagentModelChange(ctx, root.AgentID, change); err != nil {
+		return false, err
 	}
-	for _, childID := range change.SessionIDs {
-		if childID == id {
-			continue
-		}
+	for _, childID := range change.SessionIDs[1:] {
 		s.mu.Lock()
 		child := s.runtimes[childID]
 		s.mu.Unlock()
@@ -196,21 +166,86 @@ func (s *Service) applySubagentModelSelection(ctx context.Context, id string, se
 			continue
 		}
 		child.mu.Lock()
-		err = child.syncSubagentModel(ctx)
+		err = child.requireRunnable(ctx)
+		if err == nil {
+			err = child.syncSubagentModel(ctx)
+		}
 		child.mu.Unlock()
+		if persistence.IsSessionArchived(err) || domain.IsMissing(err) {
+			continue
+		}
 		if err != nil && !errors.Is(err, core.ErrBusy) {
-			return err
+			return false, err
 		}
 	}
-	if changed && root.SubagentParentID == "" {
-		return s.resumeIMSession(ctx, id)
-	}
-	return nil
+	return changed && root.SubagentParentID == "", nil
 }
 
-// The caller holds subagentMu. Desired child selections and acknowledgement
+func (s *Service) commitSubagentModelSelection(ctx context.Context, r *runtime, agentID string, change *subagentModelChange, keepModel bool) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, scoped := persistence.CurrentSessionScope(ctx); scoped {
+		var current domain.Session
+		if err := s.Store.Get(ctx, "sessions", r.id, &current); err != nil {
+			return false, err
+		}
+		if err := persistence.CheckSessionAccess(ctx, current, s.Store); err != nil {
+			return false, err
+		}
+	}
+	session, err := r.readableCore()
+	if err != nil {
+		return false, err
+	}
+	active := session.Configuration().Selection
+	if keepModel && active.ID != change.Selection.ID {
+		return false, domain.Conflict("the Session model changed; reload its configuration")
+	}
+	previous, err := s.modelPreferredSelection(ctx, r.id, active)
+	if err != nil {
+		return false, err
+	}
+	changed := !jsonEqual(previous, change.Selection) || !jsonEqual(active, change.Selection)
+
+	// Recovery propagates only after a durable Core write. Capture the older
+	// bulk batch in the same transaction so recovery never prunes a newer one.
+	err = s.Store.Update(ctx, func(tx *persistence.Tx) error {
+		var pending agentModelPriorityChange
+		if err := tx.Maintenance(ctx, agentModelPriorityChangeKind, agentID, &pending); err == nil {
+			change.PriorityBatch = &pending.BatchID
+		} else if !domain.IsMissing(err) {
+			return err
+		}
+		return tx.SaveMaintenance(ctx, subagentModelChangeKind, r.id, "running", change)
+	})
+	if err != nil {
+		return false, err
+	}
+	err = session.SelectModel(ctx, change.Selection)
+	if errors.Is(err, core.ErrBusy) || errors.Is(err, core.ErrClosed) || errors.Is(err, core.ErrInvalid) {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err = errors.Join(err, s.Store.DeleteMaintenance(cleanup, subagentModelChangeKind, r.id))
+		cancel()
+	}
+	return changed, err
+}
+
+func saveSubagentModelSelection(ctx context.Context, tx *persistence.Tx, id string, selection core.ModelSelection) error {
+	var settings subagentSettings
+	if err := tx.Get(ctx, "subagent_settings", id, &settings); err != nil {
+		return err
+	}
+	if jsonEqual(settings.Configuration.Selection, selection) {
+		return nil
+	}
+	settings.Configuration.Selection = selection
+	return tx.Save(ctx, "subagent_settings", &settings.Meta, &settings)
+}
+
+// The caller holds the tree lock. Desired child selections and acknowledgement
 // share one Host transaction; a crash cannot leave an untracked partial tree.
-func (s *Service) persistSubagentModelChange(ctx context.Context, change subagentModelChange) error {
+func (s *Service) persistSubagentModelChange(ctx context.Context, agentID string, change subagentModelChange) error {
+	runnable := make(map[string]bool, len(change.SessionIDs))
 	for _, id := range change.SessionIDs {
 		var record domain.Session
 		if err := s.Store.Get(ctx, "sessions", id, &record); domain.IsMissing(err) {
@@ -218,29 +253,39 @@ func (s *Service) persistSubagentModelChange(ctx context.Context, change subagen
 		} else if err != nil {
 			return err
 		}
-		if record.Deletion == nil {
-			if err := s.setPreferredModel(ctx, id, change.Selection); err != nil {
-				return err
-			}
+		if err := persistence.CheckSessionRunnable(ctx, record, s.Store); domain.IsMissing(err) || persistence.IsSessionArchived(err) {
+			continue
+		} else if err != nil {
+			return err
 		}
+		if record.AgentID != agentID {
+			continue
+		}
+		if err := s.setPreferredModel(ctx, id, change.Selection); err != nil {
+			return err
+		}
+		runnable[id] = true
 	}
 	return s.Store.Update(ctx, func(tx *persistence.Tx) error {
 		for _, id := range change.SessionIDs {
+			if !runnable[id] {
+				continue
+			}
 			var record domain.Session
 			if err := tx.Get(ctx, "sessions", id, &record); domain.IsMissing(err) {
 				continue
 			} else if err != nil {
 				return err
 			}
-			if record.Deletion != nil || record.SubagentParentID == "" {
+			if record.SubagentParentID == "" {
 				continue
 			}
-			var settings subagentSettings
-			if err := tx.Get(ctx, "subagent_settings", id, &settings); err != nil {
+			if err := saveSubagentModelSelection(ctx, tx, id, change.Selection); err != nil {
 				return err
 			}
-			settings.Configuration.Selection = change.Selection
-			if err := tx.Save(ctx, "subagent_settings", &settings.Meta, &settings); err != nil {
+		}
+		if change.PriorityBatch != nil {
+			if err := removeAgentModelPrioritySessions(ctx, tx, agentID, change.PriorityBatch, func(id string) bool { return runnable[id] }); err != nil {
 				return err
 			}
 		}
@@ -249,56 +294,104 @@ func (s *Service) persistSubagentModelChange(ctx context.Context, change subagen
 }
 
 func (s *Service) reconcileSubagentModelChanges(ctx context.Context) error {
-	if err := lockSubagentContext(ctx, &s.subagentMu); err != nil {
-		return err
-	}
-	defer s.subagentMu.Unlock()
-	return s.reconcileSubagentModelChangesLocked(ctx)
-}
-
-func (s *Service) reconcileSubagentModelChangesLocked(ctx context.Context) error {
-	if err := s.reconcileAgentModelPriorityChangesLocked(ctx); err != nil {
-		return err
-	}
 	changes, err := s.Store.PendingMaintenance(ctx, subagentModelChangeKind)
 	if err != nil {
 		return err
 	}
+	var failures []error
 	for _, raw := range changes {
 		var change subagentModelChange
 		if err = json.Unmarshal(raw, &change); err != nil {
 			return err
 		}
-		var root domain.Session
-		err = s.Store.Get(ctx, "sessions", change.RootID, &root)
-		if err != nil && !domain.IsMissing(err) {
+		if err = s.reconcileTreeModelChanges(ctx, change.RootID); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	changes, err = s.Store.PendingMaintenance(ctx, agentModelPriorityChangeKind)
+	if err != nil {
+		return errors.Join(append(failures, err)...)
+	}
+	for _, raw := range changes {
+		var change agentModelPriorityChange
+		if err = json.Unmarshal(raw, &change); err != nil {
 			return err
 		}
-		if err == nil && root.Deletion == nil {
-			if gateErr := persistence.CheckSessionRunnable(ctx, root, s.Store); persistence.IsSessionArchived(gateErr) {
-				if err := s.Store.DeleteMaintenance(ctx, subagentModelChangeKind, change.RootID); err != nil {
-					return err
-				}
-				continue
-			} else if gateErr != nil {
-				return gateErr
-			}
-			configuration, readErr := core.ReadConfiguration(ctx, s.CoreStore, root.ID)
-			if readErr != nil && !errors.Is(readErr, core.ErrNotFound) {
-				return readErr
-			}
-			if readErr == nil && jsonEqual(configuration.Selection, change.Selection) {
-				if err = s.persistSubagentModelChange(ctx, change); err != nil {
-					return err
-				}
-				continue
-			}
+		if err = s.reconcileAgentModelPriorityChange(ctx, change.AgentID); err != nil {
+			failures = append(failures, err)
 		}
-		if err = s.Store.DeleteMaintenance(ctx, subagentModelChangeKind, change.RootID); err != nil {
+	}
+	return errors.Join(failures...)
+}
+
+func (s *Service) reconcileTreeModelChanges(ctx context.Context, targetID string) error {
+	unlock, err := s.lockSessionTree(ctx, targetID)
+	if domain.IsMissing(err) {
+		return s.Store.DeleteMaintenance(ctx, subagentModelChangeKind, targetID)
+	}
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	var target domain.Session
+	if err = s.Store.Get(ctx, "sessions", targetID, &target); domain.IsMissing(err) {
+		return s.Store.DeleteMaintenance(ctx, subagentModelChangeKind, targetID)
+	}
+	if err != nil {
+		return err
+	}
+	release, err := s.LockAgent(ctx, target.AgentID)
+	if domain.IsMissing(err) {
+		return s.Store.DeleteMaintenance(ctx, subagentModelChangeKind, targetID)
+	}
+	if err != nil {
+		return err
+	}
+	defer release()
+	return s.reconcileSessionModelChangesLocked(ctx, target)
+}
+
+// Recover older intents that could affect this Session before writing a new
+// selection. An intent in a sibling branch cannot change this Session.
+func (s *Service) reconcileSessionModelChangesLocked(ctx context.Context, target domain.Session) error {
+	if target.SubagentParentID != "" {
+		var parent domain.Session
+		if err := s.Store.Get(ctx, "sessions", target.SubagentParentID, &parent); err != nil {
+			return err
+		}
+		if err := s.reconcileSessionModelChangesLocked(ctx, parent); err != nil {
 			return err
 		}
 	}
-	return nil
+	return s.reconcileTreeModelChangesLocked(ctx, target.ID)
+}
+
+func (s *Service) reconcileTreeModelChangesLocked(ctx context.Context, targetID string) error {
+	var change subagentModelChange
+	if err := s.Store.Maintenance(ctx, subagentModelChangeKind, targetID, &change); domain.IsMissing(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var root domain.Session
+	err := s.Store.Get(ctx, "sessions", targetID, &root)
+	if err == nil {
+		err = persistence.CheckSessionRunnable(ctx, root, s.Store)
+	}
+	if domain.IsMissing(err) || persistence.IsSessionArchived(err) {
+		return s.Store.DeleteMaintenance(ctx, subagentModelChangeKind, targetID)
+	}
+	if err != nil {
+		return err
+	}
+	configuration, err := core.ReadConfiguration(ctx, s.CoreStore, targetID)
+	if err != nil && !errors.Is(err, core.ErrNotFound) {
+		return err
+	}
+	if err == nil && jsonEqual(configuration.Selection, change.Selection) {
+		return s.persistSubagentModelChange(ctx, root.AgentID, change)
+	}
+	return s.Store.DeleteMaintenance(ctx, subagentModelChangeKind, targetID)
 }
 
 // Called with the tree or runtime lock. Selection is independent from the shared

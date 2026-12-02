@@ -50,9 +50,12 @@ func TestSubagentShutdownJoinsTerminalDeliveryBeforeClosingCoreHandles(t *testin
 	store := &subagentShutdownPendingStore{Store: f.coreStore, parentID: parent.id, entered: make(chan struct{}), cancelled: make(chan struct{}), release: release}
 	// Only Host delivery uses this wrapper for the already-open parent. Its
 	// own Core Store stays unchanged, so Core.Close has no artificial blocker.
-	f.service.subagentMu.Lock()
+	unlock, lockErr := f.service.treeLocks.Lock(f.ctx, parent.id)
+	if lockErr != nil {
+		t.Fatal(lockErr)
+	}
 	f.service.CoreStore = store
-	f.service.subagentMu.Unlock()
+	unlock()
 	child := subagentTestSpawn(t, f, parent, "shutdown-terminal-child", "Finish and notify the waiting parent.", false)
 	select {
 	case <-store.entered:

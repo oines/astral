@@ -23,15 +23,32 @@ func (s *Service) DeleteComputer(ctx context.Context, id string, revision int64)
 	} else if err == nil && !current.Revoked {
 		return domain.Conflict("请先撤销连接，再删除电脑。")
 	}
-	if err := lockSubagentContext(ctx, &s.subagentMu); err != nil {
-		return err
-	}
-	defer s.subagentMu.Unlock()
 	targets, err := s.WakeEndpoints.SnapshotComputerTargets(ctx, id)
 	if err != nil {
 		return err
 	}
-	unlock, err := s.lockRuntimeAdmissions(ctx, targets, false)
+	var roots []string
+	for _, target := range targets {
+		root, err := s.sessionTreeID(ctx, target)
+		if domain.IsMissing(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		roots = append(roots, root)
+	}
+	slices.Sort(roots)
+	for _, root := range slices.Compact(roots) {
+		release, err := s.treeLocks.Lock(ctx, root)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	unlock, err := s.lockRuntimeAdmissions(ctx, targets, false, func(r *runtime) {
+		r.cancelPassiveLocked(func(input *passiveAdmission) bool { return input.external })
+	})
 	if err != nil {
 		return err
 	}

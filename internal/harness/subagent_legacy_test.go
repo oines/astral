@@ -22,10 +22,11 @@ import (
 func subagentTestLegacySpawn(t *testing.T, f *fixture, parent *runtime, execution, task string, inherited bool) SubagentView {
 	t.Helper()
 	s := f.service
-	if err := lockSubagentContext(f.ctx, &s.subagentMu); err != nil {
+	unlock, err := s.lockSessionTree(f.ctx, parent.id)
+	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.subagentMu.Unlock()
+	defer unlock()
 	var source domain.Session
 	if err := f.store.Get(f.ctx, "sessions", parent.id, &source); err != nil {
 		t.Fatal(err)

@@ -27,6 +27,36 @@ ORDER BY id`, botID, parentID, parentID)
 	return records, rows.Err()
 }
 
+// SessionSubtreeIDs returns runnable delegated descendants, with parents
+// before their children. The caller has already validated the root and holds
+// its tree lock. Private descendants have the same ownership as public ones.
+func (s *Store) SessionSubtreeIDs(ctx context.Context, botID, rootID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+WITH RECURSIVE bot_children(id, parent) AS MATERIALIZED (
+  SELECT id, json_extract(data, '$.subagent_parent_id') FROM documents
+  WHERE kind = 'sessions' AND json_extract(data, '$.agent_id') = ?
+    AND json_extract(data, '$.deletion') IS NULL AND COALESCE(json_extract(data, '$.archived'), 0) = 0
+), subtree(id, depth) AS (
+  SELECT ?, 0
+  UNION ALL
+  SELECT child.id, parent.depth + 1 FROM subtree parent JOIN bot_children child ON child.parent = parent.id
+)
+SELECT id FROM subtree WHERE depth > 0 ORDER BY depth, id`, botID, rootID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // SessionDirectoryEntry contains the stored fields needed to discover a session.
 type SessionDirectoryEntry struct {
 	ID    string

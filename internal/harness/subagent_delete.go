@@ -12,28 +12,14 @@ import (
 )
 
 func (s *Service) deleteSubagent(ctx context.Context, parent, id string) error {
-	if err := lockSubagentContext(ctx, &s.deleteMu); err != nil {
-		return err
-	}
-	defer s.deleteMu.Unlock()
-	if err := lockSubagentContext(ctx, &s.subagentMu); err != nil {
-		return err
-	}
-	defer s.subagentMu.Unlock()
-	if _, err := s.ownedSubagentRecord(ctx, parent, id, true); err != nil {
-		if domain.IsMissing(err) {
-			return nil
-		}
-		return err
-	}
-	return s.deleteSubagentTree(ctx, id, 0, false)
+	return s.deleteSession(ctx, id, 0, false, parent)
 }
 
 // The Host tree crosses Rollouts. Persist its full membership before deleting
 // any branch; Core deliberately knows nothing about delegated Session ownership.
-// The caller holds deleteMu and subagentMu, including when selecting an
-// initially childless root, so a concurrent Spawn cannot escape deletion.
-func (s *Service) deleteSubagentTree(ctx context.Context, id string, revision int64, deletingAgent bool) error {
+// The caller holds the tree lock until all selected Sessions are sealed. The
+// separate deletion lock then keeps retries from repeating concurrent cleanup.
+func (s *Service) deleteSubagentTree(ctx context.Context, id string, revision int64, deletingAgent bool, releaseTree func()) error {
 	deleter, ok := s.CoreStore.(core.BranchDeleter)
 	if !ok {
 		return domain.Conflict("this history store does not support recursive branch deletion")
@@ -139,6 +125,20 @@ func (s *Service) deleteSubagentTree(ctx context.Context, id string, revision in
 			}
 		}
 	}
+	admissions := append([]string(nil), order...)
+	if root.SubagentParentID != "" {
+		admissions = append(admissions, root.SubagentParentID)
+	}
+	unlock, err := s.lockRuntimeAdmissions(ctx, admissions, false, func(r *runtime) {
+		if selected[r.id] {
+			r.cancelPassiveLocked(nil)
+		} else {
+			r.cancelPassiveLocked(func(input *passiveAdmission) bool { return selected[input.childID] })
+		}
+	})
+	if err != nil {
+		return err
+	}
 	err = s.Store.Update(ctx, func(tx *persistence.Tx) error {
 		for target := range selected {
 			var record domain.Session
@@ -158,9 +158,11 @@ func (s *Service) deleteSubagentTree(ctx context.Context, id string, revision in
 		}
 		return nil
 	})
+	unlock()
 	if err != nil {
 		return err
 	}
+	releaseTree()
 	// Join every runtime first: one Core branch deletion can erase several
 	// execution cursors in the shared tree.
 	for _, target := range order {

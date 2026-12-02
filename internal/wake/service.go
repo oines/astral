@@ -21,6 +21,7 @@ const flowKind = "wake_buffer"
 const stateKind = "wake_status"
 const receiptKind = "wake_receipt"
 const ReceiptRetention = 7 * 24 * time.Hour
+const wakeDispatchLimit = 8
 
 type computerKey struct{}
 
@@ -753,6 +754,10 @@ func (s *Service) Close(ctx context.Context) error {
 }
 func (s *Service) worker() {
 	defer close(s.done)
+	var pending sync.WaitGroup
+	defer pending.Wait()
+	active := make(map[string]bool, wakeDispatchLimit)
+	completed := make(chan string, wakeDispatchLimit)
 	watcher := s.store.Watch(persistence.ChangeKey{Kind: Kind}, persistence.ChangeKey{Kind: "sessions"}, persistence.ChangeKey{Kind: "agents"}, persistence.ChangeKey{Kind: "computers"})
 	defer watcher.Close()
 	timer := time.NewTimer(time.Hour)
@@ -764,6 +769,8 @@ func (s *Service) worker() {
 			return
 		case <-s.wake:
 		case <-timer.C:
+		case id := <-completed:
+			delete(active, id)
 		case <-changes:
 			// Keep the current signal across delivery cycles until it is observed.
 			// Capture the next one before invalidating the cache.
@@ -776,7 +783,21 @@ func (s *Service) worker() {
 			s.mu.Unlock()
 			s.broadcastSubscribers(true)
 		}
-		delay := s.cycle(s.ctx)
+		if s.ctx.Err() != nil {
+			return
+		}
+		delay := time.Hour
+		if available := wakeDispatchLimit - len(active); available > 0 {
+			delay = s.dispatchDue(s.ctx, active, available, func(id string) {
+				active[id] = true
+				pending.Go(func() {
+					s.dispatch(s.ctx, id)
+					// The channel holds one result for every occupied slot, so
+					// workers can finish even after the scheduler shuts down.
+					completed <- id
+				})
+			})
+		}
 		if !timer.Stop() {
 			select {
 			case <-timer.C:
@@ -786,19 +807,22 @@ func (s *Service) worker() {
 		timer.Reset(delay)
 	}
 }
-func (s *Service) cycle(ctx context.Context) time.Duration {
+func (s *Service) dispatchDue(ctx context.Context, active map[string]bool, limit int, dispatch func(string)) time.Duration {
 	s.mu.Lock()
 	now := s.now()
-	ids := make([]string, 0, len(s.dirty))
-	selected := map[string]bool{}
-	for id := range s.dirty {
-		ids = append(ids, id)
-		selected[id] = true
-	}
-	clear(s.dirty)
+	var ids []string
 	for id, f := range s.flows {
-		if !selected[id] && ((!s.retry[id].IsZero() && !s.retry[id].After(now)) || (f.Inflight == nil && len(f.Buffer) > 0 && !f.Due.After(now))) {
+		if active[id] {
+			continue
+		}
+		_, dirty := s.dirty[id]
+		retry := s.retry[id]
+		if dirty || !retry.IsZero() && !retry.After(now) || f.Inflight == nil && len(f.Buffer) > 0 && !f.Due.After(now) {
 			ids = append(ids, id)
+			delete(s.dirty, id)
+			if len(ids) == limit {
+				break
+			}
 		}
 	}
 	prune := !s.pruneAt.After(now)
@@ -810,12 +834,18 @@ func (s *Service) cycle(ctx context.Context) time.Duration {
 		_ = s.store.PruneWakeReceipts(ctx, now.Unix())
 	}
 	for _, id := range ids {
-		s.dispatch(ctx, id)
+		dispatch(id)
+	}
+	if len(ids) == limit {
+		return time.Hour
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delay := time.Hour
 	for id, f := range s.flows {
+		if active[id] {
+			continue
+		}
 		if retry := s.retry[id]; !retry.IsZero() {
 			delay = min(delay, max(time.Millisecond, retry.Sub(now)))
 		}

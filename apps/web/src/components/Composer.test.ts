@@ -5,12 +5,14 @@ import { createSSRApp as createVueSSRApp, defineComponent, getCurrentInstance, h
 import { renderToString } from 'vue/server-renderer'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
+import type { ModelSelection } from '../lib/model-reasoning'
 import type { SessionView } from '../lib/types'
 import Composer from './Composer.vue'
 
 const fixture = vi.hoisted(() => ({
   app: {
     drafts: {} as Record<string, unknown>, models: [] as { id: string; available: boolean }[],
+    selectingModelIDs: new Set<string>(),
     agents: [] as { id: string; name: string; allowed_computers: string[] }[],
     computers: [] as { id: string; name: string; online: boolean; revoked: boolean; temporary?: boolean; owner_session_id?: string; owner_agent_id?: string; initial_cwd?: string; expires_at?: string }[],
     data: { preferences: {} as { running_input?: 'steer' | 'follow_up' } }, preferences: vi.fn(async () => undefined),
@@ -26,7 +28,7 @@ const fixture = vi.hoisted(() => ({
   closeComputerMenu: vi.fn(),
   computerMenu: [] as VNode[],
   send: undefined as undefined | (() => Promise<void>),
-  handlers: undefined as undefined | { keyboard: (event: KeyboardEvent) => void; composerText: string; sendLabel: string; error: string; toggleQueue: () => Promise<void>; ensureSessionForTemporary: () => Promise<string> },
+  handlers: undefined as undefined | { keyboard: (event: KeyboardEvent) => void; composerText: string; sendLabel: string; error: string; toggleQueue: () => Promise<void>; ensureSessionForTemporary: () => Promise<string>; modelBusy: boolean; changeModel: (selection: ModelSelection) => Promise<void> },
 }))
 vi.mock('../stores/app', () => ({ useAppStore: () => reactive(fixture.app) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }) }))
@@ -74,10 +76,54 @@ function view(canContinue: boolean): SessionView {
 beforeEach(async () => {
   setActivePinia(createPinia())
   fixture.app.drafts = {}; fixture.app.models = []; fixture.app.agents = []; fixture.app.computers = []; fixture.app.data.preferences = {}
+  fixture.app.selectingModelIDs = new Set()
   fixture.computerMenu = []
   fixture.send = undefined; fixture.handlers = undefined; vi.clearAllMocks()
   router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { render: () => null } }] })
   await router.push('/')
+})
+
+describe('changing the session model', () => {
+  it.each([false, true])('keeps other sessions independent when a pending choice fails: %s', async fails => {
+    const current = reactive(view(false))
+    const draft = { text: '', files: [], session: view(false) }
+    fixture.app.drafts.session = draft
+    await renderToString(createSSRApp(Composer, { view: current, live: true }))
+    const handlers = fixture.handlers!
+
+    let finishA!: () => void
+    let finishB!: () => void
+    const pendingA = new Promise<void>(resolve => { finishA = resolve })
+    const pendingB = new Promise<void>(resolve => { finishB = resolve })
+    fixture.selectModel.mockImplementationOnce(async () => {
+      await pendingA
+      if (fails) throw new Error('A failed')
+      return { data: { ok: true } }
+    }).mockImplementationOnce(async () => { await pendingB; return { data: { ok: true } } })
+
+    const requestA = handlers.changeModel({ profile_id: 'model-a' })
+    expect(handlers.modelBusy).toBe(true)
+    await renderToString(createSSRApp(Composer, { view: current, live: true }))
+    expect(fixture.handlers!.modelBusy).toBe(true)
+    await fixture.handlers!.changeModel({ profile_id: 'duplicate-a' })
+    expect(fixture.selectModel).toHaveBeenCalledOnce()
+
+    current.id = 'second-session'
+    expect(handlers.modelBusy).toBe(false)
+    const requestB = handlers.changeModel({ profile_id: 'model-b' })
+    expect(fixture.selectModel).toHaveBeenNthCalledWith(1, { path: { id: 'session' }, body: { profile_id: 'model-a' } })
+    expect(fixture.selectModel).toHaveBeenNthCalledWith(2, { path: { id: 'second-session' }, body: { profile_id: 'model-b' } })
+
+    finishA()
+    await requestA
+    expect(handlers.modelBusy).toBe(true)
+    expect(handlers.error).toBe('')
+    expect(draft.session.profile_id).toBe('deleted-model')
+
+    finishB()
+    await requestB
+    expect(handlers.modelBusy).toBe(false)
+  })
 })
 describe('continuing a frozen request with an unavailable live model', () => {
   it('hides execution controls for an archived session while keeping the unsent draft', async () => {

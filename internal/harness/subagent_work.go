@@ -2,11 +2,18 @@ package harness
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"sync"
+	"time"
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/persistence"
 )
+
+const subagentWorkerLimit = 8
+const subagentRetryDelay = 500 * time.Millisecond
 
 // Worker-owned routing contains only IDs. Durable Host changes rebuild it;
 // records, Core state and message bodies are always read by reconciliation.
@@ -32,11 +39,15 @@ func (w *subagentWork) forget(id string) {
 	delete(w.parents, id)
 }
 
-func (w *subagentWork) observe(record domain.Session, err error) {
-	if w.parents[record.ID] != record.SubagentParentID {
-		w.clearWaiting(record.ID)
+func (w *subagentWork) setParent(id, parent string) {
+	if w.parents[id] != parent {
+		w.clearWaiting(id)
 	}
-	w.parents[record.ID] = record.SubagentParentID
+	w.parents[id] = parent
+}
+
+func (w *subagentWork) observe(record domain.Session, err error) {
+	w.setParent(record.ID, record.SubagentParentID)
 	if err == nil {
 		w.clearWaiting(record.ID)
 	} else if errors.Is(err, errSubagentReportsPending) {
@@ -49,43 +60,332 @@ func (w *subagentWork) observe(record domain.Session, err error) {
 
 func (w *subagentWork) affected(dirty map[string]struct{}) map[string]struct{} {
 	var result map[string]struct{}
-	add := func(id string) {
-		if result == nil {
-			result = map[string]struct{}{}
-		}
-		result[id] = struct{}{}
-	}
 	for id := range dirty {
-		if _, child := w.parents[id]; child {
-			add(id)
-		}
-		for child := range w.waiting[id] {
-			add(child)
-		}
+		w.route(id, func(affected string) {
+			if result == nil {
+				result = map[string]struct{}{}
+			}
+			result[affected] = struct{}{}
+		})
 	}
 	return result
+}
+
+func (w *subagentWork) route(id string, add func(string)) {
+	if _, tracked := w.parents[id]; tracked {
+		add(id)
+	}
+	for child := range w.waiting[id] {
+		add(child)
+	}
+}
+
+func (w *subagentWork) root(id string) string {
+	root := id
+	for range len(w.parents) {
+		parent := w.parents[root]
+		if parent == "" {
+			return root
+		}
+		root = parent
+	}
+	return root
 }
 
 func (s *Service) reconcileSubagentIDs(ctx context.Context, work *subagentWork, dirty map[string]struct{}) error {
 	var failures []error
 	for id := range work.affected(dirty) {
-		var record domain.Session
-		err := s.Store.Get(ctx, "sessions", id, &record)
-		if domain.IsMissing(err) || err == nil && (record.Deletion != nil || record.SubagentParentID == "" && record.BindingID == "") {
-			work.forget(id)
-			continue
-		}
-		if err == nil {
-			if record.SubagentParentID == "" {
-				err = s.reconcileIMReply(ctx, record)
-			} else {
-				err = s.reconcileSubagent(ctx, record)
-			}
-			work.observe(record, err)
-		}
-		if err != nil && !errors.Is(err, core.ErrBusy) && !errors.Is(err, errSubagentReportsPending) {
-			failures = append(failures, err)
+		result := s.reconcileSubagentSession(ctx, id)
+		result.observe(work)
+		if result.retry() {
+			failures = append(failures, result.err)
 		}
 	}
 	return errors.Join(failures...)
+}
+
+type subagentSessionResult struct {
+	id     string
+	record domain.Session
+	err    error
+}
+
+func (r subagentSessionResult) observe(work *subagentWork) {
+	if r.record.ID != "" {
+		work.observe(r.record, r.err)
+	} else if r.err == nil {
+		work.forget(r.id)
+	}
+}
+
+func (r subagentSessionResult) retry() bool {
+	return r.err != nil && !errors.Is(r.err, core.ErrBusy) && !errors.Is(r.err, errSubagentReportsPending)
+}
+
+func subagentSessionTracked(record domain.Session) bool {
+	return record.Deletion == nil && !record.Archived && (record.SubagentParentID != "" || record.BindingID != "")
+}
+
+func (s *Service) reconcileSubagentSession(ctx context.Context, id string) subagentSessionResult {
+	result := subagentSessionResult{id: id}
+	var record domain.Session
+	if err := s.Store.Get(ctx, "sessions", id, &record); domain.IsMissing(err) {
+		return result
+	} else if err != nil {
+		result.err = err
+		return result
+	}
+	if !subagentSessionTracked(record) {
+		return result
+	}
+	result.record = record
+	if record.SubagentParentID == "" {
+		result.err = s.reconcileIMReply(ctx, record)
+	} else {
+		result.err = s.reconcileSubagent(ctx, record)
+	}
+	return result
+}
+
+type subagentTaskKey struct {
+	id    string
+	agent bool
+}
+
+type subagentTask struct {
+	sessions map[string]struct{}
+	models   map[string]struct{}
+}
+
+func (t *subagentTask) addSession(id string) {
+	if t.sessions == nil {
+		t.sessions = map[string]struct{}{}
+	}
+	t.sessions[id] = struct{}{}
+}
+
+func (t *subagentTask) addModel(id string) {
+	if t.models == nil {
+		t.models = map[string]struct{}{}
+	}
+	t.models[id] = struct{}{}
+}
+
+type subagentTaskResult struct {
+	key        subagentTaskKey
+	sessions   []subagentSessionResult
+	modelRetry []string
+}
+
+func (s *Service) runSubagentTask(ctx context.Context, key subagentTaskKey, task *subagentTask) subagentTaskResult {
+	result := subagentTaskResult{key: key}
+	reconcileModel := s.reconcileTreeModelChanges
+	if key.agent {
+		reconcileModel = s.reconcileAgentModelPriorityChange
+	}
+	for id := range task.models {
+		if ctx.Err() != nil {
+			return result
+		}
+		if err := reconcileModel(ctx, id); err != nil {
+			result.modelRetry = append(result.modelRetry, id)
+		}
+	}
+	for id := range task.sessions {
+		if ctx.Err() != nil {
+			break
+		}
+		result.sessions = append(result.sessions, s.reconcileSubagentSession(ctx, id))
+	}
+	return result
+}
+
+func (s *Service) loadSubagentRoutes(ctx context.Context, work *subagentWork) error {
+	rows, err := s.Store.List(ctx, "sessions")
+	if err != nil {
+		return err
+	}
+	parents := make(map[string]string)
+	for _, row := range rows {
+		var record domain.Session
+		if err := json.Unmarshal(row.Data, &record); err != nil {
+			return err
+		}
+		if subagentSessionTracked(record) {
+			parents[record.ID] = record.SubagentParentID
+		}
+	}
+	for id := range work.parents {
+		if _, exists := parents[id]; !exists {
+			work.forget(id)
+		}
+	}
+	for id, parent := range parents {
+		work.setParent(id, parent)
+	}
+	return nil
+}
+
+func (s *Service) queueSubagentModels(ctx context.Context, queue func(subagentTaskKey) *subagentTask) error {
+	changes, err := s.Store.PendingMaintenance(ctx, subagentModelChangeKind)
+	if err != nil {
+		return err
+	}
+	for _, raw := range changes {
+		var change subagentModelChange
+		if err := json.Unmarshal(raw, &change); err != nil {
+			return err
+		}
+		root, err := s.sessionTreeID(ctx, change.RootID)
+		if domain.IsMissing(err) {
+			root = change.RootID // Let recovery remove the orphaned intent.
+		} else if err != nil {
+			return err
+		}
+		queue(subagentTaskKey{id: root}).addModel(change.RootID)
+	}
+	changes, err = s.Store.PendingMaintenance(ctx, agentModelPriorityChangeKind)
+	if err != nil {
+		return err
+	}
+	for _, raw := range changes {
+		var change agentModelPriorityChange
+		if err := json.Unmarshal(raw, &change); err != nil {
+			return err
+		}
+		queue(subagentTaskKey{id: change.AgentID, agent: true}).addModel(change.AgentID)
+	}
+	return nil
+}
+
+func (s *Service) subagentWorker() {
+	defer s.subagentWorkers.Done()
+	ctx := s.ctx
+	var running sync.WaitGroup
+	defer running.Wait()
+
+	routes := s.Store.Watch(
+		persistence.ChangeKey{Kind: "sessions"},
+		persistence.ChangeKey{Kind: "subagent_settings"},
+		persistence.ChangeKey{Kind: "agents"},
+		persistence.ChangeKey{Kind: "models"},
+		persistence.ChangeKey{Kind: "providers"},
+		persistence.ChangeKey{Kind: "subagent_activation"},
+	)
+	defer routes.Close()
+	models := s.Store.Watch(
+		persistence.ChangeKey{Kind: subagentModelChangeKind},
+		persistence.ChangeKey{Kind: agentModelPriorityChangeKind},
+	)
+	defer models.Close()
+	routeChanges, modelChanges := routes.Changes(), models.Changes()
+	work := newSubagentWork()
+	pending := map[subagentTaskKey]*subagentTask{}
+	// Collect new notifications while a tree runs. A parent can reach idle
+	// before the result identifying a waiting child comes back to the scheduler.
+	active := map[subagentTaskKey]map[string]struct{}{}
+	retryAt := map[subagentTaskKey]time.Time{}
+	done := make(chan subagentTaskResult, subagentWorkerLimit)
+	queue := func(key subagentTaskKey) *subagentTask {
+		if pending[key] == nil {
+			pending[key] = &subagentTask{}
+		}
+		return pending[key]
+	}
+	queueSession := func(id string) {
+		queue(subagentTaskKey{id: work.root(id)}).addSession(id)
+	}
+	queueDirty := func(dirty map[string]struct{}) {
+		for id := range dirty {
+			if deferred, running := active[subagentTaskKey{id: work.root(id)}]; running {
+				deferred[id] = struct{}{}
+				continue
+			}
+			work.route(id, queueSession)
+		}
+	}
+
+	refreshRoutes, refreshModels := true, true
+	var routeRetry, modelRetry time.Time
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
+	for ctx.Err() == nil {
+		dirty, full := s.takeSubagentWork()
+		now := time.Now()
+		if refreshRoutes || full || !routeRetry.IsZero() && !routeRetry.After(now) {
+			refreshRoutes, routeRetry = false, time.Time{}
+			if err := s.loadSubagentRoutes(ctx, work); err != nil {
+				routeRetry = now.Add(subagentRetryDelay)
+			} else {
+				for id := range work.parents {
+					queueSession(id)
+				}
+			}
+		}
+		if refreshModels || full || !modelRetry.IsZero() && !modelRetry.After(now) {
+			refreshModels, modelRetry = false, time.Time{}
+			if err := s.queueSubagentModels(ctx, queue); err != nil {
+				modelRetry = now.Add(subagentRetryDelay)
+			}
+		}
+		queueDirty(dirty)
+		var next time.Time
+		useDeadline := func(at time.Time) {
+			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
+				next = at
+			}
+		}
+		useDeadline(routeRetry)
+		useDeadline(modelRetry)
+		for key, task := range pending {
+			if len(active) >= subagentWorkerLimit {
+				break
+			}
+			if _, running := active[key]; running {
+				continue
+			}
+			if at := retryAt[key]; at.After(now) {
+				useDeadline(at)
+				continue
+			}
+			delete(pending, key)
+			delete(retryAt, key)
+			active[key] = map[string]struct{}{}
+			running.Go(func() { done <- s.runSubagentTask(ctx, key, task) })
+		}
+		timer.Stop()
+		var deadline <-chan time.Time
+		if !next.IsZero() {
+			timer.Reset(max(time.Until(next), 0))
+			deadline = timer.C
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.subagentWake:
+		case <-routeChanges:
+			routeChanges, refreshRoutes = routes.Changes(), true
+		case <-modelChanges:
+			modelChanges, refreshModels = models.Changes(), true
+		case <-deadline:
+		case result := <-done:
+			deferred := active[result.key]
+			delete(active, result.key)
+			for _, session := range result.sessions {
+				if _, exists := work.parents[session.id]; exists {
+					session.observe(work)
+					if session.retry() {
+						queue(result.key).addSession(session.id)
+						retryAt[result.key] = time.Now().Add(subagentRetryDelay)
+					}
+				}
+			}
+			for _, id := range result.modelRetry {
+				queue(result.key).addModel(id)
+				retryAt[result.key] = time.Now().Add(subagentRetryDelay)
+			}
+			queueDirty(deferred)
+		}
+	}
 }

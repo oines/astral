@@ -264,7 +264,7 @@ func (r *runtime) refreshEnvironment(ctx context.Context) error {
 	if err != nil || len(batch) == 0 {
 		return err
 	}
-	_, err = r.core.Load().InjectContext(ctx, core.Input{ID: domain.ID("context"), Contexts: batch})
+	_, err = r.injectPassiveLocked(ctx, core.Input{ID: domain.ID("context"), Contexts: batch}, false)
 	return err
 }
 

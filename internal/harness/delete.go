@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"time"
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
@@ -16,40 +15,46 @@ import (
 // Every cleanup phase is idempotent, so a retry or server restart can complete
 // an interrupted deletion without ever reopening the execution runtime.
 func (s *Service) DeleteSession(ctx context.Context, id string, revision int64) error {
-	// Bot deletion holds this lock while cancelling and joining its IM
-	// workers. A session-cleanup worker must be able to leave this wait.
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
-	for !s.deleteMu.TryLock() {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-tick.C:
-		}
-	}
-	defer s.deleteMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.deleteSession(ctx, id, revision, false); err != nil {
+	if err := s.deleteSession(ctx, id, revision, false, ""); err != nil {
 		return err
 	}
 	return s.CleanupSessionTemporaryComputers(ctx, id)
 }
 
-func (s *Service) deleteSession(ctx context.Context, id string, revision int64, deletingAgent bool) error {
-	if err := lockSubagentContext(ctx, &s.subagentMu); err != nil {
+func (s *Service) deleteSession(ctx context.Context, id string, revision int64, deletingAgent bool, parentID string) error {
+	treeID, err := s.sessionTreeID(ctx, id)
+	if domain.IsMissing(err) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	defer s.subagentMu.Unlock()
+	finishDeletion, err := s.deleteLocks.Lock(ctx, treeID)
+	if err != nil {
+		return err
+	}
+	defer finishDeletion()
+	lease, err := s.acquireSessionTree(ctx, treeID)
+	if err != nil {
+		return err
+	}
+	defer lease.release()
 	var target domain.Session
 	if err := s.Store.Get(ctx, "sessions", id, &target); domain.IsMissing(err) {
 		return nil
 	} else if err != nil {
 		return err
 	}
+	if parentID != "" {
+		if _, err := s.ownedSubagentRecord(ctx, parentID, id, true); err != nil {
+			if domain.IsMissing(err) {
+				return nil
+			}
+			return err
+		}
+	}
 	if target.Deletion != nil && target.Deletion.TreeRootID != "" {
-		return s.deleteSubagentTree(ctx, target.Deletion.TreeRootID, 0, deletingAgent)
+		return s.deleteSubagentTree(ctx, target.Deletion.TreeRootID, 0, deletingAgent, lease.release)
 	}
 	items, err := s.Store.List(ctx, "sessions")
 	if err != nil {
@@ -67,12 +72,12 @@ func (s *Service) deleteSession(ctx context.Context, id string, revision int64, 
 		}
 	}
 	if hasChildren {
-		return s.deleteSubagentTree(ctx, id, revision, deletingAgent)
+		return s.deleteSubagentTree(ctx, id, revision, deletingAgent, lease.release)
 	}
-	return s.deleteOneSession(ctx, id, revision, deletingAgent)
+	return s.deleteOneSession(ctx, id, revision, deletingAgent, lease.release)
 }
 
-func (s *Service) deleteOneSession(ctx context.Context, id string, revision int64, deletingAgent bool) error {
+func (s *Service) deleteOneSession(ctx context.Context, id string, revision int64, deletingAgent bool, releaseTree func()) error {
 	deleter, ok := s.CoreStore.(core.SessionDeleter)
 	if !ok {
 		return domain.Conflict("this history store does not support permanent Session deletion")
@@ -94,6 +99,10 @@ func (s *Service) deleteOneSession(ctx context.Context, id string, revision int6
 		if err != nil && !errors.Is(err, core.ErrNotFound) {
 			return err
 		}
+		unlock, err := s.lockRuntimeAdmissions(ctx, []string{id}, false, func(r *runtime) { r.cancelPassiveLocked(nil) })
+		if err != nil {
+			return err
+		}
 		err = s.Store.Update(ctx, func(tx *persistence.Tx) error {
 			if err := tx.Get(ctx, "sessions", id, &record); err != nil {
 				return err
@@ -110,16 +119,19 @@ func (s *Service) deleteOneSession(ctx context.Context, id string, revision int6
 			record.Deletion = &domain.SessionDeletion{RolloutID: state.RolloutID}
 			return tx.Save(ctx, "sessions", &record.Meta, &record)
 		})
+		unlock()
 		if err != nil {
 			return err
 		}
 	}
+	releaseTree()
 	if err := s.closeDeletedRuntime(ctx, id); err != nil {
 		return err
 	}
 	if err := deleter.DeleteSession(ctx, id); err != nil {
 		if errors.Is(err, core.ErrConflict) && !deletingAgent {
 			// Shared Rollout rejection is atomic: restore the unchanged record.
+			s.removeDeletedRuntime(id)
 			if saveErr := s.Store.Update(ctx, func(tx *persistence.Tx) error {
 				if err := tx.Get(ctx, "sessions", id, &record); err != nil {
 					return err
@@ -129,7 +141,6 @@ func (s *Service) deleteOneSession(ctx context.Context, id string, revision int6
 			}); saveErr != nil {
 				return saveErr
 			}
-			s.removeDeletedRuntime(id)
 			return domain.Conflict("此会话与其他会话共享历史，不能单独永久删除。")
 		}
 		return err

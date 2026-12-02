@@ -30,7 +30,7 @@ When Astral falls back to another model, the conversation and required context a
 
 - **How fallback works:** Quota or auth errors move immediately to the next candidate; temporary network/service errors retry first, then fail over. Subagents follow the same rules.
 - **Per-session overrides:** Picking a model in a session's input bar makes it that session's preferred model while keeping the Bot's list as backups (e.g., Bot list `A → B → C` + manual choice `B` tries `B → A → C`; picking `D` tries `D → A → B → C`).
-- **Update all active sessions:** Click **Apply to unarchived sessions** to reset every unarchived session (and its subagents) to prefer the first model in the list.
+- **Update all active sessions:** Click **Apply to unarchived sessions** to reset every unarchived session (and its subagents) to prefer the first model in the list. Astral revisits busy sessions when they can switch. A later choice in a session's input bar takes precedence for that session.
 - **Automatically restore the preferred model** (off by default): Periodically probes the session's preferred model with a real request (which may incur charges) and switches back once healthy; if all candidates fail, waits and retries every minute instead of halting immediately.
 
 <details class="astral-doc-details">

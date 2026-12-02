@@ -129,13 +129,14 @@ func (s *Service) refreshSessionTreeEnvironment(ctx context.Context, rootSession
 		}
 	}
 	for _, sid := range targets {
-		// Archive seals the tree and releases its runtimes under subagentMu.
+		// Archive seals the tree and releases its runtimes under its tree lock.
 		// Serialize opening with that boundary, then release it before discovery.
-		if err := lockSubagentContext(ctx, &s.subagentMu); err != nil {
+		release, err := s.treeLocks.Lock(ctx, rootSessionID)
+		if err != nil {
 			return
 		}
 		r, err := s.openRunnable(ctx, sid)
-		s.subagentMu.Unlock()
+		release()
 		if err != nil {
 			continue
 		}

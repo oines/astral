@@ -12,10 +12,11 @@ import (
 type IMWakeStatus string
 
 const (
-	IMWakeAccepted IMWakeStatus = "accepted"
-	IMWakeExisting IMWakeStatus = "existing"
-	IMWakeBusy     IMWakeStatus = "busy"
-	IMWakeCovered  IMWakeStatus = "covered"
+	IMWakeAccepted     IMWakeStatus = "accepted"
+	IMWakeExisting     IMWakeStatus = "existing"
+	IMWakeBusy         IMWakeStatus = "busy"
+	IMWakeCovered      IMWakeStatus = "covered"
+	IMWakeNeedsContext IMWakeStatus = "needs_context"
 )
 
 func IMWorking(session *core.Session) bool {
@@ -241,10 +242,7 @@ func admitIMWakeup(ctx context.Context, session *core.Session, store core.Store,
 			return "", err
 		}
 		if receipt.State != core.InputApplied {
-			if _, err = session.InjectContext(ctx, core.Input{ID: receipt.ID, Digest: receipt.Digest, Contexts: receipt.Contexts}); err != nil {
-				return "", err
-			}
-			return IMWakeBusy, nil
+			return IMWakeNeedsContext, nil
 		}
 	}
 	if IMWorking(session) || session.State().Version != before.State.Version {

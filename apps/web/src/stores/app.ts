@@ -23,6 +23,7 @@ export const useAppStore = defineStore('app', () => {
   const wakeEndpoints = computed(() => wakeDirectory.items)
   const lastChatPath = ref('/')
   const drafts = ref<Record<string, { text: string; files: Array<{ uri: string; file: FileRef }>; attempt?: AstralInternalHarnessInputRequest; session?: SessionView; selection?: Partial<SessionView>; confirmedModelSelection?: { sessionID: string; profile_id: string; reasoning?: SessionView['reasoning'] } }>>({})
+  const selectingModelIDs = ref(new Set<string>())
   const query = useQuery({ ...bootstrapQuery(), enabled: () => authorized.value, staleTime: 15_000 })
   const sessionQuery = useQuery({ ...listSessionsQuery(), enabled: () => authorized.value, staleTime: 5000 })
   const computerQuery = useQuery({ ...listComputersQuery(), enabled: () => authorized.value, staleTime: 5000 })
@@ -54,6 +55,7 @@ export const useAppStore = defineStore('app', () => {
     sessionCatalog.clear()
     useSurfaceStore().clear()
     deletedSessions.value = new Set()
+    selectingModelIDs.value = new Set()
   }, { flush: 'sync' })
   watch(() => Object.values(sessionViews.value), views => {
     if (authorized.value) sessionCatalog.remember(views.filter(view => !deletedSessions.value.has(view.id)))
@@ -204,7 +206,7 @@ export const useAppStore = defineStore('app', () => {
     if (data.value) cache.setQueryData(bootstrapQueryKey(), { ...data.value, agents: data.value.agents.filter(agent => agent.id !== id) })
   }
   const statuses = computed(() => Object.fromEntries((sessionQuery.data.value ?? []).filter(session => !deletedSessions.value.has(session.id)).map(s => [s.id, sessionWithMetadata(s, sessionViews.value[s.id])])))
-  return { authorized, lastChatPath, drafts, data, timezone, timezoneCompatible, displayTimezone, agents, activeAgentID, computers, models, availableModels, sessions, sessionViews, deletedSessions, statuses, sidebar, dark, query, refresh, preferences, refreshNetwork, networkSettings, presentation, forgetSession, forgetAgent, schedules, schedulesReady, schedulesError, refreshSchedules, saveSchedule, deleteSchedule, wakeEndpoints }
+  return { authorized, lastChatPath, drafts, selectingModelIDs, data, timezone, timezoneCompatible, displayTimezone, agents, activeAgentID, computers, models, availableModels, sessions, sessionViews, deletedSessions, statuses, sidebar, dark, query, refresh, preferences, refreshNetwork, networkSettings, presentation, forgetSession, forgetAgent, schedules, schedulesReady, schedulesError, refreshSchedules, saveSchedule, deleteSchedule, wakeEndpoints }
 })
 
 if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useAppStore, import.meta.hot))

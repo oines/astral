@@ -47,15 +47,18 @@ func availableAgent(ctx context.Context, tx *persistence.Tx, id string) error {
 // DeleteAgent records one irreversible intent before removing any owned data.
 // A retry ignores the old confirmation revision only after that intent exists.
 func (s *Service) DeleteAgent(ctx context.Context, id string, revision int64) error {
-	s.deleteMu.Lock()
-	defer s.deleteMu.Unlock()
+	release, err := s.agentDeleteLocks.Lock(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if _, ok := s.CoreStore.(core.SessionDeleter); !ok {
 		return domain.Conflict("this history store does not support permanent Bot deletion")
 	}
 	s.agentMu.Lock()
-	err := s.checkAgentDeletion(ctx, id, revision)
+	err = s.checkAgentDeletion(ctx, id, revision)
 	if err == nil {
-		err = s.beginAgentDeletion(ctx, id, revision)
+		err = s.sealAgentSessionsForDeletion(ctx, id, revision)
 	}
 	s.agentMu.Unlock()
 	if err != nil {
@@ -105,7 +108,7 @@ func (s *Service) DeleteAgent(ctx context.Context, id string, revision int64) er
 			return err
 		}
 		if session.AgentID == id {
-			if err = s.deleteSession(ctx, session.ID, session.Revision, true); err != nil {
+			if err = s.deleteSession(ctx, session.ID, session.Revision, true, ""); err != nil {
 				return err
 			}
 		}
@@ -144,6 +147,29 @@ func (s *Service) DeleteAgent(ctx context.Context, id string, revision int64) er
 		s.StorageChanged()
 	}
 	return err
+}
+
+func (s *Service) sealAgentSessionsForDeletion(ctx context.Context, id string, revision int64) error {
+	items, err := s.Store.List(ctx, "sessions")
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for _, item := range items {
+		var session domain.Session
+		if err := json.Unmarshal(item.Data, &session); err != nil {
+			return err
+		}
+		if session.AgentID == id && session.Deletion == nil {
+			ids = append(ids, session.ID)
+		}
+	}
+	unlock, err := s.lockArchiveAdmissions(ctx, ids)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return s.beginAgentDeletion(ctx, id, revision)
 }
 
 func (s *Service) checkAgentDeletion(ctx context.Context, id string, revision int64) error {

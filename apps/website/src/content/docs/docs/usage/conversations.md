@@ -64,6 +64,7 @@ If one Bot handles both personal work and group chats, select **Make private** f
 ## Long conversations and timezone
 
 - **Automatic compaction:** as a session grows long, Astral summarizes older context while keeping recent messages and full readable history. (Unanswered chat messages and images also consume context.) If compaction fails, existing context and pending messages stay safe until the error is fixed.
+- **Manual compaction:** choose **Compact context** from the context usage menu. You can switch sessions and keep working while the original session compacts.
 - **Timezone:** set global display and schedule time under **Settings → General → Timezone**. **Follow system** uses the Astral host's timezone—choose explicitly if you access a remote Server from another region.
 
 ## Manage session and chat storage
