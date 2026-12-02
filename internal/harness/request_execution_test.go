@@ -155,10 +155,13 @@ func TestSessionExecutionRetainsSubagentTreeGuardAndSummaryBypass(t *testing.T) 
 		}
 	}
 	s := &Service{Store: store}
-	r := &runtime{service: s, id: "execution-child", agentID: "execution-bot", subagent: &subagentSettings{}}
+	r := &runtime{service: s, id: "execution-child", agentID: "execution-bot", prefixRootID: "execution-parent", subagent: &subagentSettings{}}
 	wrapped := sessionModel{Model: probe, runtime: r}
-	s.subagentMu.Lock()
-	defer s.subagentMu.Unlock()
+	unlock, err := s.treeLocks.Lock(context.Background(), "execution-parent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
 	execution, err := wrapped.PrepareExecution(context.Background(), core.Request{SystemPrompt: webSystemPrompt})
 	if err != nil {
 		t.Fatal(err)

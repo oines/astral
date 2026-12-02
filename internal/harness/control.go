@@ -317,6 +317,7 @@ func (s *Service) Stop(ctx context.Context, id string) error {
 	r.stopActivity()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.cancelPassiveLocked(nil)
 	var wakeErr error
 	if s.WakeEndpoints != nil {
 		wakeErr = s.WakeEndpoints.StopSession(ctx, id)
@@ -393,10 +394,11 @@ func (s *Service) DecideApproval(ctx context.Context, id, approvalID string, dec
 }
 
 func (s *Service) Fork(ctx context.Context, id, head, title, newID string) (domain.Session, error) {
-	if err := lockSubagentContext(ctx, &s.subagentMu); err != nil {
+	unlockTree, err := s.lockSessionTree(ctx, id)
+	if err != nil {
 		return domain.Session{}, err
 	}
-	defer s.subagentMu.Unlock()
+	defer unlockTree()
 	var source domain.Session
 	if err := s.Store.Get(ctx, "sessions", id, &source); err != nil {
 		return domain.Session{}, err

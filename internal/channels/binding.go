@@ -27,8 +27,6 @@ func (s *Service) Bind(ctx context.Context, conversationID, sessionID string) (d
 }
 
 func (s *Service) changeBinding(ctx context.Context, conversationID, sessionID string, first *domain.Observation, reset *ResetStorageRequest) (domain.ConversationBinding, error) {
-	s.bindings.Lock()
-	defer s.bindings.Unlock()
 	var conversation domain.Conversation
 	if err := s.Store.Get(ctx, "conversations", conversationID, &conversation); err != nil {
 		return domain.ConversationBinding{}, err
@@ -42,18 +40,19 @@ func (s *Service) changeBinding(ctx context.Context, conversationID, sessionID s
 		return domain.ConversationBinding{}, err
 	}
 	defer release()
+	s.bindings.Lock()
 	old, err := s.activeBinding(ctx, conversationID)
+	if err == nil && old.ID != "" && first != nil {
+		_, err = s.archiveEvent(ctx, *first)
+	}
+	s.bindings.Unlock()
 	if err != nil {
 		return old, err
 	}
 	if reset != nil && (old.ID == "" || old.SessionID != reset.SessionID || old.Revision != reset.Revision) {
 		return old, domain.Conflict("聊天绑定已改变，请刷新后重试。")
 	}
-	if old.ID != "" && first != nil {
-		_, err = s.archiveEvent(ctx, *first)
-		return old, err
-	}
-	if old.ID != "" && sessionID == old.SessionID {
+	if old.ID != "" && (first != nil || sessionID == old.SessionID) {
 		return old, nil
 	}
 	var agent domain.Agent
@@ -69,19 +68,7 @@ func (s *Service) changeBinding(ctx context.Context, conversationID, sessionID s
 		if err = s.Store.Get(ctx, "sessions", sessionID, &record); err != nil {
 			return domain.ConversationBinding{}, err
 		}
-		if record.AgentID != agent.ID {
-			return domain.ConversationBinding{}, domain.Forbidden("Session belongs to a different Agent")
-		}
-		if record.SubagentParentID != "" {
-			return domain.ConversationBinding{}, domain.Forbidden("Subagent Sessions cannot be bound to IM chats")
-		}
-		if record.BindingID != "" {
-			return domain.ConversationBinding{}, domain.Conflict("Session is already bound to another chat")
-		}
-		if record.Deletion != nil {
-			return domain.ConversationBinding{}, domain.Conflict("Session is being permanently deleted")
-		}
-		if err := persistence.CheckSessionRunnable(ctx, record, s.Store); err != nil {
+		if err := checkBindingSession(ctx, s.Store, agent.ID, record); err != nil {
 			return domain.ConversationBinding{}, err
 		}
 		stop = append(stop, sessionID)
@@ -96,9 +83,31 @@ func (s *Service) changeBinding(ctx context.Context, conversationID, sessionID s
 		record = domain.Session{Meta: domain.Meta{ID: domain.ID("session")}, AgentID: agent.ID, Source: "im", ComputerID: agent.DefaultComputerID}
 	}
 	binding := domain.ConversationBinding{Meta: domain.Meta{ID: domain.ID("binding")}, ConversationID: conversation.ID, AgentID: agent.ID, SessionID: record.ID, Enabled: true}
+	created := false
 	err = s.Harness.WithStoppedSessions(ctx, stop, func() error {
+		s.bindings.Lock()
+		defer s.bindings.Unlock()
 		s.gate.Lock()
 		defer s.gate.Unlock()
+		active, err := s.activeBinding(ctx, conversationID)
+		if err != nil {
+			return err
+		}
+		if active.ID != old.ID || active.Revision != old.Revision {
+			if active.ID != "" && first != nil {
+				binding = active
+				_, err = s.archiveEvent(ctx, *first)
+				return err
+			}
+			if reset == nil && active.ID != "" && active.SessionID == sessionID {
+				binding = active
+				return nil
+			}
+			if reset != nil {
+				return domain.Conflict("聊天绑定已改变，请刷新后重试。")
+			}
+			return domain.Conflict("binding changed; reload before rebinding")
+		}
 		var current domain.Connection
 		if err := s.Store.Get(ctx, "connections", connection.ID, &current); err != nil {
 			return err
@@ -106,7 +115,7 @@ func (s *Service) changeBinding(ctx context.Context, conversationID, sessionID s
 		if first != nil && (!current.Enabled || current.AccessMode != "all") {
 			return domain.Conflict("automatic chat access is no longer enabled")
 		}
-		return s.Store.Update(ctx, func(tx *persistence.Tx) error {
+		err = s.Store.Update(ctx, func(tx *persistence.Tx) error {
 			if err := tx.RequireActiveAgent(ctx, agent.ID); err != nil {
 				return err
 			}
@@ -150,13 +159,7 @@ func (s *Service) changeBinding(ctx context.Context, conversationID, sessionID s
 				if err := tx.Get(ctx, "sessions", sessionID, &record); err != nil {
 					return err
 				}
-				if record.Deletion != nil {
-					return domain.Conflict("Session is being permanently deleted")
-				}
-				if record.SubagentParentID != "" {
-					return domain.Forbidden("Subagent Sessions cannot be bound to IM chats")
-				}
-				if err := persistence.CheckSessionRunnable(ctx, record, tx); err != nil {
+				if err := checkBindingSession(ctx, tx, agent.ID, record); err != nil {
 					return err
 				}
 			}
@@ -167,11 +170,29 @@ func (s *Service) changeBinding(ctx context.Context, conversationID, sessionID s
 			}
 			return tx.Save(ctx, "bindings", &binding.Meta, &binding)
 		})
+		created = err == nil
+		return err
 	})
-	if err == nil {
+	if err == nil && created {
 		err = s.Harness.InitializeSession(ctx, binding.SessionID)
 	}
 	return binding, err
+}
+
+func checkBindingSession(ctx context.Context, store persistence.SessionAccessReader, agentID string, session domain.Session) error {
+	if session.AgentID != agentID {
+		return domain.Forbidden("Session belongs to a different Agent")
+	}
+	if session.SubagentParentID != "" {
+		return domain.Forbidden("Subagent Sessions cannot be bound to IM chats")
+	}
+	if session.BindingID != "" {
+		return domain.Conflict("Session is already bound to another chat")
+	}
+	if session.Deletion != nil {
+		return domain.Conflict("Session is being permanently deleted")
+	}
+	return persistence.CheckSessionRunnable(ctx, session, store)
 }
 
 func clearSessionBinding(session *domain.Session) {
@@ -180,8 +201,6 @@ func clearSessionBinding(session *domain.Session) {
 }
 
 func (s *Service) Unbind(ctx context.Context, id string, revision int64) error {
-	s.bindings.Lock()
-	defer s.bindings.Unlock()
 	var binding domain.ConversationBinding
 	if err := s.Store.Get(ctx, "bindings", id, &binding); err != nil {
 		return err
@@ -190,11 +209,16 @@ func (s *Service) Unbind(ctx context.Context, id string, revision int64) error {
 		return domain.Conflict("binding changed; reload before unbinding")
 	}
 	return s.Harness.WithStoppedSessions(ctx, []string{binding.SessionID}, func() error {
+		s.bindings.Lock()
+		defer s.bindings.Unlock()
 		s.gate.Lock()
 		defer s.gate.Unlock()
-		_, _, connection, err := s.target(ctx, binding.AgentID, binding.SessionID, binding.ConversationID)
+		current, _, connection, err := s.target(ctx, binding.AgentID, binding.SessionID, binding.ConversationID)
 		if err != nil {
 			return err
+		}
+		if current.ID != id || current.Revision != revision {
+			return domain.Conflict("binding changed; reload before unbinding")
 		}
 		if connection.AccessMode == "all" {
 			return domain.Conflict("switch this account to specified chats before removing a chat")
@@ -207,6 +231,9 @@ func (s *Service) Unbind(ctx context.Context, id string, revision int64) error {
 			var session domain.Session
 			if err := tx.Get(ctx, "sessions", binding.SessionID, &session); err != nil {
 				return err
+			}
+			if session.BindingID != binding.ID {
+				return domain.Conflict("binding changed; reload before unbinding")
 			}
 			clearSessionBinding(&session)
 			return tx.Save(ctx, "sessions", &session.Meta, &session)

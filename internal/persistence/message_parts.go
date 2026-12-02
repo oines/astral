@@ -23,7 +23,7 @@ func (s *Store) MessagePartsSource(ctx context.Context, conversationID, messageI
 		return source, false, err
 	}
 	var raw []byte
-	err = s.db.QueryRowContext(ctx, `SELECT o.payload FROM observations o
+	err = s.readDB.QueryRowContext(ctx, `SELECT o.payload FROM observations o
 WHERE o.conversation_id=? AND json_extract(o.payload,'$.reply_id')=?
 AND json_extract(o.payload,'$.kind') IN ('message.created','message.edited')
 AND json_type(o.payload,'$.reply_parts')='array' AND json_array_length(o.payload,'$.reply_parts')>0

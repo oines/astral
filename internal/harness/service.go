@@ -16,6 +16,7 @@ import (
 	"github.com/oines/astral/internal/computers"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/filestream"
+	"github.com/oines/astral/internal/keylock"
 	"github.com/oines/astral/internal/modelbridge"
 	"github.com/oines/astral/internal/persistence"
 	"github.com/oines/astral/internal/recall"
@@ -43,7 +44,8 @@ type Service struct {
 	ctx                     context.Context
 	cancel                  context.CancelFunc
 	mu                      sync.Mutex
-	deleteMu                sync.Mutex
+	deleteLocks             keylock.Locks
+	agentDeleteLocks        keylock.Locks
 	agentMu                 sync.RWMutex
 	runtimes                map[string]*runtime
 	headTimes               map[string]sessionHeadTime
@@ -53,7 +55,8 @@ type Service struct {
 	changes                 chan string
 	sessionChanges          sessionChangeSignal
 	workers                 sync.WaitGroup
-	subagentMu              sync.Mutex
+	treeLocks               keylock.Locks
+	modelPriorityRuns       keylock.Locks
 	subagentWake            chan struct{}
 	subagentWakeMu          sync.Mutex
 	subagentDirty           map[string]struct{}
@@ -81,6 +84,7 @@ type runtime struct {
 	ready             chan struct{}
 	openErr           error
 	mu                sync.Mutex
+	passiveInputs     map[*passiveAdmission]struct{}
 	core              atomic.Pointer[core.Session]
 	snapshotMu        sync.RWMutex
 	corePhase         runtimeCorePhase

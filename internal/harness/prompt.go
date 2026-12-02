@@ -161,24 +161,25 @@ func (m sessionModel) Stream(ctx context.Context, request core.Request, emit fun
 }
 
 func (m sessionModel) stream(ctx context.Context, request core.Request, emit func(core.ModelEvent), invoke func(context.Context, func(core.ModelEvent)) (core.Reply, error)) (core.Reply, error) {
-	if err := m.runtime.requireRunnable(ctx); err != nil {
-		return core.Reply{}, err
-	}
 	if _, host := hostPromptMetadata(request.SystemPrompt); m.runtime.subagent != nil && host {
 		// Preparation can temporarily refuse SelectModel. Once this request is
 		// frozen, apply the saved selection for its successor before sending it.
-		// Auxiliary compaction requests have their own System prompt and can
-		// run inside tree-locked passive admission, so must not take this lock.
+		// Auxiliary compaction requests have their own System prompt and do not
+		// change the selection for the next request.
 		s := m.runtime.service
-		if err := lockSubagentContext(ctx, &s.subagentMu); err != nil {
+		release, err := s.treeLocks.Lock(ctx, m.runtime.prefixSourceID())
+		if err != nil {
 			return core.Reply{}, err
 		}
-		err := m.runtime.syncSubagentModel(ctx)
-		s.subagentMu.Unlock()
+		if err = m.runtime.requireRunnable(ctx); err == nil {
+			err = m.runtime.syncSubagentModel(ctx)
+		}
+		release()
 		if err != nil && !errors.Is(err, core.ErrBusy) {
 			return core.Reply{}, err
 		}
-
+	} else if err := m.runtime.requireRunnable(ctx); err != nil {
+		return core.Reply{}, err
 	}
 	reply, err := invoke(ctx, emit)
 	if err != nil {

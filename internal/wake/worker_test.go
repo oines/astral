@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +36,105 @@ func manualWorkerFixture(t testing.TB, deliver Deliver) *fixture {
 	close(f.s.done)
 	f.s.mu.Unlock()
 	return f
+}
+
+func (s *Service) cycle(ctx context.Context) time.Duration {
+	return s.dispatchDue(ctx, nil, math.MaxInt, func(id string) { s.dispatch(ctx, id) })
+}
+
+func TestWorkerDispatchesDifferentSessionsDuringDeliveryAndWaitsOnClose(t *testing.T) {
+	const blockedSessionID = "session_root"
+	started := make(chan Batch, wakeDispatchLimit)
+	stopping := make(chan string, wakeDispatchLimit)
+	firstMayFinish := make(chan struct{})
+	shutdownMayFinish := make(chan struct{})
+	finishFirst := sync.OnceFunc(func() { close(firstMayFinish) })
+	finishShutdown := sync.OnceFunc(func() { close(shutdownMayFinish) })
+	var activeRoot atomic.Int32
+	f := setup(t, func(ctx context.Context, batch Batch) (DeliveryResult, error) {
+		if batch.SessionID == blockedSessionID {
+			if activeRoot.Add(1) != 1 {
+				t.Error("two dispatches entered the same Session concurrently")
+			}
+			defer activeRoot.Add(-1)
+		}
+		started <- batch
+		if len(batch.Events) == 1 && batch.Events[0].EventID == "root-first" {
+			<-firstMayFinish
+			return DeliveryResult{Accepted: true, Handled: true}, nil
+		}
+		<-ctx.Done()
+		stopping <- batch.SessionID
+		<-shutdownMayFinish
+		return DeliveryResult{}, ctx.Err()
+	})
+	defer finishFirst()
+	defer finishShutdown()
+	root := f.create(t)
+	other := domain.Session{Meta: domain.Meta{ID: "session_other"}, AgentID: f.agent.ID, ComputerID: f.computer.ID}
+	if err := f.store.Save(f.ctx, "sessions", &other.Meta, &other); err != nil {
+		t.Fatal(err)
+	}
+	otherCtx := WithComputerID(persistence.WithSessionScope(context.Background(), f.agent.ID, other.ID), f.computer.ID)
+	otherEndpoint, err := f.s.Create(otherCtx, f.agent.ID, CreateInput{Title: "Other Session"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept := func(endpoint domain.WakeEndpoint, id string) {
+		t.Helper()
+		if _, err := f.s.Accept(context.Background(), endpoint.ComputerID, endpoint.ID, Event{EventID: id, Text: "hello"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkBatch := func(endpoint domain.WakeEndpoint, eventID string) {
+		t.Helper()
+		batch := receive(t, started)
+		if batch.SessionID != endpoint.SessionID || len(batch.Events) != 1 || batch.Events[0].EventID != eventID {
+			t.Fatalf("wanted %s for %s, got %+v", eventID, endpoint.SessionID, batch)
+		}
+	}
+
+	accept(root, "root-first")
+	f.advance(MergeWindow)
+	checkBatch(root, "root-first")
+	accept(root, "root-second")
+	accept(otherEndpoint, "other")
+	f.advance(MergeWindow)
+	checkBatch(otherEndpoint, "other")
+	finishFirst()
+	checkBatch(root, "root-second")
+
+	closeContext, cancelClose := context.WithCancel(context.Background())
+	defer cancelClose()
+	closed := make(chan error, 1)
+	go func() { closed <- f.s.Close(closeContext) }()
+	cancelled := map[string]bool{}
+	for range 2 {
+		select {
+		case id := <-stopping:
+			cancelled[id] = true
+		case <-time.After(3 * time.Second):
+			t.Fatal("Close did not cancel both in-flight dispatches")
+		}
+	}
+	if !cancelled[root.SessionID] || !cancelled[otherEndpoint.SessionID] {
+		t.Fatalf("Close cancelled the wrong dispatches: %v", cancelled)
+	}
+	cancelClose()
+	if err := <-closed; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Close returned while dispatches were still active: %v", err)
+	}
+	select {
+	case <-f.s.done:
+		t.Fatal("worker stopped before its dispatches returned")
+	default:
+	}
+	finishShutdown()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := f.s.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestWorkerUnadoptedInflightAndSharedBufferStayBoundedAcrossHours(t *testing.T) {

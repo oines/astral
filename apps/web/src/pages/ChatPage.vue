@@ -38,7 +38,8 @@ const readonly = computed(() => !!view.value?.subagent_parent_id)
 const archived = computed(() => !!view.value?.archived)
 const showChatLoading = useDelayedPending(() => id.value && !view.value && !live.error.value ? id.value : '')
 const error = ref('')
-const busy = ref(false)
+const compactingIDs = ref(new Set<string>())
+const compacting = computed(() => compactingIDs.value.has(id.value))
 const restoring = ref(false)
 const activeAgent = computed(() => app.agents.find(agent => agent.id === app.activeAgentID))
 const initialModel = computed(() => {
@@ -82,11 +83,18 @@ async function fork(entryID: string) {
   } catch (e) { error.value = errorText(e) }
 }
 async function doCompact() {
-  if (archived.value || readonly.value) return
-  busy.value = true
-  try { await request(compactSession({ path: { id: id.value }, body: { instructions: instructions.value } })); compact.value = false }
-  catch (e) { error.value = errorText(e) }
-  finally { busy.value = false }
+  const targetID = id.value
+  if (!targetID || archived.value || readonly.value || compacting.value) return
+  compactingIDs.value.add(targetID)
+  error.value = ''
+  try {
+    await request(compactSession({ path: { id: targetID }, body: { instructions: instructions.value } }))
+    if (id.value === targetID) compact.value = false
+  } catch (e) {
+    if (id.value === targetID) error.value = errorText(e)
+  } finally {
+    compactingIDs.value.delete(targetID)
+  }
 }
 async function restore() {
   if (!view.value || restoring.value) return
@@ -103,7 +111,12 @@ function shortcut(e: KeyboardEvent) {
 }
 window.addEventListener('keydown', shortcut)
 onBeforeUnmount(() => { window.removeEventListener('keydown', shortcut); surface.setSession('') })
-watch(id, value => { surface.setSession(value); error.value = '' }, { immediate: true, flush: 'sync' })
+watch(id, value => {
+  surface.setSession(value)
+  compact.value = false
+  instructions.value = ''
+  error.value = ''
+}, { immediate: true, flush: 'sync' })
 </script>
 <template>
   <div
@@ -290,7 +303,7 @@ watch(id, value => { surface.setSession(value); error.value = '' }, { immediate:
       </div>
       <Button
         variant="primary"
-        :busy="busy"
+        :busy="compacting"
         @click="doCompact"
       >
         {{ t('compactAction') }}

@@ -466,8 +466,8 @@ func TestArchiveSerializesExistingAdmissionAndConcurrentSpawn(t *testing.T) {
 		archiveDone <- f.service.SaveSessionPresentation(f.ctx, r.id, nil, nil, &sealed, nil)
 	}()
 	eventually(t, f.ctx, func() bool {
-		if f.service.subagentMu.TryLock() {
-			f.service.subagentMu.Unlock()
+		if unlock, idle := f.service.treeLocks.TryLock(r.id); idle {
+			unlock()
 			return false
 		}
 		return true

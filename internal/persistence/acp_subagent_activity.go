@@ -13,7 +13,7 @@ import (
 // identities and this cursor, never a replay of the earlier transitions.
 func (s *Store) SubagentActivityHeads(ctx context.Context, parent string) (domain.SubagentActivityPage, error) {
 	page := domain.SubagentActivityPage{Cursor: "0"}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 WITH latest AS (
 	SELECT MAX(revision) AS revision
 	FROM versions
@@ -48,7 +48,7 @@ ORDER BY v.revision`, SubagentActivityKind, parent, SubagentActivityKind, parent
 // DirectSubagentIDs reads the current association records, including children
 // which have been registered but have not yet written a Run to the journal.
 func (s *Store) DirectSubagentIDs(ctx context.Context, parent, botID string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 SELECT id FROM documents
 WHERE kind = 'sessions'
   AND json_extract(data, '$.subagent_parent_id') = ?

@@ -9,7 +9,7 @@ import (
 // an error, not evidence that deleted pages were returned to the filesystem.
 // Callers schedule it during Host idle time and retain failures for retry.
 func (s *Store) Reclaim(ctx context.Context) error {
-	conn, err := s.db.Conn(ctx)
+	conn, err := s.writeDB.Conn(ctx)
 	if err != nil {
 		return err
 	}

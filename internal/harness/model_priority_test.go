@@ -3,8 +3,12 @@ package harness
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
@@ -206,5 +210,127 @@ func TestApplyAgentModelPriorityRecoversCursorWithoutRevivingStoppedSession(t *t
 	}
 	if f.count() != 0 {
 		t.Fatal("bulk recovery dispatched inference")
+	}
+}
+
+func TestModelPrioritySkipsBusySessionAndKeepsNewerExplicitChoice(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var enteredOnce, releaseOnce sync.Once
+	f := newFixture(t, 0, func(ctx context.Context, _ int, request map[string]any) any {
+		if _, generation := request["tools"]; !generation {
+			enteredOnce.Do(func() { close(entered) })
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil
+			}
+			return textReply("Retained compaction context.")
+		}
+		return textReply("Original generation.")
+	})
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	busy := subagentTestSeed(t, f)
+	if _, err := f.service.Submit(f.ctx, busy.id, InputRequest{
+		ID: "priority-compaction-history", Text: strings.Repeat("Context to retain during blocked model selection. ", 2500),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.idle(t, busy.id)
+	// The manual reconciliation below controls which durable boundary wins.
+	subagentRecoveryStopWorker(f)
+	original := f.agent.DefaultModelID
+	bulk := core.ModelSelection{ID: anotherModel(t, f).ID}
+	idle, err := f.service.CreateSession(f.ctx, f.agent.ID, "Idle sibling")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherBot := domain.Agent{Name: "Independent Bot", DefaultModelID: original}
+	if err := f.service.SaveAgent(f.ctx, &otherBot); err != nil {
+		t.Fatal(err)
+	}
+	other, err := f.service.CreateSession(f.ctx, otherBot.ID, "Independent Session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.agent.ModelPriority = []core.ModelSelection{bulk}
+	if err := f.service.SaveAgent(f.ctx, &f.agent); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	defer cancel()
+	compacted := make(chan error, 1)
+	go func() {
+		_, err := busy.core.Load().Compact(ctx, "Keep the original history.")
+		compacted <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-compacted:
+		t.Fatalf("compaction ended before the blocked model call: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	independent := make(chan error, 1)
+	go func() {
+		updated, err := f.service.ApplyAgentModelPriority(ctx, f.agent.ID)
+		if err != nil || updated != 1 {
+			independent <- fmt.Errorf("bulk update while compacting = %d, %v", updated, err)
+			return
+		}
+		if err := f.service.SelectModel(ctx, other.ID, bulk.ID); err != nil {
+			independent <- err
+			return
+		}
+		r, err := f.service.open(ctx, other.ID)
+		if err == nil {
+			_, err = f.service.spawnSubagent(ctx, r, core.Invocation{SessionID: r.id, ExecutionID: "priority-isolation"}, SpawnAgentInput{Task: "This Bot stays independent."})
+		}
+		independent <- err
+	}()
+	select {
+	case err := <-independent:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("busy Session blocked model changes or Spawn in another tree:", ctx.Err())
+	}
+	if selection := sessionSelection(t, f, idle.ID); !reflect.DeepEqual(selection, bulk) {
+		t.Fatalf("bulk update left idle Session on %+v", selection)
+	}
+	var pending agentModelPriorityChange
+	if err := f.store.Maintenance(ctx, agentModelPriorityChangeKind, f.agent.ID, &pending); err != nil || !reflect.DeepEqual(pending.pending(), []string{busy.id}) {
+		t.Fatalf("busy Session should be the sole pending preference: %+v %v", pending, err)
+	}
+	if preferred, err := f.service.PreferredModelSelection(ctx, busy.id); err != nil || preferred.ID != original {
+		t.Fatalf("busy preference changed before its Core selection: %+v %v", preferred, err)
+	}
+	if err := f.service.SelectModel(ctx, busy.id, original); !errors.Is(err, core.ErrBusy) {
+		t.Fatalf("explicit selection succeeded during compaction: %v", err)
+	}
+	var afterBusy agentModelPriorityChange
+	if err := f.store.Maintenance(ctx, agentModelPriorityChangeKind, f.agent.ID, &afterBusy); err != nil || !reflect.DeepEqual(afterBusy, pending) {
+		t.Fatalf("failed explicit selection removed pending work: %+v %v", afterBusy, err)
+	}
+	releaseOnce.Do(func() { close(release) })
+	select {
+	case err := <-compacted:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := f.service.SelectModel(ctx, busy.id, original); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.Maintenance(ctx, agentModelPriorityChangeKind, f.agent.ID, &afterBusy); !domain.IsMissing(err) {
+		t.Fatalf("new explicit choice did not discard older bulk work: %+v %v", afterBusy, err)
+	}
+	if updated, err := f.service.applyAgentModelPriorityChange(ctx, pending); err != nil || updated != 0 {
+		t.Fatalf("stale retry applied superseded work: updated=%d err=%v", updated, err)
+	}
+	if selection := sessionSelection(t, f, busy.id); selection.ID != original {
+		t.Fatalf("stale bulk retry changed explicit selection: %+v", selection)
 	}
 }

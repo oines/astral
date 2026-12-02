@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"sync"
 	"testing"
@@ -53,8 +54,8 @@ func TestSubagentReportDeliverySerializesWithDeletionAndCannotResurrectWatermark
 	// No Host worker remains. Failure to acquire the tree lock proves this
 	// delivery owns admission and is now waiting for the parent's runtime lock.
 	eventually(t, ctx, func() bool {
-		if f.service.subagentMu.TryLock() {
-			f.service.subagentMu.Unlock()
+		if unlock, idle := f.service.treeLocks.TryLock(parent.id); idle {
+			unlock()
 			return false
 		}
 		return true
@@ -77,6 +78,11 @@ func TestSubagentReportDeliverySerializesWithDeletionAndCannotResurrectWatermark
 	for name, result := range map[string]<-chan error{"delivery": delivered, "deletion": deleted} {
 		select {
 		case err := <-result:
+			if name == "delivery" && (errors.Is(err, context.Canceled) || domain.IsMissing(err)) {
+				// The delivery released Host admission for passive maintenance.
+				// Deletion may seal the child before the delivery can recheck it.
+				continue
+			}
 			if err != nil {
 				t.Fatalf("%s failed after the ordered admission: %v", name, err)
 			}

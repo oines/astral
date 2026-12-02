@@ -293,8 +293,11 @@ func TestStopCancelsSubagentSpawnWaitingForTreeLock(t *testing.T) {
 	}
 	events := session.Subscribe(128)
 	defer events.Close()
-	f.service.subagentMu.Lock()
-	defer f.service.subagentMu.Unlock()
+	unlock, err := f.service.treeLocks.Lock(f.ctx, parent.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
 	releaseOnce.Do(func() { close(release) })
 	for {
 		select {

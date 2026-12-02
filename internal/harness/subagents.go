@@ -157,13 +157,11 @@ func (s *Service) spawnSubagent(ctx context.Context, parent *runtime, inv core.I
 	if input.Model == "" && input.Reasoning != nil {
 		return SubagentView{}, domain.Invalid("reasoning requires an explicit model")
 	}
-	if err := lockSubagentContext(ctx, &s.subagentMu); err != nil {
+	unlockTree, err := s.lockSessionTree(ctx, parent.id)
+	if err != nil {
 		return SubagentView{}, err
 	}
-	defer s.subagentMu.Unlock()
-	if err := s.reconcileSubagentModelChangesLocked(ctx); err != nil {
-		return SubagentView{}, err
-	}
+	defer unlockTree()
 	var source domain.Session
 	if err := s.Store.Get(ctx, "sessions", parent.id, &source); err != nil {
 		return SubagentView{}, err
@@ -176,6 +174,12 @@ func (s *Service) spawnSubagent(ctx context.Context, parent *runtime, inv core.I
 		return SubagentView{}, err
 	}
 	defer release()
+	if err := s.reconcileSessionModelChangesLocked(ctx, source); err != nil {
+		return SubagentView{}, err
+	}
+	if err := s.applyPendingAgentModelPriorityLocked(ctx, source); err != nil {
+		return SubagentView{}, err
+	}
 	id := "session_subagent_" + digest([]string{parent.id, inv.ExecutionID})[:32]
 	var existing domain.Session
 	if err = s.Store.Get(ctx, "sessions", id, &existing); err == nil {
@@ -529,69 +533,6 @@ func (s *Service) takeSubagentWork() (map[string]struct{}, bool) {
 	return dirty, full
 }
 
-func (s *Service) subagentWorker() {
-	defer s.subagentWorkers.Done()
-	work := newSubagentWork()
-	watcher := s.Store.Watch(
-		persistence.ChangeKey{Kind: "sessions"},
-		persistence.ChangeKey{Kind: "subagent_settings"},
-		persistence.ChangeKey{Kind: "agents"},
-		persistence.ChangeKey{Kind: "models"},
-		persistence.ChangeKey{Kind: "providers"},
-		persistence.ChangeKey{Kind: "subagent_activation"},
-		persistence.ChangeKey{Kind: subagentModelChangeKind},
-	)
-	defer watcher.Close()
-	changes := watcher.Changes()
-	full := true
-	var retryAt time.Time
-	for {
-		if s.ctx.Err() != nil {
-			return
-		}
-		dirty, rescan := s.takeSubagentWork()
-		full = full || rescan
-		// Preserve the old subscription until its closure has been observed.
-		// A concurrent Core wake must not hide a Host relationship change.
-		select {
-		case <-changes:
-			changes = watcher.Changes()
-			full = true
-		default:
-		}
-		full = full || !retryAt.IsZero() && !time.Now().Before(retryAt)
-		if full {
-			work = newSubagentWork()
-			err := s.reconcileSubagentsObserved(s.ctx, work.observe)
-			full, retryAt = false, time.Time{}
-			if err != nil {
-				retryAt = time.Now().Add(500 * time.Millisecond)
-			}
-		} else if err := s.reconcileSubagentIDs(s.ctx, work, dirty); err != nil && retryAt.IsZero() {
-			retryAt = time.Now().Add(500 * time.Millisecond)
-		}
-		var retry <-chan time.Time
-		var timer *time.Timer
-		if !retryAt.IsZero() {
-			// Unrelated dirty IDs do not postpone a genuine failure's deadline.
-			timer = time.NewTimer(time.Until(retryAt))
-			retry = timer.C
-		}
-		select {
-		case <-s.ctx.Done():
-			if timer != nil {
-				timer.Stop()
-			}
-			return
-		case <-s.subagentWake:
-		case <-changes:
-		case <-retry:
-		}
-		if timer != nil {
-			timer.Stop()
-		}
-	}
-}
 func (s *Service) reconcileSubagents(ctx context.Context) error {
 	return s.reconcileSubagentsObserved(ctx, nil)
 }
@@ -639,10 +580,15 @@ func (s *Service) reconcileSubagent(ctx context.Context, record domain.Session) 
 	// Serialize admission and its delivery checkpoint with recursive deletion.
 	// Take the tree lock before runtime locks, as deletion does when joining
 	// runtimes, so no stale report or checkpoint can survive a completed delete.
-	if err := lockSubagentContext(ctx, &s.subagentMu); err != nil {
+	rootID, err := s.sessionTreeID(ctx, record.ID)
+	if err != nil {
 		return err
 	}
-	defer s.subagentMu.Unlock()
+	lease, err := s.acquireSessionTree(ctx, rootID)
+	if err != nil {
+		return err
+	}
+	defer lease.release()
 	if err := s.requireRunnable(ctx, record.ID); err != nil {
 		if persistence.IsSessionArchived(err) {
 			return nil
@@ -687,7 +633,7 @@ func (s *Service) reconcileSubagent(ctx context.Context, record domain.Session) 
 			// Continue bounded historical backfill only while facts remain.
 			s.wakeSubagents(record.ID)
 		}
-		deliveryErr = s.deliverSubagentHistoryLocked(ctx, record, state)
+		deliveryErr = s.deliverSubagentHistoryLocked(ctx, record, state, lease)
 		if deliveryErr != nil && !errors.Is(deliveryErr, errSubagentReportsPending) {
 			return deliveryErr
 		}
@@ -723,7 +669,7 @@ func (s *Service) reconcileSubagent(ctx context.Context, record domain.Session) 
 		}
 	}
 	r.mu.Lock()
-	err := r.syncSubagentModel(ctx)
+	err = r.syncSubagentModel(ctx)
 	if err == nil {
 		err = r.startSubagentLocked(ctx)
 	}
@@ -770,7 +716,7 @@ func (s *Service) reconcileSubagent(ctx context.Context, record domain.Session) 
 	if err != nil && !errors.Is(err, core.ErrBusy) && !errors.Is(err, core.ErrNotContinuable) {
 		return err
 	}
-	return s.deliverSubagentHistoryLocked(ctx, record, r.core.Load().State())
+	return s.deliverSubagentHistoryLocked(ctx, record, r.core.Load().State(), lease)
 }
 
 // Only a cold child needs durable admission checks. Hot children already own
@@ -810,11 +756,12 @@ func (s *Service) subagentNeedsRuntime(ctx context.Context, record domain.Sessio
 	return false, nil
 }
 
-func (s *Service) deliverSubagentHistoryLocked(ctx context.Context, record domain.Session, state core.RuntimeState) error {
-	var checkpoint subagentCheckpoint
-	if err := s.Store.Maintenance(ctx, "subagent_delivery", record.ID, &checkpoint); err != nil && !domain.IsMissing(err) {
+func (s *Service) deliverSubagentHistoryLocked(ctx context.Context, record domain.Session, state core.RuntimeState, lease *sessionTreeLease) error {
+	var persisted subagentCheckpoint
+	if err := s.Store.Maintenance(ctx, "subagent_delivery", record.ID, &persisted); err != nil && !domain.IsMissing(err) {
 		return err
 	}
+	checkpoint := persisted
 	if checkpoint.Protocol != subagentDeliveryProtocol {
 		// Earlier builds advanced past failed Runs without notifying the parent.
 		// Rescan once on upgrade; authoritative input receipts deduplicate reports
@@ -835,15 +782,26 @@ func (s *Service) deliverSubagentHistoryLocked(ctx context.Context, record domai
 				continue
 			}
 			if entry.Entry.Version > checkpoint.SkipThroughVersion {
-				err = s.deliverSubagentEntryLocked(ctx, record, entry.Entry)
-			}
-			if err != nil {
-				return err
+				yields := lease.yields
+				if err = s.deliverSubagentEntryLocked(ctx, record, entry.Entry, lease); err != nil {
+					return err
+				}
+				if lease.yields != yields {
+					var current subagentCheckpoint
+					if err = s.Store.Maintenance(ctx, "subagent_delivery", record.ID, &current); err != nil && !domain.IsMissing(err) {
+						return err
+					}
+					if current != persisted {
+						s.wakeSubagents(record.ID)
+						return errSubagentReportsPending
+					}
+				}
 			}
 			checkpoint.Sequence = entry.Entry.Sequence
 			if err = s.Store.SaveMaintenance(ctx, "subagent_delivery", record.ID, "running", checkpoint); err != nil {
 				return err
 			}
+			persisted = checkpoint
 		}
 		if page.Next == "" {
 			break
@@ -853,6 +811,7 @@ func (s *Service) deliverSubagentHistoryLocked(ctx context.Context, record domai
 		if err = s.Store.SaveMaintenance(ctx, "subagent_delivery", record.ID, "running", checkpoint); err != nil {
 			return err
 		}
+		persisted = checkpoint
 	}
 	checkpoint.Version = state.Version
 	return s.Store.SaveMaintenance(ctx, "subagent_delivery", record.ID, "running", checkpoint)
@@ -941,15 +900,21 @@ func assistantText(message *core.Message) string {
 	return result.String()
 }
 func (s *Service) deliverSubagentEntry(ctx context.Context, child domain.Session, entry core.Entry) error {
-	if err := lockSubagentContext(ctx, &s.subagentMu); err != nil {
+	rootID, err := s.sessionTreeID(ctx, child.ID)
+	if err != nil {
 		return err
 	}
-	defer s.subagentMu.Unlock()
-	return s.deliverSubagentEntryLocked(ctx, child, entry)
+	lease, err := s.acquireSessionTree(ctx, rootID)
+	if err != nil {
+		return err
+	}
+	defer lease.release()
+	return s.deliverSubagentEntryLocked(ctx, child, entry, lease)
 }
 
-// The caller holds subagentMu until the report and its checkpoint are durable.
-func (s *Service) deliverSubagentEntryLocked(ctx context.Context, child domain.Session, entry core.Entry) error {
+// Validate delivery and acknowledge it under the tree lock. Only the Core
+// passive call yields the tree and the parent's admission lock.
+func (s *Service) deliverSubagentEntryLocked(ctx context.Context, child domain.Session, entry core.Entry, lease *sessionTreeLease) error {
 	text := assistantText(entry.Message)
 	natural := entry.Run != nil && entry.Run.Status == "completed"
 	failed := entry.Run != nil && entry.Run.Status == "failed"
@@ -970,6 +935,9 @@ func (s *Service) deliverSubagentEntryLocked(ctx context.Context, child domain.S
 		return nil
 	}
 	if _, err := s.subagentRecord(ctx, child.SubagentParentID, child.ID); err != nil {
+		return err
+	}
+	if err := s.requireRunnable(ctx, child.ID); err != nil {
 		return err
 	}
 	parent, err := s.open(ctx, child.SubagentParentID)
@@ -1042,8 +1010,30 @@ func (s *Service) deliverSubagentEntryLocked(ctx context.Context, child domain.S
 	if !terminal {
 		input.Message = core.Message{}
 		input.Contexts = []core.Message{message}
-		_, err = parent.accept(ctx, input, core.InputContext)
-		return err
+		admission, err := parent.preparePassiveLocked(ctx, child.ID, false)
+		if err != nil {
+			return err
+		}
+		parent.mu.Unlock()
+		lease.release()
+		_, injectErr := admission.session.InjectContext(admission.ctx, input)
+		lockErr := lease.resume(ctx)
+		parent.mu.Lock()
+		parent.finishPassiveLocked(admission)
+		if injectErr != nil || lockErr != nil {
+			return errors.Join(injectErr, lockErr)
+		}
+		if _, err = s.subagentRecord(ctx, child.SubagentParentID, child.ID); err != nil {
+			return err
+		}
+		if err = s.requireRunnable(ctx, child.ID); err != nil {
+			return err
+		}
+		if current, err := parent.readableCore(); err != nil || current != admission.session {
+			return core.ErrClosed
+		}
+		s.notify(parent.id)
+		return nil
 	}
 	// Context acceptance is not application. Preserve the passive/driving
 	// boundary without copying reports into a second input (which duplicates

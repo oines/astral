@@ -34,7 +34,7 @@ func (r *runtime) requireRunnable(ctx context.Context) error {
 	return r.service.requireRunnable(ctx, r.id)
 }
 
-// The caller holds subagentMu, so membership cannot change through Spawn or
+// The caller holds the tree lock, so membership cannot change through Spawn or
 // deletion. No Core history is opened to collect the Host-owned tree.
 func (s *Service) archiveTree(ctx context.Context, root domain.Session) ([]string, error) {
 	rows, err := s.Store.List(ctx, "sessions")
@@ -77,13 +77,13 @@ func (s *Service) archiveTree(ctx context.Context, root domain.Session) ([]strin
 // registration gate only across the Host transaction. Recheck only this tree:
 // unrelated sessions opening cannot force retries or delay its archive.
 func (s *Service) lockArchiveAdmissions(ctx context.Context, ids []string) (func(), error) {
-	return s.lockRuntimeAdmissions(ctx, ids, true)
+	return s.lockRuntimeAdmissions(ctx, ids, true, func(r *runtime) { r.cancelPassiveLocked(nil) })
 }
 
 // interrupt is used only by Session sealing, whose in-flight maintenance may
 // need cancellation to release admission. Resource cleanup must leave ordinary
 // Runs untouched while it serializes only the corresponding delivery boundary.
-func (s *Service) lockRuntimeAdmissions(ctx context.Context, ids []string, interrupt bool) (func(), error) {
+func (s *Service) lockRuntimeAdmissions(ctx context.Context, ids []string, interrupt bool, seal func(*runtime)) (func(), error) {
 	ordered := append([]string(nil), ids...)
 	sort.Strings(ordered)
 	for {
@@ -120,6 +120,9 @@ func (s *Service) lockRuntimeAdmissions(ctx context.Context, ids []string, inter
 				return nil, err
 			}
 			locked = append(locked, r)
+			if seal != nil {
+				seal(r)
+			}
 		}
 		s.mu.Lock()
 		stable := true
@@ -135,10 +138,11 @@ func (s *Service) lockRuntimeAdmissions(ctx context.Context, ids []string, inter
 }
 
 func (s *Service) archiveSession(ctx context.Context, agentID, id string, title *string, pinned, archived, private *bool) error {
-	if err := lockSubagentContext(ctx, &s.subagentMu); err != nil {
+	release, err := s.lockSessionTree(ctx, id)
+	if err != nil {
 		return err
 	}
-	defer s.subagentMu.Unlock()
+	defer release()
 	var root domain.Session
 	if err := s.Store.Get(ctx, "sessions", id, &root); err != nil {
 		return err
@@ -419,10 +423,6 @@ func retireArchivedProcessHandles(ctx context.Context, tx *persistence.Tx, ids [
 // ResumeSessionArchives completes only explicitly interrupted archive work.
 // Other old archived histories stay cold and are cleaned before their restore.
 func (s *Service) ResumeSessionArchives(ctx context.Context) error {
-	if err := lockSubagentContext(ctx, &s.subagentMu); err != nil {
-		return err
-	}
-	defer s.subagentMu.Unlock()
 	rows, err := s.Store.PendingMaintenance(ctx, archiveCleanupKind)
 	if err != nil {
 		return err
@@ -432,7 +432,13 @@ func (s *Service) ResumeSessionArchives(ctx context.Context) error {
 		if err := json.Unmarshal(row, &intent); err != nil {
 			return err
 		}
-		if err := s.finishArchive(ctx, intent); err != nil {
+		release, err := s.treeLocks.Lock(ctx, intent.RootID)
+		if err != nil {
+			return err
+		}
+		err = s.finishArchive(ctx, intent)
+		release()
+		if err != nil {
 			return err
 		}
 	}

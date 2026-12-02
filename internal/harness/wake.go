@@ -63,8 +63,17 @@ func (s *Service) deliverWake(ctx context.Context, batch wake.Batch) (wake.Deliv
 			return wake.DeliveryResult{}, domain.Conflict("accepted external event payload is unavailable")
 		}
 		message := messages.ExternalEvents(batch, record.BindingID != "")
-		if _, err = r.accept(ctx, core.Input{ID: batch.ID, Digest: batch.Digest, Contexts: []core.Message{message}}, core.InputContext); err != nil {
+		if _, err = r.injectPassiveLocked(ctx, core.Input{ID: batch.ID, Digest: batch.Digest, Contexts: []core.Message{message}}, true); err != nil {
 			return wake.DeliveryResult{}, err
+		}
+		if err = r.requireRunnable(ctx); err != nil {
+			return wake.DeliveryResult{}, err
+		}
+		if s.WakeEndpoints != nil && !s.WakeEndpoints.BatchActive(batch) {
+			return wake.DeliveryResult{Handled: true}, nil
+		}
+		if session != r.core.Load() {
+			return wake.DeliveryResult{}, core.ErrClosed
 		}
 		receipt, err = session.LookupInput(ctx, batch.ID)
 	}

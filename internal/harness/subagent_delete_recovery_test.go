@@ -167,7 +167,7 @@ func TestRootDeletionPreventsConcurrentSpawnAndStopsRunningDelegates(t *testing.
 			case <-f.ctx.Done():
 				t.Fatal(f.ctx.Err())
 			}
-			// The deletion has selected its range while holding subagentMu,
+			// The deletion has selected its range while holding the tree lock,
 			// including the initially childless single-Session path.
 			attempted, spawned := make(chan struct{}), make(chan error, 1)
 			go func() {

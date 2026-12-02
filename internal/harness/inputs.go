@@ -343,11 +343,32 @@ func (s *Service) Deliver(ctx context.Context, id string, observation core.Messa
 	if err := r.watchIMReply(ctx, inputID, metadata, trigger); err != nil {
 		return InputReceipt{}, err
 	}
-	receipt, err := r.accept(ctx, input, kind)
+	var receipt InputReceipt
+	session := r.core.Load()
+	if kind == core.InputContext {
+		receipt, err = r.injectPassiveLocked(ctx, input, false)
+	} else {
+		receipt, err = r.accept(ctx, input, kind)
+	}
 	if err == nil && kind == core.InputSteer {
 		r.maybeGenerateSessionTitle(metadata.DisplayText)
 	}
 	if err == nil && trigger != nil && kind == core.InputContext {
+		if err = r.requireRunnable(ctx); err != nil {
+			return receipt, err
+		}
+		if session != r.core.Load() {
+			return receipt, core.ErrClosed
+		}
+		if len(bindingID) > 0 {
+			var current domain.Session
+			if err = s.Store.Get(ctx, "sessions", id, &current); err != nil {
+				return receipt, err
+			}
+			if current.BindingID != bindingID[0] {
+				return receipt, domain.Conflict("the inbound binding is no longer active")
+			}
+		}
 		if pending, checkErr := s.ModelFallbackPending(ctx, id); checkErr != nil || pending {
 			return receipt, checkErr
 		}
@@ -412,6 +433,12 @@ func (s *Service) WakeObservations(ctx context.Context, id string, inputs []IMWa
 		if err != nil {
 			return statuses, err
 		}
+		if status == IMWakeNeedsContext {
+			if err = r.resumeContextLocked(ctx); err != nil {
+				return statuses, err
+			}
+			status = IMWakeBusy
+		}
 		statuses = append(statuses, status)
 		if status == IMWakeBusy {
 			break
@@ -466,11 +493,6 @@ func (r *runtime) accept(ctx context.Context, input core.Input, kind core.InputK
 	var receipt core.InputReceipt
 	var err error
 	switch kind {
-	case core.InputContext:
-		if err := r.syncIdlePrefix(ctx); err != nil {
-			return InputReceipt{}, err
-		}
-		receipt, err = r.core.Load().InjectContext(ctx, input)
 	case core.InputSteer:
 		receipt, err = r.core.Load().Steer(ctx, input)
 	default:
@@ -480,15 +502,13 @@ func (r *runtime) accept(ctx context.Context, input core.Input, kind core.InputK
 		return r.receiptView(receipt), err
 	}
 	value := r.receiptView(receipt)
-	if kind != core.InputContext {
-		// Acceptance is durable. An already active worker will reach the next
-		// eligible boundary; a completed/idle worker is explicitly activated here.
-		persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		launchErr := r.continueLocked(persist)
-		cancel()
-		if launchErr != nil && !errors.Is(launchErr, core.ErrBusy) && !errors.Is(launchErr, core.ErrNotContinuable) {
-			value.Error = launchErr.Error()
-		}
+	// Acceptance is durable. An already active worker will reach the next
+	// eligible boundary; a completed/idle worker is explicitly activated here.
+	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	launchErr := r.continueLocked(persist)
+	cancel()
+	if launchErr != nil && !errors.Is(launchErr, core.ErrBusy) && !errors.Is(launchErr, core.ErrNotContinuable) {
+		value.Error = launchErr.Error()
 	}
 	r.service.notify(r.id)
 	return value, nil
@@ -517,19 +537,39 @@ func (s *Service) ResumeContext(ctx context.Context, id string) error {
 	if err != nil || state.PendingInputs[core.InputContext] == 0 {
 		return err
 	}
-	return s.WithSession(ctx, id, func(session *core.Session) error {
-		if err := s.requireRunnable(ctx, id); err != nil {
-			return err
-		}
-		if session.State().PendingInputs[core.InputContext] == 0 {
-			return nil
-		}
-		page, err := s.CoreStore.Pending(ctx, id, core.PendingQuery{Kind: core.EntryInputQueued, InputKind: core.InputContext, Limit: 1, MaxBytes: 128 << 20})
-		if err != nil || len(page.Records) == 0 {
-			return err
-		}
-		q := page.Records[0].Entry.Input
-		_, err = session.InjectContext(ctx, core.Input{ID: q.ID, Digest: q.Digest, Contexts: q.Contexts})
+	r, err := s.openRunnable(ctx, id)
+	if err != nil {
 		return err
-	})
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.requireRunnable(ctx); err != nil {
+		return err
+	}
+	snapshot, err := r.snapshot()
+	if err != nil {
+		return err
+	}
+	if !snapshot.Running && !snapshot.Maintenance {
+		if err = r.syncBusinessConfig(ctx); err != nil {
+			return err
+		}
+	}
+	return r.resumeContextLocked(ctx)
+}
+
+func (r *runtime) resumeContextLocked(ctx context.Context) error {
+	if err := r.requireRunnable(ctx); err != nil {
+		return err
+	}
+	if r.core.Load().State().PendingInputs[core.InputContext] == 0 {
+		return nil
+	}
+	page, err := r.service.CoreStore.Pending(ctx, r.id, core.PendingQuery{Kind: core.EntryInputQueued, InputKind: core.InputContext, Limit: 1, MaxBytes: 128 << 20})
+	if err != nil || len(page.Records) == 0 {
+		return err
+	}
+	q := page.Records[0].Entry.Input
+	_, err = r.injectPassiveLocked(ctx, core.Input{ID: q.ID, Digest: q.Digest, Contexts: q.Contexts}, false)
+	return err
 }

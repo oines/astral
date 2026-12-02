@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -17,21 +16,26 @@ import (
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/keylock"
 	"github.com/oines/astral/internal/messages"
 	"github.com/oines/astral/internal/persistence"
 	_ "modernc.org/sqlite"
 )
 
 type Service struct {
-	store  *persistence.Store
-	core   core.Store
-	mu     sync.Mutex
-	db     *sql.DB
-	closed bool
+	store      *persistence.Store
+	core       core.Store
+	mu         sync.RWMutex
+	db         *sql.DB
+	closed     bool
+	rollouts   keylock.Locks
+	indexSlots chan struct{}
 }
 
 func New(store *persistence.Store, history core.Store) *Service {
-	return &Service{store: store, core: history}
+	// Each staging job leases one connection. Keep the other two available
+	// for indexed reads, snapshot writes and deletion during a cold backfill.
+	return &Service{store: store, core: history, indexSlots: make(chan struct{}, 2)}
 }
 
 func (s *Service) Close() error {
@@ -73,6 +77,28 @@ CREATE TABLE IF NOT EXISTS snapshot_sessions (
 );
 PRAGMA user_version=1;
 `
+
+// Keep the connection pool available throughout an operation, excluding Close
+// and Reclaim. Only the first caller has to take the exclusive lock to open it.
+func (s *Service) acquireDatabase(ctx context.Context) (*sql.DB, func(), error) {
+	for {
+		s.mu.RLock()
+		if s.closed {
+			s.mu.RUnlock()
+			return nil, nil, core.ErrClosed
+		}
+		if s.db != nil {
+			return s.db, s.mu.RUnlock, nil
+		}
+		s.mu.RUnlock()
+		s.mu.Lock()
+		_, err := s.database(ctx)
+		s.mu.Unlock()
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+}
 
 // Called under mu. Index schema versions are separate from Core's format.
 func (s *Service) database(ctx context.Context) (*sql.DB, error) {
@@ -186,66 +212,6 @@ func extract(e core.Entry) []block {
 // on folded text never changes source offsets (unlike byte-based slicing).
 func fold(text string) string { return strings.Map(unicode.ToLower, text) }
 
-// indexHead walks only the unindexed prefix of an immutable parent chain.
-// One transaction makes existence imply that ALL ancestors are indexed, even
-// after a crash or cancellation. Shared Fork ancestors are indexed once.
-func (s *Service) indexHead(ctx context.Context, db *sql.DB, rollout, head string) error {
-	if head == "" {
-		return nil
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var inserted []string
-	for id := head; id != ""; {
-		var parent string
-		err = tx.QueryRowContext(ctx, "SELECT parent_id FROM entries WHERE rollout_id=? AND id=?", rollout, id).Scan(&parent)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		record, readErr := s.core.Get(ctx, rollout, id)
-		if readErr != nil {
-			return readErr
-		}
-		e := record.Entry
-		if record.Projection == nil || e.ID != id || e.ParentID == id {
-			return core.ErrCorrupt
-		}
-		parts := extract(e)
-		activity := activityTime(e)
-		if _, err = tx.ExecContext(ctx, "INSERT INTO entries VALUES(?,?,?,?,?,?,?)", rollout, e.ID, e.ParentID, e.SessionID, e.Sequence, e.Time.UnixNano(), activity); err != nil {
-			return err
-		}
-		for _, part := range parts {
-			result, insertErr := tx.ExecContext(ctx, "INSERT INTO blocks(rollout_id,entry_id,part,kind,role,tool_name,text,folded) VALUES(?,?,?,?,?,?,?,?)", rollout, e.ID, part.part, part.kind, part.role, part.tool, part.text, fold(part.text))
-			if insertErr != nil {
-				return insertErr
-			}
-			row, rowErr := result.LastInsertId()
-			if rowErr != nil {
-				return rowErr
-			}
-			if _, err = tx.ExecContext(ctx, "INSERT INTO blocks_fts(rowid,folded) VALUES(?,?)", row, fold(part.text)); err != nil {
-				return err
-			}
-		}
-		inserted = append(inserted, id)
-		id = e.ParentID
-	}
-	for i := len(inserted) - 1; i >= 0; i-- {
-		_, err = tx.ExecContext(ctx, `UPDATE entries SET activity_at=coalesce((SELECT p.activity_at FROM entries p WHERE p.rollout_id=entries.rollout_id AND p.id=entries.parent_id),0) WHERE rollout_id=? AND id=? AND activity_at=0`, rollout, inserted[i])
-		if err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
-
 func (s *Service) activeAgent(ctx context.Context, id string) error {
 	if id == "" {
 		return domain.Forbidden("an Agent view is required")
@@ -264,6 +230,10 @@ func (s *Service) authorize(ctx context.Context, agentID, id string) (domain.Ses
 	if err := s.activeAgent(ctx, agentID); err != nil {
 		return domain.Session{}, err
 	}
+	return s.authorizeSession(ctx, agentID, id)
+}
+
+func (s *Service) authorizeSession(ctx context.Context, agentID, id string) (domain.Session, error) {
 	var session domain.Session
 	if err := s.store.Get(ctx, "sessions", id, &session); err != nil {
 		return session, err

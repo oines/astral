@@ -353,8 +353,11 @@ func TestSubagentCompactionBypassesTreeLockAndKeepsFrozenSummaryModel(t *testing
 	target := subagentTreeModel(t, f)
 	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
 	var operation sync.WaitGroup
-	f.service.subagentMu.Lock()
-	unlockTree := func() { unlockOnce.Do(f.service.subagentMu.Unlock) }
+	releaseTree, err := f.service.treeLocks.Lock(ctx, parent.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlockTree := func() { unlockOnce.Do(releaseTree) }
 	t.Cleanup(func() {
 		unlockTree()
 		releaseOnce.Do(func() { close(release) })
@@ -414,8 +417,8 @@ func TestSubagentCompactionBypassesTreeLockAndKeepsFrozenSummaryModel(t *testing
 	}
 	// Keep the lock held through successful completion. A failed lock attempt
 	// confirms that neither the test nor an auxiliary Stream released it.
-	if f.service.subagentMu.TryLock() {
-		f.service.subagentMu.Unlock()
+	if releaseTree, locked := f.service.treeLocks.TryLock(parent.id); locked {
+		releaseTree()
 		t.Fatal("fixture stopped holding the tree lock before compaction completed")
 	}
 	after, err := session.Attempts().Request(f.ctx, attemptID)

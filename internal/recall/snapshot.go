@@ -61,19 +61,10 @@ type scope struct {
 
 // Capture records and their durable heads once. Future pages use the same
 // heads and metadata, regardless of new writes, renaming or archiving.
-func (s *Service) snapshot(ctx context.Context, agentID, kind string, request any, filter scope) (*sql.DB, string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.activeAgent(ctx, agentID); err != nil {
-		return nil, "", err
-	}
-	db, err := s.database(ctx)
-	if err != nil {
-		return nil, "", err
-	}
+func (s *Service) snapshot(ctx context.Context, db *sql.DB, agentID, kind string, request any, filter scope) (string, error) {
 	records, err := s.catalog(ctx, agentID, filter.ids)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
 	type captured struct {
 		view    Session
@@ -89,94 +80,116 @@ func (s *Service) snapshot(ctx context.Context, agentID, kind string, request an
 		// A Session may have been catalogued but never initialized. It has no
 		// committed history yet; listing it must not create that history.
 		if readErr != nil && !errors.Is(readErr, core.ErrNotFound) {
-			return nil, "", readErr
+			return "", readErr
 		}
-		if kind == "search" {
-			if err = s.indexHead(ctx, db, state.RolloutID, state.Branch.HeadID); err != nil {
-				return nil, "", err
-			}
-		}
-		activity, err := s.lastActivity(ctx, db, state.RolloutID, state.Branch.HeadID)
+		activity, err := s.snapshotActivity(ctx, db, agentID, record.ID, state, kind == "search")
 		if err != nil {
-			return nil, "", err
+			return "", err
 		}
 		sessions = append(sessions, captured{summary(record, state.Branch.HeadID, activity), state.RolloutID})
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
 	defer tx.Rollback()
+	// Deletion also takes the Recall writer. Its Host intent commits first,
+	// so the snapshot either publishes before that cleanup or sees the intent.
+	if err = s.activeAgent(ctx, agentID); err != nil {
+		return "", err
+	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM snapshots WHERE expires_at<=?", time.Now().Unix()); err != nil {
-		return nil, "", err
+		return "", err
 	}
 	id := domain.ID("recall")
 	raw, err := json.Marshal(request)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO snapshots VALUES(?,?,?,?,?)", id, agentID, kind, raw, time.Now().Add(snapshotLifetime).Unix()); err != nil {
-		return nil, "", err
+		return "", err
 	}
 	for _, item := range sessions {
+		if _, err = s.authorizeSession(ctx, agentID, item.view.ID); err != nil {
+			return "", err
+		}
+		if kind == "search" && item.view.HeadID != "" {
+			var indexed bool
+			if err = tx.QueryRowContext(ctx, indexEntryExists, item.rollout, item.view.HeadID).Scan(&indexed); err != nil {
+				return "", err
+			}
+			if !indexed {
+				return "", domain.Conflict("history changed while preparing this search; start a new search")
+			}
+		}
 		data, marshalErr := json.Marshal(item.view)
 		if marshalErr != nil {
-			return nil, "", marshalErr
+			return "", marshalErr
 		}
 		if _, err = tx.ExecContext(ctx, "INSERT INTO snapshot_sessions VALUES(?,?,?,?,?,?)", id, item.view.ID, item.rollout, item.view.HeadID, item.view.LastActivityAt.UnixNano(), data); err != nil {
-			return nil, "", err
+			return "", err
 		}
 	}
 	if err = tx.Commit(); err != nil {
-		return nil, "", err
+		return "", err
 	}
-	return db, id, nil
+	return id, nil
 }
 
-func (s *Service) resume(ctx context.Context, agentID, kind, token string, request any) (*sql.DB, cursor, error) {
+func (s *Service) snapshotActivity(ctx context.Context, db *sql.DB, agentID, sessionID string, state core.RuntimeState, search bool) (int64, error) {
+	if state.Branch.HeadID == "" {
+		return 0, nil
+	}
+	unlock, err := s.rollouts.Lock(ctx, state.RolloutID)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	if _, err = s.authorize(ctx, agentID, sessionID); err != nil {
+		return 0, err
+	}
+	if search {
+		if err = s.indexHead(ctx, db, state.RolloutID, state.Branch.HeadID); err != nil {
+			return 0, err
+		}
+	}
+	return s.lastActivity(ctx, db, state.RolloutID, state.Branch.HeadID)
+}
+
+func (s *Service) resume(ctx context.Context, db *sql.DB, agentID, kind, token string, request any) (cursor, error) {
 	var position cursor
 	if err := decode(token, &position); err != nil {
-		return nil, position, err
+		return position, err
 	}
 	if position.Version != 1 || position.Kind != kind || position.Snapshot == "" || position.Offset < 0 || position.Block < 0 {
-		return nil, position, domain.Invalid("cursor does not belong to this query type")
-	}
-	s.mu.Lock()
-	if err := s.activeAgent(ctx, agentID); err != nil {
-		s.mu.Unlock()
-		return nil, position, err
-	}
-	db, err := s.database(ctx)
-	s.mu.Unlock()
-	if err != nil {
-		return nil, position, err
+		return position, domain.Invalid("cursor does not belong to this query type")
 	}
 	var raw []byte
-	err = db.QueryRowContext(ctx, "SELECT request FROM snapshots WHERE id=? AND agent_id=? AND kind=? AND expires_at>?", position.Snapshot, agentID, kind, time.Now().Unix()).Scan(&raw)
+	err := db.QueryRowContext(ctx, "SELECT request FROM snapshots WHERE id=? AND agent_id=? AND kind=? AND expires_at>?", position.Snapshot, agentID, kind, time.Now().Unix()).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, position, &domain.Error{Status: 410, Code: "cursor_expired", Message: "The cursor is expired, unavailable or outside this Agent view. Start a new query."}
+		return position, &domain.Error{Status: 410, Code: "cursor_expired", Message: "The cursor is expired, unavailable or outside this Agent view. Start a new query."}
 	}
 	if err != nil {
-		return nil, position, err
+		return position, err
 	}
 	if err = json.Unmarshal(raw, request); err != nil {
-		return nil, position, err
+		return position, err
 	}
 	rows, err := db.QueryContext(ctx, "SELECT session_id FROM snapshot_sessions WHERE snapshot_id=?", position.Snapshot)
 	if err != nil {
-		return nil, position, err
+		return position, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id string
 		if err = rows.Scan(&id); err != nil {
-			return nil, position, err
+			return position, err
 		}
 		if _, err = s.authorize(ctx, agentID, id); err != nil {
-			return nil, position, err
+			return position, err
 		}
 	}
-	return db, position, rows.Err()
+	return position, rows.Err()
 }
 
 func (s *Service) List(ctx context.Context, agentID string, request ListRequest) (SessionPage, error) {
@@ -187,13 +200,20 @@ func (s *Service) List(ctx context.Context, agentID string, request ListRequest)
 	}
 	parameters := request
 	parameters.Cursor, parameters.Limit = "", 0
-	var db *sql.DB
+	if err = s.activeAgent(ctx, agentID); err != nil {
+		return page, err
+	}
+	db, release, err := s.acquireDatabase(ctx)
+	if err != nil {
+		return page, err
+	}
+	defer release()
 	position := cursor{Version: 1, Kind: "list"}
 	if request.Cursor == "" {
-		db, position.Snapshot, err = s.snapshot(ctx, agentID, "list", parameters, scope{source: request.Source, conversationID: request.ConversationID, archived: request.Archived, title: request.Title})
+		position.Snapshot, err = s.snapshot(ctx, db, agentID, "list", parameters, scope{source: request.Source, conversationID: request.ConversationID, archived: request.Archived, title: request.Title})
 	} else {
 		var saved ListRequest
-		db, position, err = s.resume(ctx, agentID, "list", request.Cursor, &saved)
+		position, err = s.resume(ctx, db, agentID, "list", request.Cursor, &saved)
 		if err == nil && !reflect.DeepEqual(parameters, ListRequest{}) && !reflect.DeepEqual(parameters, saved) {
 			err = domain.Invalid("cursor filters cannot change; pass cursor and optional limit to continue")
 		}

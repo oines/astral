@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/oines/astral-core/models/auth"
@@ -21,6 +22,7 @@ type Authorization struct {
 	Provider        *domain.Provider `json:"provider,omitempty"`
 }
 type authFlow struct {
+	mu                   sync.Mutex
 	public               Authorization
 	providerID, presetID string
 	state                auth.Flow
@@ -28,12 +30,8 @@ type authFlow struct {
 type oauthTokens = auth.Tokens
 
 func (b *Bridge) oauthProtocol() *auth.Client {
-	b.authMu.Lock()
-	defer b.authMu.Unlock()
-	if b.oauthSDK == nil {
-		b.oauthSDK = &auth.Client{HTTPClient: b.HTTPClient}
-	}
-	return b.oauthSDK
+	b.oauthOnce.Do(func() { b.oauthSDK.HTTPClient = b.HTTPClient })
+	return &b.oauthSDK
 }
 func syncAuthorization(flow *authFlow) Authorization {
 	flow.public.Status = flow.state.Status
@@ -53,40 +51,69 @@ func (b *Bridge) StartAuthorization(ctx context.Context, providerID string) (Aut
 		return Authorization{}, err
 	}
 	flow := &authFlow{public: Authorization{ID: domain.ID("authorization")}, providerID: providerID, presetID: provider.PresetID, state: state}
+	public := syncAuthorization(flow)
+	release, err := b.authProviders.Lock(ctx, providerID)
+	if err != nil {
+		return Authorization{}, err
+	}
+	defer release()
 	b.authMu.Lock()
 	defer b.authMu.Unlock()
 	if b.authFlows == nil {
 		b.authFlows = map[string]*authFlow{}
 	}
 	for id, old := range b.authFlows {
-		if time.Now().After(old.public.ExpiresAt) || old.providerID == providerID {
+		// The SDK sets the deadline at Start and keeps it fixed during polls.
+		if time.Now().After(old.state.ExpiresAt) || old.providerID == providerID {
 			delete(b.authFlows, id)
 		}
 	}
 	b.authFlows[flow.public.ID] = flow
-	return syncAuthorization(flow), nil
+	return public, nil
 }
-func (b *Bridge) PollAuthorization(ctx context.Context, id string) (Authorization, error) {
-	protocol := b.oauthProtocol()
+
+func (b *Bridge) authorizationFlow(id string) *authFlow {
 	b.authMu.Lock()
 	defer b.authMu.Unlock()
-	flow := b.authFlows[id]
+	return b.authFlows[id]
+}
+
+func (b *Bridge) PollAuthorization(ctx context.Context, id string) (Authorization, error) {
+	flow := b.authorizationFlow(id)
 	if flow == nil {
+		return Authorization{}, domain.Missing("authorization", id)
+	}
+	flow.mu.Lock()
+	defer flow.mu.Unlock()
+	if b.authorizationFlow(id) != flow {
 		return Authorization{}, domain.Missing("authorization", id)
 	}
 	if flow.public.Status == "connected" {
 		return flow.public, nil
 	}
-	tokens, err := protocol.Poll(ctx, &flow.state)
+	tokens, err := b.oauthProtocol().Poll(ctx, &flow.state)
 	syncAuthorization(flow)
 	if flow.state.Status == "expired" {
+		b.authMu.Lock()
 		delete(b.authFlows, id)
+		b.authMu.Unlock()
 	}
 	if err != nil {
 		return flow.public, err
 	}
 	if tokens == nil {
 		return flow.public, nil
+	}
+	// A replacement flow may start while the old flow polls. Serialize only
+	// publication and credential commit for this provider, then recheck it.
+	release, err := b.authProviders.Lock(ctx, flow.providerID)
+	if err != nil {
+		flow.state.Status = "failed"
+		return syncAuthorization(flow), err
+	}
+	defer release()
+	if b.authorizationFlow(id) != flow {
+		return Authorization{}, domain.Missing("authorization", id)
 	}
 	var provider domain.Provider
 	err = b.Store.Update(ctx, func(tx *persistence.Tx) error {
@@ -118,6 +145,8 @@ type credentialStore struct {
 	bridge *Bridge
 	id     string
 }
+
+func (s credentialStore) CredentialID() string { return s.id }
 
 func (s credentialStore) Load(ctx context.Context) (auth.Tokens, error) {
 	var tokens auth.Tokens

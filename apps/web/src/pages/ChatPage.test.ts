@@ -1,12 +1,14 @@
 /* eslint-disable vue/one-component-per-file -- Shared controls and Composer are isolated SSR stubs. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createSSRApp, defineComponent, getCurrentInstance, h, reactive, ref, type PropType } from 'vue'
+import { createRenderer, createSSRApp, defineComponent, getCurrentInstance, h, nextTick, reactive, ref, ssrContextKey, type Component, type PropType } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { Agent, Profile, SessionView } from '../lib/types'
 import ChatPage from './ChatPage.vue'
 
 const fixture = vi.hoisted(() => ({ agents: [] as Agent[], availableModels: [] as Profile[], views: [] as SessionView[], current: undefined as SessionView | undefined, restore: undefined as undefined | (() => Promise<void>), presentation: vi.fn() }))
+const compactSession = vi.hoisted(() => vi.fn(async () => ({ data: { ok: true } })))
+vi.mock('@astral/sdk', async importOriginal => ({ ...await importOriginal<object>(), compactSession }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('../stores/app', () => ({ useAppStore: () => reactive({ agents: fixture.agents, availableModels: fixture.availableModels, activeAgentID: 'bot', sessions: [], sidebar: false, presentation: fixture.presentation }) }))
 vi.mock('../stores/surface', () => ({ useSurfaceStore: () => ({ close: vi.fn(), setSession: vi.fn() }) }))
@@ -32,14 +34,19 @@ beforeEach(() => {
   fixture.views = []
   fixture.current = undefined
   fixture.restore = undefined
+  compactSession.mockClear()
   fixture.presentation.mockReset().mockResolvedValue(undefined)
   vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
 })
-afterEach(() => vi.unstubAllGlobals())
-async function render(path = '/') {
+let unmount: (() => void) | undefined
+afterEach(() => { unmount?.(); unmount = undefined; vi.unstubAllGlobals() })
+async function routerAt(path: string) {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { render: () => null } }, { path: '/sessions/:id', component: { render: () => null } }] })
   await router.push(path)
-  return renderToString(createSSRApp(ChatPage).use(router))
+  return router
+}
+async function render(path = '/') {
+  return renderToString(createSSRApp(ChatPage).use(await routerAt(path)))
 }
 
 describe('starting conversations with an ordered model policy', () => {
@@ -74,5 +81,59 @@ describe('starting conversations with an ordered model policy', () => {
     const html = await render()
     expect(html).toContain('welcome-setup')
     expect(fixture.views).toEqual([])
+  })
+})
+
+describe('manual context compaction', () => {
+  it.each([false, true])('keeps the second session independent when the first request fails: %s', async fails => {
+    // Run the actual route watchers and submission handler without a browser DOM.
+    const router = await routerAt('/sessions/a')
+    const renderer = createRenderer<object, object>({
+      createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
+      insert() {}, remove() {}, setText() {}, setElementText() {},
+      parentNode: () => null, nextSibling: () => null, patchProp() {},
+    })
+    const component = { ...ChatPage, render: () => null } as unknown as Component
+    const app = renderer.createApp(component).use(router)
+    app.provide(ssrContextKey, {})
+    app.mount({})
+    unmount = () => app.unmount()
+    const state = (app._instance as unknown as { setupState: {
+      id: string; compact: boolean; compacting: boolean; instructions: string; error: string; doCompact: () => Promise<void>;
+    } }).setupState
+
+    let finishA!: () => void
+    let finishB!: () => void
+    const pendingA = new Promise<void>(resolve => { finishA = resolve })
+    const pendingB = new Promise<void>(resolve => { finishB = resolve })
+    compactSession.mockImplementationOnce(async () => {
+      await pendingA
+      if (fails) throw new Error('A failed')
+      return { data: { ok: true } }
+    }).mockImplementationOnce(async () => { await pendingB; return { data: { ok: true } } })
+
+    state.compact = true
+    state.instructions = 'Notes for A'
+    const requestA = state.doCompact()
+    expect(state.compacting).toBe(true)
+    await state.doCompact()
+    expect(compactSession).toHaveBeenCalledOnce()
+
+    await router.push('/sessions/b')
+    await nextTick()
+    expect(state).toMatchObject({ id: 'b', compact: false, compacting: false, instructions: '', error: '' })
+    state.compact = true
+    state.instructions = 'Notes for B'
+    const requestB = state.doCompact()
+    expect(compactSession).toHaveBeenNthCalledWith(1, { path: { id: 'a' }, body: { instructions: 'Notes for A' } })
+    expect(compactSession).toHaveBeenNthCalledWith(2, { path: { id: 'b' }, body: { instructions: 'Notes for B' } })
+
+    finishA()
+    await requestA
+    expect(state).toMatchObject({ compact: true, compacting: true, instructions: 'Notes for B', error: '' })
+
+    finishB()
+    await requestB
+    expect(state).toMatchObject({ compact: false, compacting: false, error: '' })
   })
 })

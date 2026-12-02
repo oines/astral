@@ -81,7 +81,7 @@ const computers = computed(() => app.computers.filter(c => {
 const contextUsage = computed(() => view.value.context_usage)
 const ratio = computed(() => contextUsage.value?.context_window ? Math.min(100, Math.round(contextUsage.value.input_tokens / contextUsage.value.context_window * 100)) : undefined)
 const computer = computed(() => computers.value.find(c => c.id === view.value.computer_id))
-const modelBusy = ref(false)
+const modelBusy = computed(() => app.selectingModelIDs.has(view.value.id))
 const temporaryDialogOpen = ref(false)
 const disconnectingID = ref('')
 
@@ -302,9 +302,18 @@ async function toggleQueue() {
 async function changeModel(selection: Selection) {
   if (view.value.archived || modelBusy.value) return
   if (!props.view.id) { homeSelection.value = { ...homeSelection.value, ...selection }; return }
-  modelBusy.value = true
-  try { await action(async () => { await request(selectModel({ path: { id: view.value.id }, body: selection })); if (draft.session) Object.assign(draft.session, selection) }) }
-  finally { modelBusy.value = false }
+  const targetID = view.value.id
+  const selectingIDs = app.selectingModelIDs
+  selectingIDs.add(targetID)
+  error.value = ''
+  try {
+    await request(selectModel({ path: { id: targetID }, body: selection }))
+    if (view.value.id === targetID && draft.session?.id === targetID) Object.assign(draft.session, selection)
+  } catch (e) {
+    if (view.value.id === targetID) error.value = errorText(e)
+  } finally {
+    selectingIDs.delete(targetID)
+  }
 }
 watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value = '' })
 </script>

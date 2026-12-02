@@ -32,7 +32,7 @@ type Service struct {
 	inboxWake      map[string]chan struct{}
 	outboxWake     chan struct{}
 	reconcileWake  chan struct{}
-	sending        map[string]bool
+	sending        map[string]string // conversation bucket to ConnectionID
 	statuses       map[string]Status
 	weixinLogins   map[string]*weixinLogin
 	probeQuiet     time.Duration
@@ -61,7 +61,7 @@ type cursor struct {
 
 func New(store *persistence.Store, service *harness.Service) *Service {
 	s := &Service{Store: store, Harness: service, Registry: DefaultRegistry(), Client: http.DefaultClient,
-		pollers: map[string]poller{}, inboxes: map[string]context.CancelFunc{}, outboxWake: make(chan struct{}, 1), reconcileWake: make(chan struct{}, 1), sending: map[string]bool{}, statuses: map[string]Status{}, probeQuiet: 10 * time.Second, probeMaxWait: time.Minute,
+		pollers: map[string]poller{}, inboxes: map[string]context.CancelFunc{}, outboxWake: make(chan struct{}, 1), reconcileWake: make(chan struct{}, 1), sending: map[string]string{}, statuses: map[string]Status{}, probeQuiet: 10 * time.Second, probeMaxWait: time.Minute,
 		agentWorkers: map[string]*agentWorkers{}, deletingAgents: map[string]bool{}}
 	service.IM = s
 	return s

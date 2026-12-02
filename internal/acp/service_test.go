@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/harness"
+	"github.com/oines/astral/internal/persistence"
 	"github.com/oines/astral/internal/schedule"
 	"github.com/oines/astral/internal/testkit"
 )
@@ -511,12 +512,15 @@ func TestACPFailedLoadPreservesConnectionAndExistingMounts(t *testing.T) {
 	p.Idle(t, sessionB)
 	// The existing runtime and Session remain usable, but a new load will
 	// fail replay when it cannot reach the saved fork point in its history.
-	var record domain.Session
-	if err := p.Store.Get(p.Context, "sessions", sessionB, &record); err != nil {
-		t.Fatal(err)
-	}
-	record.ForkEntryID = "missing-fork-point"
-	if err := p.Store.Save(p.Context, "sessions", &record.Meta, &record); err != nil {
+	// Title generation may still update the Session after the Run is idle.
+	if err := p.Store.Update(p.Context, func(tx *persistence.Tx) error {
+		var record domain.Session
+		if err := tx.Get(p.Context, "sessions", sessionB, &record); err != nil {
+			return err
+		}
+		record.ForkEntryID = "missing-fork-point"
+		return tx.Save(p.Context, "sessions", &record.Meta, &record)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	for _, attempt := range []struct {

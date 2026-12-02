@@ -266,6 +266,9 @@ func presentText(text string) string {
 	return bareFileLink.ReplaceAllString(text, "[file available in Astral]")
 }
 
+const maxOutboxSends = 16
+const maxOutboxSendsPerConnection = 4
+
 // The worker needs its periodic retry only while pending work remains (or a
 // query failed). New work and committed completions have their own wakeup.
 func (s *Service) dispatchPending() bool {
@@ -318,15 +321,25 @@ func (s *Service) dispatchPending() bool {
 			s.mu.Unlock()
 			continue
 		}
-		if len(s.sending) >= 4 {
+		if len(s.sending) >= maxOutboxSends {
 			s.mu.Unlock()
 			return retry
 		}
-		if s.sending[bucket] {
+		if _, sending := s.sending[bucket]; sending {
 			s.mu.Unlock()
 			continue
 		}
-		s.sending[bucket] = true
+		accountSends := 0
+		for _, connectionID := range s.sending {
+			if connectionID == record.ConnectionID {
+				accountSends++
+			}
+		}
+		if accountSends >= maxOutboxSendsPerConnection {
+			s.mu.Unlock()
+			continue
+		}
+		s.sending[bucket] = record.ConnectionID
 		s.workers.Add(1)
 		group := s.agentWorkersLocked(record.AgentID)
 		group.workers.Add(1)

@@ -516,6 +516,7 @@ func (s *Service) completeProbe(ctx context.Context, b domain.ConversationBindin
 		return true, s.coverProbe(ctx, b, result.through)
 	}
 	settled := true
+	flushContext := false
 	err := s.Harness.WithSession(ctx, b.SessionID, func(session *core.Session) error {
 		s.gate.Lock()
 		defer s.gate.Unlock()
@@ -573,6 +574,9 @@ func (s *Service) completeProbe(ctx context.Context, b domain.ConversationBindin
 			return err
 		}
 		switch status {
+		case harness.IMWakeNeedsContext:
+			flushContext, settled = true, false
+			return nil
 		case harness.IMWakeBusy:
 			settled = false
 			return nil
@@ -595,6 +599,9 @@ func (s *Service) completeProbe(ctx context.Context, b domain.ConversationBindin
 	})
 	if err != nil {
 		return true, errors.Join(err, s.coverProbe(ctx, b, result.through))
+	}
+	if flushContext {
+		return false, s.Harness.ResumeContext(ctx, b.SessionID)
 	}
 	return settled, nil
 }

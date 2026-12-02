@@ -91,7 +91,10 @@ func TestSubagentUsesCurrentSharedToolsAfterOpeningLegacySettings(t *testing.T) 
 	if reopened.core.Load().Configuration().SystemPrompt != legacy.SystemPrompt {
 		t.Fatal("read-only open replaced old configuration")
 	}
-	if _, err := reopened.accept(f.ctx, core.Input{ID: "passive-upgrade", Contexts: []core.Message{core.User("New passive context after the application update.")}}, core.InputContext); err != nil {
+	reopened.mu.Lock()
+	_, err = reopened.injectPassiveLocked(f.ctx, core.Input{ID: "passive-upgrade", Contexts: []core.Message{core.User("New passive context after the application update.")}}, false)
+	reopened.mu.Unlock()
+	if err != nil {
 		t.Fatal("old declarations blocked passive context admission:", err)
 	}
 	if snapshot, err := reopened.snapshot(); err != nil || snapshot.Running || snapshot.State.Version <= version || snapshot.State.LastRun.ID != runID {

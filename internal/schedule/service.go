@@ -23,6 +23,7 @@ import (
 )
 
 const Kind = "schedules"
+const scheduleDispatchLimit = 4
 
 type Input struct {
 	SessionMode string                `json:"session_mode,omitempty" enum:"existing,new"`
@@ -535,24 +536,55 @@ func (s *Service) Start(ctx context.Context) error {
 	}
 	worker, cancel := context.WithCancel(ctx)
 	s.cancel, s.done = cancel, make(chan struct{})
-	go func() {
-		defer close(s.done)
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-worker.Done():
-				return
-			case <-ticker.C:
-				// Transient storage failures retain the due occurrence. A later
-				// tick retries admission with the same stable identity.
-				if err := s.Step(worker, s.now().UTC()); err != nil && worker.Err() == nil {
-					log.Printf("schedule tick: %v", err)
+	go s.worker(worker)
+	return nil
+}
+
+func (s *Service) worker(ctx context.Context) {
+	defer close(s.done)
+	var pending sync.WaitGroup
+	defer pending.Wait()
+	type result struct {
+		id  string
+		err error
+	}
+	active := make(map[string]bool, scheduleDispatchLimit)
+	completed := make(chan result, scheduleDispatchLimit)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case delivery := <-completed:
+			delete(active, delivery.id)
+			if delivery.err != nil && ctx.Err() == nil {
+				log.Printf("schedule %s: %v", delivery.id, delivery.err)
+			}
+		case <-ticker.C:
+			if len(active) == scheduleDispatchLimit {
+				continue
+			}
+			now := s.now().UTC()
+			// Transient storage failures retain the due occurrence for the next
+			// tick, while other plans can be claimed independently.
+			err := s.forDuePlan(ctx, now, func(id string) error {
+				if active[id] || len(active) == scheduleDispatchLimit {
+					return nil
 				}
+				active[id] = true
+				pending.Go(func() {
+					// There is one result slot for every active plan, even
+					// after the worker has stopped receiving during shutdown.
+					completed <- result{id, s.dispatch(ctx, id, now)}
+				})
+				return nil
+			})
+			if err != nil && ctx.Err() == nil {
+				log.Printf("schedule tick: %v", err)
 			}
 		}
-	}()
-	return nil
+	}
 }
 
 func (s *Service) Close(ctx context.Context) error {
@@ -656,10 +688,7 @@ func (s *Service) rememberSession(ctx context.Context, plan *record) error {
 	return nil
 }
 
-// Step dispatches currently due occurrences. It is also the deterministic clock
-// boundary used by tests. Recurring plans advance beyond now, skipping any
-// additional elapsed occurrences instead of accumulating a queue.
-func (s *Service) Step(ctx context.Context, now time.Time) error {
+func (s *Service) forDuePlan(ctx context.Context, now time.Time, visit func(string) error) error {
 	location, err := s.timezone.Location(ctx)
 	if err != nil {
 		return err
@@ -668,45 +697,51 @@ func (s *Service) Step(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	for _, item := range items {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var plan record
+		if err := json.Unmarshal(item.Data, &plan); err != nil {
+			return err
+		}
+		if plan.Pending != nil || plan.Timing.Kind == "cron" && plan.CalculatedTimezone != location.String() || plan.Enabled && plan.NextRunAt != nil && !plan.NextRunAt.After(now) {
+			if err := visit(plan.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Step waits for currently due occurrences at the given clock boundary.
+// Recurring plans advance beyond now, skipping additional elapsed occurrences.
+func (s *Service) Step(ctx context.Context, now time.Time) error {
 	var errs []error
 	var pending sync.WaitGroup
 	var failures sync.Mutex
-	slots := make(chan struct{}, 4)
+	slots := make(chan struct{}, scheduleDispatchLimit)
 	addError := func(err error) {
 		failures.Lock()
 		errs = append(errs, err)
 		failures.Unlock()
 	}
-loop:
-	for _, item := range items {
-		if err := ctx.Err(); err != nil {
-			addError(err)
-			break
+	scanErr := s.forDuePlan(ctx, now, func(id string) error {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-		var plan record
-		if err := json.Unmarshal(item.Data, &plan); err != nil {
-			addError(err)
-			break
-		}
-		if plan.Pending != nil || (plan.Timing.Kind == "cron" && plan.CalculatedTimezone != location.String()) || (plan.Enabled && plan.NextRunAt != nil && !plan.NextRunAt.After(now)) {
-			select {
-			case slots <- struct{}{}:
-			case <-ctx.Done():
-				addError(ctx.Err())
-				break loop
+		pending.Go(func() {
+			defer func() { <-slots }()
+			if err := s.dispatch(ctx, id, now); err != nil {
+				addError(fmt.Errorf("schedule %s: %w", id, err))
 			}
-			pending.Add(1)
-			go func(id string) {
-				defer pending.Done()
-				defer func() { <-slots }()
-				if err := s.dispatch(ctx, id, now); err != nil {
-					addError(fmt.Errorf("schedule %s: %w", id, err))
-				}
-			}(plan.ID)
-		}
-	}
+		})
+		return nil
+	})
 	pending.Wait()
-	return errors.Join(errs...)
+	return errors.Join(append(errs, scanErr)...)
 }
 
 func (s *Service) dispatch(ctx context.Context, id string, now time.Time) error {

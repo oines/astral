@@ -182,6 +182,6 @@ func TestACPCloseCancelsOnlyItsPromptAndMount(t *testing.T) {
 	}
 	peer.send(t, 5, "session/prompt", map[string]any{"sessionId": a, "prompt": []contentBlock{{Type: "text", Text: "still attached"}}})
 	if reply, _ := peer.response(t, 5); reply.Error != nil || reply.Result.StopReason != "end_turn" {
-		t.Fatalf("owner close detached the observer: %+v", reply)
+		t.Fatalf("owner close detached the observer: reply=%+v rpc=%+v", reply, reply.Error)
 	}
 }

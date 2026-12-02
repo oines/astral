@@ -40,6 +40,7 @@ func (s *Service) WithStoppedSessions(ctx context.Context, ids []string, change 
 				break
 			}
 			locked++
+			r.cancelPassiveLocked(nil)
 			snapshot, err := r.snapshot()
 			if err != nil {
 				for i := locked - 1; i >= 0; i-- {
