@@ -113,7 +113,7 @@ func Open(directory string) (*Store, error) {
 		return fail(err)
 	}
 	if journalMode != "wal" {
-		return fail(fmt.Errorf("Astral database requires WAL journal mode; SQLite returned %q", journalMode))
+		return fail(fmt.Errorf("database requires WAL journal mode, got %q", journalMode))
 	}
 	if version == 0 {
 		tx, beginErr := writeDB.BeginTx(context.Background(), nil)
