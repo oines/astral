@@ -71,6 +71,7 @@ type Operation struct {
 	Auth                  bool
 	BotAuth               bool
 	CommandAuth           bool
+	CompressJSON          bool
 	ContentType           string
 	Query, Headers        []Parameter
 }
@@ -329,6 +330,14 @@ func Register[Request, Response any](contract *Contract, mux *http.ServeMux, ope
 		if status == 0 {
 			status = 200
 		}
-		JSON(w, status, response)
+		if !operation.CompressJSON {
+			JSON(w, status, response)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		stream := JSONStream(w, r, status)
+		_ = json.NewEncoder(stream).Encode(response)
+		_ = stream.Close()
 	})
 }

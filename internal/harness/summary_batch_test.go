@@ -20,10 +20,11 @@ func TestSummariesKeepColdHistoryAndRefreshSharedAvailability(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{f.session.ID, other.ID} {
-		session, err := f.service.Core(f.ctx, id)
+		session, releaseCore, err := f.service.Core(f.ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer releaseCore()
 		if _, err := session.Steer(f.ctx, core.Input{ID: "large-queued-input", Message: core.User(strings.Repeat("Queued owner text. ", 8192))}); err != nil {
 			t.Fatal(err)
 		}

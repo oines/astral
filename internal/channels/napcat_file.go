@@ -43,7 +43,7 @@ func (n *napcat) downloadFile(ctx context.Context, file string, attachment domai
 		return n.downloadFileURL(ctx, response.StatusCode, captured.Bytes(), attachment)
 	}
 	prefix := append([]byte(nil), captured.Bytes()[:decoder.InputOffset()]...)
-	rest := bufio.NewReader(io.MultiReader(decoder.Buffered(), response.Body))
+	rest := bufio.NewReaderSize(io.MultiReader(decoder.Buffered(), response.Body), 32<<10)
 	for _, expected := range []byte{':', '"'} {
 		value, readErr := readJSONNonspace(rest)
 		if readErr != nil || value != expected {
@@ -112,7 +112,22 @@ func (r *jsonBase64String) Read(p []byte) (int, error) {
 	if r.done {
 		return 0, io.EOF
 	}
-	for i := range p {
+	i := 0
+	for i < len(p) {
+		if _, err := r.reader.Peek(1); err != nil {
+			return i, io.ErrUnexpectedEOF
+		}
+		buffered, _ := r.reader.Peek(min(r.reader.Buffered(), len(p)-i))
+		special := bytes.IndexAny(buffered, "\"\\")
+		if special < 0 {
+			special = len(buffered)
+		}
+		if special > 0 {
+			copy(p[i:], buffered[:special])
+			_, _ = r.reader.Discard(special)
+			i += special
+			continue
+		}
 		value, err := r.reader.ReadByte()
 		if err != nil {
 			return i, io.ErrUnexpectedEOF
@@ -139,8 +154,9 @@ func (r *jsonBase64String) Read(p []byte) (int, error) {
 			}
 		}
 		p[i] = value
+		i++
 	}
-	return len(p), nil
+	return i, nil
 }
 
 type napcatFileStream struct {

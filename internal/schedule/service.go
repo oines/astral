@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/keylock"
 	"github.com/oines/astral/internal/persistence"
 	"github.com/oines/astral/internal/timezone"
 	"github.com/robfig/cron/v3"
@@ -24,6 +25,7 @@ import (
 
 const Kind = "schedules"
 const scheduleDispatchLimit = 4
+const scheduleClockCheck = time.Minute
 
 type Input struct {
 	SessionMode string                `json:"session_mode,omitempty" enum:"existing,new"`
@@ -72,7 +74,7 @@ type Service struct {
 	now         func() time.Time
 	timezone    *timezone.Service
 	mu          sync.Mutex
-	locks       map[string]chan struct{}
+	locks       keylock.Locks
 	cancel      context.CancelFunc
 	done        chan struct{}
 	closed      bool
@@ -87,7 +89,7 @@ func New(store *persistence.Store, deliver func(context.Context, Occurrence) err
 	if zone == nil {
 		zone = timezone.New(store)
 	}
-	return &Service{store: store, deliver: deliver, accepted: accepted, changed: changed, now: time.Now, timezone: zone, locks: map[string]chan struct{}{}, subscribers: map[chan struct{}]struct{}{}}
+	return &Service{store: store, deliver: deliver, accepted: accepted, changed: changed, now: time.Now, timezone: zone, subscribers: map[chan struct{}]struct{}{}}
 }
 
 func (s *Service) notify() {
@@ -127,19 +129,7 @@ func (s *Service) NotifyChanged() { s.notify() }
 // lock serializes edits and admission for one plan, without holding a global
 // lock while opening a Session or admitting an input.
 func (s *Service) lock(ctx context.Context, id string) (func(), error) {
-	s.mu.Lock()
-	lock := s.locks[id]
-	if lock == nil {
-		lock = make(chan struct{}, 1)
-		s.locks[id] = lock
-	}
-	s.mu.Unlock()
-	select {
-	case lock <- struct{}{}:
-		return func() { <-lock }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	return s.locks.Lock(ctx, id)
 }
 
 func (s *Service) List(ctx context.Context, agentID string) ([]domain.Schedule, error) {
@@ -218,7 +208,7 @@ func (s *Service) Create(ctx context.Context, agentID string, input Input) (doma
 		if err := authorizePlan(ctx, tx, plan.Schedule); err != nil {
 			return err
 		}
-		return tx.Save(ctx, Kind, &plan.Meta, &plan)
+		return tx.SaveCurrent(ctx, Kind, &plan.Meta, &plan)
 	})
 	if err == nil {
 		s.notify()
@@ -288,7 +278,7 @@ func (s *Service) Update(ctx context.Context, agentID, id string, input Input, r
 		if plan.Timing.Kind == "cron" {
 			plan.CalculatedTimezone = location.String()
 		}
-		return tx.Save(ctx, Kind, &plan.Meta, &plan)
+		return tx.SaveCurrent(ctx, Kind, &plan.Meta, &plan)
 	})
 	if err == nil {
 		s.notify()
@@ -549,41 +539,72 @@ func (s *Service) worker(ctx context.Context) {
 		err error
 	}
 	active := make(map[string]bool, scheduleDispatchLimit)
+	retry := make(map[string]time.Time)
 	completed := make(chan result, scheduleDispatchLimit)
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
+	watch := s.store.Watch(persistence.ChangeKey{Kind: Kind}, persistence.ChangeKey{Kind: "preferences", ID: "owner"})
+	defer watch.Close()
+	changes := watch.Changes()
+	timer := time.NewTimer(0)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-changes:
+			changes = watch.Changes()
+		case <-timer.C:
 		case delivery := <-completed:
 			delete(active, delivery.id)
 			if delivery.err != nil && ctx.Err() == nil {
 				log.Printf("schedule %s: %v", delivery.id, delivery.err)
-			}
-		case <-ticker.C:
-			if len(active) == scheduleDispatchLimit {
-				continue
-			}
-			now := s.now().UTC()
-			// Transient storage failures retain the due occurrence for the next
-			// tick, while other plans can be claimed independently.
-			err := s.forDuePlan(ctx, now, func(id string) error {
-				if active[id] || len(active) == scheduleDispatchLimit {
-					return nil
-				}
-				active[id] = true
-				pending.Go(func() {
-					// There is one result slot for every active plan, even
-					// after the worker has stopped receiving during shutdown.
-					completed <- result{id, s.dispatch(ctx, id, now)}
-				})
-				return nil
-			})
-			if err != nil && ctx.Err() == nil {
-				log.Printf("schedule tick: %v", err)
+				retry[delivery.id] = s.now().Add(time.Second)
 			}
 		}
+		if ctx.Err() != nil {
+			return
+		}
+		if len(active) == scheduleDispatchLimit {
+			timer.Stop()
+			continue // The next completion frees a slot and triggers a fresh scan.
+		}
+		now := s.now().UTC()
+		// Periodically recheck the wall clock even when no plans are due.
+		nextCheck := now.Add(scheduleClockCheck)
+		for id, until := range retry {
+			if !until.After(now) {
+				delete(retry, id)
+			}
+		}
+		deadlines, err := s.deadlines(ctx)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("schedule deadlines: %v", err)
+			nextCheck = now.Add(time.Second)
+		}
+		for _, deadline := range deadlines {
+			id := deadline.ID
+			if active[id] {
+				continue
+			}
+			at := deadline.At
+			if retry[id].After(at) {
+				at = retry[id]
+			}
+			if at.After(now) {
+				if at.Before(nextCheck) {
+					nextCheck = at
+				}
+				continue
+			}
+			active[id] = true
+			pending.Go(func() {
+				// Every active plan has a result slot, including during shutdown.
+				completed <- result{id, s.dispatch(ctx, id, now)}
+			})
+			if len(active) == scheduleDispatchLimit {
+				break
+			}
+		}
+		timer.Reset(max(0, nextCheck.Sub(s.now())))
 	}
 }
 
@@ -609,13 +630,18 @@ func (s *Service) recover(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	items, err := s.store.List(ctx, Kind)
+	deadlines, err := s.store.ScheduleDeadlines(ctx, location.String())
 	if err != nil {
 		return err
 	}
-	for _, item := range items {
+	for _, deadline := range deadlines {
+		if deadline.At.After(now) {
+			continue
+		}
 		var plan record
-		if err := json.Unmarshal(item.Data, &plan); err != nil {
+		if err := s.store.Get(ctx, Kind, deadline.ID, &plan); domain.IsMissing(err) {
+			continue
+		} else if err != nil {
 			return err
 		}
 		changed := false
@@ -647,7 +673,7 @@ func (s *Service) recover(ctx context.Context, now time.Time) error {
 			plan.CalculatedTimezone, changed = location.String(), true
 		}
 		if changed {
-			if err := s.store.Save(ctx, Kind, &plan.Meta, &plan); err != nil {
+			if err := s.store.SaveCurrent(ctx, Kind, &plan.Meta, &plan); err != nil {
 				return err
 			}
 		}
@@ -688,30 +714,12 @@ func (s *Service) rememberSession(ctx context.Context, plan *record) error {
 	return nil
 }
 
-func (s *Service) forDuePlan(ctx context.Context, now time.Time, visit func(string) error) error {
+func (s *Service) deadlines(ctx context.Context) ([]persistence.ScheduleDeadline, error) {
 	location, err := s.timezone.Location(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	items, err := s.store.List(ctx, Kind)
-	if err != nil {
-		return err
-	}
-	for _, item := range items {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		var plan record
-		if err := json.Unmarshal(item.Data, &plan); err != nil {
-			return err
-		}
-		if plan.Pending != nil || plan.Timing.Kind == "cron" && plan.CalculatedTimezone != location.String() || plan.Enabled && plan.NextRunAt != nil && !plan.NextRunAt.After(now) {
-			if err := visit(plan.ID); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return s.store.ScheduleDeadlines(ctx, location.String())
 }
 
 // Step waits for currently due occurrences at the given clock boundary.
@@ -726,20 +734,25 @@ func (s *Service) Step(ctx context.Context, now time.Time) error {
 		errs = append(errs, err)
 		failures.Unlock()
 	}
-	scanErr := s.forDuePlan(ctx, now, func(id string) error {
+	deadlines, scanErr := s.deadlines(ctx)
+dispatch:
+	for _, deadline := range deadlines {
+		if deadline.At.After(now) {
+			continue
+		}
 		select {
 		case slots <- struct{}{}:
 		case <-ctx.Done():
-			return ctx.Err()
+			scanErr = ctx.Err()
+			break dispatch
 		}
 		pending.Go(func() {
 			defer func() { <-slots }()
-			if err := s.dispatch(ctx, id, now); err != nil {
-				addError(fmt.Errorf("schedule %s: %w", id, err))
+			if err := s.dispatch(ctx, deadline.ID, now); err != nil {
+				addError(fmt.Errorf("schedule %s: %w", deadline.ID, err))
 			}
 		})
-		return nil
-	})
+	}
 	pending.Wait()
 	return errors.Join(append(errs, scanErr)...)
 }
@@ -762,7 +775,7 @@ func (s *Service) dispatch(ctx context.Context, id string, now time.Time) error 
 		if err := s.resolveClaim(ctx, &plan); err != nil {
 			return err
 		}
-		if err := s.store.Save(ctx, Kind, &plan.Meta, &plan); err != nil {
+		if err := s.store.SaveCurrent(ctx, Kind, &plan.Meta, &plan); err != nil {
 			return err
 		}
 		s.notify()
@@ -788,7 +801,7 @@ func (s *Service) dispatch(ctx context.Context, id string, now time.Time) error 
 				return err
 			}
 			plan.CalculatedTimezone, changed = location.String(), true
-			return tx.Save(ctx, Kind, &plan.Meta, &plan)
+			return tx.SaveCurrent(ctx, Kind, &plan.Meta, &plan)
 		}
 		if !plan.Enabled || plan.NextRunAt == nil || plan.NextRunAt.After(now) {
 			return nil
@@ -798,7 +811,7 @@ func (s *Service) dispatch(ctx context.Context, id string, now time.Time) error 
 			if errors.As(err, &conflict) && conflict.Status == 409 {
 				plan.Enabled, plan.NextRunAt, plan.Pending = false, nil, nil
 				changed = true
-				return tx.Save(ctx, Kind, &plan.Meta, &plan)
+				return tx.SaveCurrent(ctx, Kind, &plan.Meta, &plan)
 			}
 			if !domain.IsMissing(err) {
 				return err
@@ -810,8 +823,10 @@ func (s *Service) dispatch(ctx context.Context, id string, now time.Time) error 
 			}
 			plan.Enabled, plan.NextRunAt, plan.LastStatus, plan.LastError = false, nil, "failed", err.Error()
 			changed = true
-			return tx.Save(ctx, Kind, &plan.Meta, &plan)
+			return tx.SaveCurrent(ctx, Kind, &plan.Meta, &plan)
 		}
+		// Recovery checks the digest of the complete claimed occurrence.
+		// Keep that payload independent of later edits to the plan.
 		occurrence := Occurrence{ScheduleID: id, AgentID: plan.AgentID, SessionMode: plan.SessionMode, SessionID: plan.SessionID, Title: plan.Title, Prompt: plan.Prompt, ScheduledAt: *plan.NextRunAt}
 		if occurrence.SessionMode == "new" {
 			occurrence.SessionID = occurrence.NewSessionID()
@@ -834,7 +849,7 @@ func (s *Service) dispatch(ctx context.Context, id string, now time.Time) error 
 				return err
 			}
 		}
-		return tx.Save(ctx, Kind, &plan.Meta, &plan)
+		return tx.SaveCurrent(ctx, Kind, &plan.Meta, &plan)
 	})
 	if domain.IsMissing(err) {
 		return nil // A concurrent permanent Session deletion removed the plan.
@@ -893,7 +908,7 @@ func (s *Service) dispatch(ctx context.Context, id string, now time.Time) error 
 		if deliveryErr != nil {
 			plan.LastStatus, plan.LastError = "failed", deliveryErr.Error()
 		}
-		return tx.Save(ctx, Kind, &plan.Meta, &plan)
+		return tx.SaveCurrent(ctx, Kind, &plan.Meta, &plan)
 	})
 	if domain.IsMissing(err) {
 		return nil

@@ -1,6 +1,7 @@
 interface CalendarParts { year: number; month: number; day: number; hour: number; minute: number; second: number }
 const calendars = new Map<string, Intl.DateTimeFormat>()
 const supported = new Map<string, boolean>()
+const formatters = new Map<string, { format(date: Date): string }>()
 export function fixedOffsetSeconds(timeZone: string) {
   const match = /^([+-])(\d{2}):(\d{2})$/.exec(timeZone)
   if (!match || Number(match[3]) > 59) return undefined
@@ -16,10 +17,13 @@ export function timezoneSupported(timeZone: string) {
   return supported.get(timeZone) === true
 }
 export function createDateTimeFormatter(locale: string, timeZone: string, options: Intl.DateTimeFormatOptions, markUnknown = true) {
+  const key = JSON.stringify([locale, timeZone, markUnknown, Object.entries(options).sort()])
+  const cached = formatters.get(key)
+  if (cached) return cached
   const offset = fixedOffsetSeconds(timeZone)
   const known = timezoneSupported(timeZone)
   const formatter = new Intl.DateTimeFormat(locale, { ...options, timeZone: offset !== undefined || !known ? 'UTC' : timeZone })
-  return {
+  const display = {
     format(date: Date) {
       const shifted = offset === undefined ? date : new Date(date.getTime() + offset * 1000)
       if ((offset !== undefined || !known) && options.timeZoneName) return formatter.formatToParts(shifted).map(part => part.type === 'timeZoneName' ? offset === undefined ? 'UTC' : `UTC${timeZone}` : part.value).join('')
@@ -29,6 +33,9 @@ export function createDateTimeFormatter(locale: string, timeZone: string, option
       return !known && markUnknown && !options.timeZoneName ? `${value} UTC` : value
     },
   }
+  if (formatters.size >= 64) formatters.delete(formatters.keys().next().value!)
+  formatters.set(key, display)
+  return display
 }
 export function calendarParts(date: Date, timeZone: string): CalendarParts {
   const offset = fixedOffsetSeconds(timeZone)

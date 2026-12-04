@@ -116,10 +116,11 @@ func TestIMRecoveryBatchRebuildsSharedHistoryOnceAndStillWakesNewInput(t *testin
 	f.service = New(f.store, counted, models, f.hub)
 	chat := promptFixtureChat(t, f, "recovery-batch-chat")
 	bindPromptFixture(t, f, chat)
-	session, err := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	const size = 64
 	inputs := make([]IMWakeup, size)
 	for i := range inputs {

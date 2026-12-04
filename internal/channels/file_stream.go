@@ -66,7 +66,7 @@ func transformStream(source io.ReadCloser, transform func(io.Writer, io.Reader) 
 	go func() {
 		defer source.Close()
 		out := bufio.NewWriterSize(writer, 32<<10)
-		err := transform(out, bufio.NewReaderSize(source, 32<<10))
+		err := transform(out, source)
 		if err == nil {
 			err = out.Flush()
 		}
@@ -75,24 +75,31 @@ func transformStream(source io.ReadCloser, transform func(io.Writer, io.Reader) 
 	return &transformedStream{PipeReader: reader, source: source}
 }
 
+const weixinCryptoChunk = 32 << 10
+
 func weixinEncryptStream(dst io.Writer, src io.Reader, key []byte) error {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return err
 	}
-	var data [aes.BlockSize]byte
+	var data [weixinCryptoChunk]byte
 	for {
 		n, readErr := io.ReadFull(src, data[:])
 		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
 			return readErr
 		}
-		if n < len(data) {
-			for i := n; i < len(data); i++ {
-				data[i] = byte(len(data) - n)
+		if readErr != nil {
+			padding := aes.BlockSize - n%aes.BlockSize
+			for i := n; i < n+padding; i++ {
+				data[i] = byte(padding)
 			}
+			n += padding
 		}
-		block.Encrypt(data[:], data[:])
-		if _, err = dst.Write(data[:]); err != nil {
+		for start := 0; start < n; start += aes.BlockSize {
+			part := data[start : start+aes.BlockSize]
+			block.Encrypt(part, part)
+		}
+		if _, err = dst.Write(data[:n]); err != nil {
 			return err
 		}
 		if readErr != nil {
@@ -106,35 +113,43 @@ func weixinDecryptStream(dst io.Writer, src io.Reader, key []byte) error {
 	if err != nil {
 		return err
 	}
-	var ciphertext, plain [aes.BlockSize]byte
+	var data [weixinCryptoChunk + aes.BlockSize]byte
 	haveBlock := false
 	for {
-		n, readErr := io.ReadFull(src, ciphertext[:])
-		if n == 0 && readErr == io.EOF {
-			if !haveBlock {
+		n, readErr := io.ReadFull(src, data[aes.BlockSize:])
+		if readErr != nil && readErr != io.EOF && (readErr != io.ErrUnexpectedEOF || n%aes.BlockSize != 0) {
+			return readErr
+		}
+		end := aes.BlockSize + n
+		start := aes.BlockSize
+		if haveBlock {
+			start = 0
+		}
+		for offset := aes.BlockSize; offset < end; offset += aes.BlockSize {
+			part := data[offset : offset+aes.BlockSize]
+			block.Decrypt(part, part)
+		}
+		if readErr != nil {
+			if end == start {
 				return domain.Invalid("Weixin media has invalid ciphertext")
 			}
-			padding := int(plain[len(plain)-1])
+			padding := int(data[end-1])
 			if padding < 1 || padding > aes.BlockSize {
 				return domain.Invalid("Weixin media has invalid PKCS#7 padding")
 			}
-			for _, value := range plain[len(plain)-padding:] {
+			for _, value := range data[end-padding : end] {
 				if value != byte(padding) {
 					return domain.Invalid("Weixin media has invalid PKCS#7 padding")
 				}
 			}
-			_, err = dst.Write(plain[:len(plain)-padding])
+			_, err = dst.Write(data[start : end-padding])
 			return err
 		}
-		if readErr != nil {
-			return readErr
+		// Hold back the final block until it is known to contain padding.
+		if _, err = dst.Write(data[start : end-aes.BlockSize]); err != nil {
+			return err
 		}
-		if haveBlock {
-			if _, err = dst.Write(plain[:]); err != nil {
-				return err
-			}
-		}
-		block.Decrypt(plain[:], ciphertext[:])
+		copy(data[:aes.BlockSize], data[end-aes.BlockSize:end])
 		haveBlock = true
 	}
 }

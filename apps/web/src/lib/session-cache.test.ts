@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { createSessionCache, sessionBytes } from './session-cache'
-import { addEntry, emptyState } from './session-state'
+import { cachedSessionBytes, createSessionCache, sessionBytes } from './session-cache'
+import { addEntry, emptyState, reconcileSnapshot } from './session-state'
 import type { SessionView } from './types'
 
 function state(id: string, text = id, agent = 'bot') {
@@ -53,5 +53,14 @@ describe('inactive session cache', () => {
     cache.clear()
     expect(cache.size).toBe(0)
     expect(cache.bytes).toBe(0)
+  })
+  it('accounts for newly accepted and retained entries after a reconnect', () => {
+    const first = state('one', 'previous')
+    const nextEntry = { ...structuredClone(first.trace.message!), id: 'next', sequence: 2 }
+    const next = reconcileSnapshot(first, {
+      epoch: 'runtime', view: first.view!, history: { entries: [nextEntry], head_id: 'next' },
+      trace: { entries: [], head_id: 'next' }, subagent_activity: [], subagent_activity_cursor: '0',
+    })
+    expect(cachedSessionBytes(next, 1024 * 1024)).toBe(sessionBytes(next))
   })
 })

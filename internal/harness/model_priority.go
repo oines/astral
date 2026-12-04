@@ -218,15 +218,15 @@ func (s *Service) applyAgentModelPrioritySelectionLocked(ctx context.Context, re
 	if err != nil || current.BatchID != change.BatchID || !slices.Contains(current.pending(), id) {
 		return false, err
 	}
-	s.mu.Lock()
-	r := s.runtimes[id]
-	s.mu.Unlock()
+	r := s.acquireCachedRuntime(id)
 	if r == nil {
-		r, err = s.open(ctx, id)
+		r, err = s.openAcquired(ctx, id)
 		if err != nil {
 			return false, err
 		}
+		defer r.releaseRuntime()
 	} else {
+		defer r.releaseRuntime()
 		select {
 		case <-r.ready:
 			if r.openErr != nil {

@@ -232,7 +232,9 @@ func NewContext(ctx context.Context, config Config) (server *Server, err error) 
 	}
 	s.Config.InitialAdminPassword = ""
 
-	s.Harness = harness.New(s.Store, s.CoreStore, &modelbridge.Bridge{Store: s.Store, Version: config.Version, ModelCatalog: modelbridge.NewModelCatalog(filepath.Join(s.Store.Directory, "cache", "models.dev.json"), nil)}, s.Hub)
+	modelTransport := http.DefaultTransport.(*http.Transport).Clone()
+	modelTransport.MaxIdleConnsPerHost = 32
+	s.Harness = harness.New(s.Store, s.CoreStore, &modelbridge.Bridge{Store: s.Store, Version: config.Version, HTTPClient: &http.Client{Transport: modelTransport}, ModelCatalog: modelbridge.NewModelCatalog(filepath.Join(s.Store.Directory, "cache", "models.dev.json"), nil)}, s.Hub)
 	// Deletion recovery can remove IM accounts before any channel worker starts.
 	s.Channels = channels.New(s.Store, s.Harness)
 	if err = s.Harness.ResumeSessionDeletions(s.ctx); err != nil {
@@ -372,6 +374,9 @@ func (s *Server) Close(ctx context.Context) error {
 	}
 	if s.Harness != nil {
 		all = append(all, s.Harness.Close(ctx))
+		if s.Harness.Models != nil && s.Harness.Models.HTTPClient != nil {
+			s.Harness.Models.HTTPClient.CloseIdleConnections()
+		}
 	}
 	s.mu.Lock()
 	local := s.local

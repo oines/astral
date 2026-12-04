@@ -5,6 +5,7 @@ import (
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral-core/models"
+	"github.com/oines/astral/internal/domain"
 )
 
 // AvailableModel exposes selection metadata without connection configuration,
@@ -23,24 +24,21 @@ type AvailableModel struct {
 }
 
 func (b *Bridge) AvailableProfiles(ctx context.Context) ([]AvailableModel, error) {
-	profiles, err := b.ListProfiles(ctx)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]AvailableModel, 0, len(profiles))
-	for _, profile := range profiles {
+	var result []AvailableModel
+	err := b.walkProfiles(ctx, func(count int) {
+		result = make([]AvailableModel, 0, count)
+	}, func(profile domain.ModelProfile, values domain.ModelValues) {
 		if profile.Available == nil || !*profile.Available {
-			continue
-		}
-		values, _, err := profile.Effective()
-		if err != nil {
-			continue
+			return
 		}
 		result = append(result, AvailableModel{
 			ID: profile.ID, Name: profile.Name, ModelID: profile.ModelID, ProviderName: profile.ProviderName,
 			ContextWindow: values.ContextWindow, MaxInputTokens: values.MaxInputTokens, MaxOutputTokens: values.MaxOutputTokens,
 			Images: values.Images, DefaultReasoning: values.Defaults.Reasoning, ReasoningControls: profile.ReasoningControls,
 		})
+	})
+	if err != nil {
+		return nil, err
 	}
 	return result, nil
 }

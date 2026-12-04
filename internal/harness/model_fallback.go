@@ -274,6 +274,9 @@ func (r *runtime) prepareModelFallback(ctx context.Context) error {
 	state.Resumable = false
 	state.Tried = nil
 	state.FailureKind, state.FailureMessage, state.FailedModelID, state.FailedRunID = "", "", "", ""
+	if r.subagent == nil {
+		state.SuppressedRuns = nil
+	}
 	state.ObservedRunID = ""
 	state.NextProbeAt = time.Time{}
 	if probe, ok := s.modelFallbackProbes[r.id]; ok {
@@ -306,14 +309,15 @@ func (s *Service) cancelModelFallback(ctx context.Context, id string) error {
 }
 
 func (s *Service) ModelFallbackPending(ctx context.Context, id string) (bool, error) {
-	// Keep service shutdown from clearing the effective Core window while an
-	// armed live handle supplies the authoritative queued-Run boundary.
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return false, nil
 	}
 	live := s.runtimes[id]
+	s.workers.Add(1)
+	s.mu.Unlock()
+	defer s.workers.Done()
 	s.modelFallbackMu.Lock()
 	defer s.modelFallbackMu.Unlock()
 	var state modelFallbackState
@@ -330,7 +334,7 @@ func (s *Service) ModelFallbackPending(ctx context.Context, id string) (bool, er
 				return false, err
 			}
 			snapshot, snapshotErr := live.snapshot()
-			if snapshotErr != nil {
+			if snapshotErr != nil && !errors.Is(snapshotErr, core.ErrClosed) {
 				return false, snapshotErr
 			}
 			if snapshot.Running || snapshot.Maintenance {
@@ -546,7 +550,8 @@ func (r *runtime) recordModelFallbackSuccess(ctx context.Context) error {
 		}
 		return err
 	}
-	if !fallbackArmed(state) {
+	if !fallbackArmed(state) || state.Phase == "active" &&
+		state.FailureKind == "" && state.FailureMessage == "" && state.FailedModelID == "" && state.FailedRunID == "" {
 		return nil
 	}
 	state.Phase = "active"
@@ -565,6 +570,7 @@ func (r *runtime) observeModelFallbackRun(run *core.Run) {
 		return
 	}
 	s.modelFallbackWorkers.Add(1)
+	r.runtimeUsers.Add(1)
 	s.mu.Unlock()
 	observed := r.core.Load()
 	s.modelFallbackMu.Lock()
@@ -577,56 +583,11 @@ func (r *runtime) observeModelFallbackRun(run *core.Run) {
 	persistCancel()
 	s.modelFallbackMu.Unlock()
 	observedEpoch := armed.Epoch
-	subscription := observed.Subscribe(256)
 	go func() {
 		defer s.modelFallbackWorkers.Done()
-		defer subscription.Close()
-		terminal := make(chan core.Event, 1)
-		stopEvents, eventsDone := make(chan struct{}), make(chan struct{})
-		// Drain streaming events immediately, including while Wait is blocked.
-		// Only the latest terminal boundary is needed for following a Core-
-		// created successor; Snapshot supplies the authoritative current Run.
-		go func() {
-			defer close(eventsDone)
-			for {
-				select {
-				case <-s.ctx.Done():
-					return
-				case <-stopEvents:
-					return
-				case event, ok := <-subscription.C:
-					if !ok {
-						return
-					}
-					if event.Type != core.EventRunEnd {
-						continue
-					}
-					s.wakeModelFallback(r.id)
-					s.wakeExternal(r.id)
-					if r.mcpDirty.Load() {
-						r.applyIdleMCP()
-					}
-					select {
-					case terminal <- event:
-					default:
-						select {
-						case <-terminal:
-						default:
-						}
-						select {
-						case terminal <- event:
-						default:
-						}
-					}
-				}
-			}
-		}()
-		defer func() { close(stopEvents); <-eventsDone }()
+		defer r.releaseRuntime()
 		_, err := run.Wait(s.ctx)
 		r.acpRun.CompareAndSwap(run, nil)
-		if r.mcpDirty.Load() {
-			r.applyIdleMCP()
-		}
 		if s.ctx.Err() != nil {
 			return
 		}
@@ -641,6 +602,11 @@ func (r *runtime) observeModelFallbackRun(run *core.Run) {
 			r.mu.Unlock()
 			return
 		}
+		defer func() {
+			if s.ctx.Err() == nil {
+				r.applyIdleMCP()
+			}
+		}()
 		if err != nil {
 			var classified *core.ModelError
 			var api *models.APIError
@@ -651,32 +617,51 @@ func (r *runtime) observeModelFallbackRun(run *core.Run) {
 			return
 		}
 		r.mu.Unlock()
-		// Core may start another Run for accepted queued input itself. Follow
-		// the same handle until its logical work naturally ends, so an in-flight
-		// preferred-model detector is cancelled even without an Owner View call.
-		// A saturated/closed event subscription must not delay cancellation
-		// until the independent SDK request reaches its deadline.
-		follow := time.NewTicker(modelFallbackTick)
-		defer follow.Stop()
-		for {
-			if s.finishModelFallbackIfCompleted(s.ctx, r, observed, observedEpoch) {
-				return
-			}
-			select {
-			case <-s.ctx.Done():
-				return
-			case <-follow.C:
-				continue
-			case event := <-terminal:
-				if event.Type == core.EventRunEnd && event.Status != "completed" {
-					if failure := modelFallbackInternalBudgetError(event.Error); failure != nil {
-						_ = r.saveModelFallbackFailure(s.ctx, core.ModelSelection{}, failure, event.RunID, observedEpoch)
-					}
+		s.followModelFallbackSuccessors(r, observed, observedEpoch)
+	}()
+}
+
+func (s *Service) followModelFallbackSuccessors(r *runtime, observed *core.Session, epoch uint64) {
+	if s.finishModelFallbackIfCompleted(s.ctx, r, observed, epoch) {
+		return
+	}
+	// Core may start a queued successor or enter maintenance before the
+	// observer runs. Subscribe before rechecking the idle boundary.
+	for s.ctx.Err() == nil {
+		subscription := observed.Subscribe(32)
+		if s.finishModelFallbackIfCompleted(s.ctx, r, observed, epoch) {
+			subscription.Close()
+			return
+		}
+		finished := false
+		func() {
+			defer subscription.Close()
+			for {
+				select {
+				case <-s.ctx.Done():
+					finished = true
 					return
+				case event, ok := <-subscription.C:
+					if !ok {
+						finished = errors.Is(subscription.Err(), core.ErrClosed)
+						return
+					}
+					if event.Type != core.EventRunEnd && event.Type != core.EventMaintenanceEnd {
+						continue
+					}
+					s.wakeModelFallback(r.id)
+					s.wakeExternal(r.id)
+					if s.finishModelFallbackIfCompleted(s.ctx, r, observed, epoch) {
+						finished = true
+						return
+					}
 				}
 			}
+		}()
+		if finished {
+			return
 		}
-	}()
+	}
 }
 
 func (s *Service) finishModelFallbackIfCompleted(ctx context.Context, r *runtime, observed *core.Session, epoch uint64) bool {
@@ -689,18 +674,28 @@ func (s *Service) finishModelFallbackIfCompleted(ctx context.Context, r *runtime
 	if err := s.Store.Get(ctx, "sessions", r.id, &session); err != nil || session.Deletion != nil || session.Archived || r.core.Load() != observed {
 		return true
 	}
-	s.modelFallbackMu.Lock()
-	defer s.modelFallbackMu.Unlock()
-	var state modelFallbackState
-	if err := s.Store.Maintenance(ctx, modelFallbackKind, r.id, &state); err != nil || !fallbackArmed(state) || state.Epoch != epoch {
-		return true
-	}
 	snapshot, snapshotErr := r.snapshot()
 	if snapshotErr != nil {
 		return true
 	}
-	if snapshot.Running || state.ObservedRunID == "" || snapshot.State.LastRun == nil || snapshot.State.LastRun.Status != "completed" {
+	if snapshot.Running || snapshot.Maintenance {
 		return false
+	}
+	last := snapshot.State.LastRun
+	if last == nil || last.Status != "completed" {
+		if last != nil && last.Status == "failed" {
+			if failure := modelFallbackInternalBudgetError(last.Error); failure != nil {
+				_ = r.saveModelFallbackFailure(ctx, observed.Configuration().Selection, failure, last.ID, epoch)
+			}
+		}
+		return true
+	}
+	s.modelFallbackMu.Lock()
+	defer s.modelFallbackMu.Unlock()
+	var state modelFallbackState
+	if err := s.Store.Maintenance(ctx, modelFallbackKind, r.id, &state); err != nil ||
+		!fallbackArmed(state) || state.Epoch != epoch || state.ObservedRunID == "" {
+		return true
 	}
 	state.Phase = "complete"
 	if probe, ok := s.modelFallbackProbes[r.id]; ok {
@@ -954,13 +949,14 @@ func (s *Service) reconcileModelFallback(ctx context.Context, id string) error {
 			return nil
 		}
 	}
-	r, err := s.open(ctx, id)
+	r, err := s.openAcquired(ctx, id)
 	if err != nil {
 		if domain.IsMissing(err) {
 			return s.Store.DeleteMaintenance(ctx, modelFallbackKind, id)
 		}
 		return err
 	}
+	defer r.releaseRuntime()
 	r.mu.Lock()
 	if err := r.requireRunnable(ctx); err != nil {
 		r.mu.Unlock()
@@ -1112,7 +1108,7 @@ func (s *Service) reconcileModelFallback(ctx context.Context, id string) error {
 			if agent.ModelAutoRestore {
 				state.Phase, state.Resumable = "waiting", true
 				state.NextProbeAt = time.Now().Add(modelFallbackProbeDelay)
-				if state.FailedRunID != "" && !slices.Contains(state.SuppressedRuns, state.FailedRunID) {
+				if r.subagent != nil && state.FailedRunID != "" && !slices.Contains(state.SuppressedRuns, state.FailedRunID) {
 					state.SuppressedRuns = append(state.SuppressedRuns, state.FailedRunID)
 				}
 			}
@@ -1164,7 +1160,7 @@ func (s *Service) resumeModelFallbackLocked(ctx context.Context, r *runtime, int
 		return err
 	}
 	if current.Epoch == intent.Epoch && fallbackArmed(current) {
-		if intent.FailedRunID != "" && !slices.Contains(current.SuppressedRuns, intent.FailedRunID) {
+		if r.subagent != nil && intent.FailedRunID != "" && !slices.Contains(current.SuppressedRuns, intent.FailedRunID) {
 			current.SuppressedRuns = append(current.SuppressedRuns, intent.FailedRunID)
 		}
 		current.Phase, current.Active, current.ObservedRunID = "active", intent.Active, run.ID()

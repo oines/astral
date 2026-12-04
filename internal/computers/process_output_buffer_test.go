@@ -121,10 +121,10 @@ func TestProcessOutputBufferDrainsBeforeConsumerAndKeepsSmallOutputInMemory(t *t
 }
 
 func TestProcessOutputBufferSpoolsPrivatelyAndDeletesConsumedSegments(t *testing.T) {
-	data := bytes.Repeat([]byte("synthetic output\n"), 8000)
+	data := bytes.Repeat([]byte("synthetic output\n"), 80000)
 	source := &processOutputTestSource{Reader: bytes.NewReader(data)}
-	budget := newProcessOutputBudget(8 * processOutputSegmentSize)
-	buffer, directory := processOutputTestBuffer(t, source, processOutputSegmentSize, 8*processOutputSegmentSize, budget)
+	budget := newProcessOutputBudget(2 * processOutputSpoolSize)
+	buffer, directory := processOutputTestBuffer(t, source, processOutputSegmentSize, 2*processOutputSpoolSize, budget)
 	processOutputTestWait(t, buffer.Done())
 	files := processOutputTestFiles(t, directory)
 	if len(files) < 2 || buffer.Err() != nil {
@@ -195,7 +195,7 @@ func TestProcessOutputBufferMergesTinyReadsIntoBoundedSegments(t *testing.T) {
 	buffer, _ := processOutputTestBuffer(t, source, processOutputSegmentSize, processOutputSegmentSize, budget)
 	processOutputTestWait(t, buffer.Done())
 	buffer.mu.Lock()
-	segments, retained := len(buffer.segments), buffer.reserved
+	segments, retained := buffer.segmentCount, buffer.reserved
 	buffer.mu.Unlock()
 	if segments != 1 || retained != processOutputSegmentSize {
 		t.Fatalf("tiny reads created unbounded metadata: segments=%d retained=%d", segments, retained)

@@ -215,7 +215,7 @@ func TestRuntimeBindingReopenKeepsClosedHandleUnreadable(t *testing.T) {
 
 func assertClosedRuntimeReaders(t *testing.T, f *fixture, id string) {
 	t.Helper()
-	if _, err := f.service.Core(f.ctx, id); !errors.Is(err, core.ErrClosed) {
+	if _, _, err := f.service.Core(f.ctx, id); !errors.Is(err, core.ErrClosed) {
 		t.Errorf("Core returned a closed handle: %v", err)
 	}
 	if _, err := f.service.View(f.ctx, id); !errors.Is(err, core.ErrClosed) {

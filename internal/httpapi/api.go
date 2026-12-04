@@ -238,7 +238,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.handler.ServeHTTP(w, r)
 }
 func route[Request, Response any](a *API, method, path, id, tag string, handler func(*http.Request, Request) (Response, error), query ...httpcontract.Parameter) {
-	httpcontract.Register(a.Contract, a.mux, httpcontract.Operation{Method: method, Path: "/api/v1" + path, ID: id, Tag: tag, Auth: true, Query: query}, func(w http.ResponseWriter, r *http.Request, request Request) (Response, error) {
+	httpcontract.Register(a.Contract, a.mux, httpcontract.Operation{Method: method, Path: "/api/v1" + path, ID: id, Tag: tag, Auth: true, Query: query, CompressJSON: id == sessionTimelineOperation}, func(w http.ResponseWriter, r *http.Request, request Request) (Response, error) {
 		if method != http.MethodGet && strings.HasPrefix(path, "/sessions/{id}") {
 			if err := a.requireOwnerManagedSession(r); err != nil {
 				if method != http.MethodDelete || path != "/sessions/{id}" || !domain.IsMissing(err) {
@@ -794,10 +794,11 @@ func (a *API) sessionRoutes() {
 		return httpcontract.OK{OK: true}, h.DecideApproval(r.Context(), r.PathValue("id"), r.PathValue("approval"), input.Decision)
 	})
 	sessionRoute[httpcontract.Empty, ContextStats](a, "GET", "/sessions/{id}/context", "sessionContext", "Sessions", func(r *http.Request, _ httpcontract.Empty) (ContextStats, error) {
-		session, err := h.Core(r.Context(), r.PathValue("id"))
+		session, release, err := h.Core(r.Context(), r.PathValue("id"))
 		if err != nil {
 			return ContextStats{}, err
 		}
+		defer release()
 		status, err := h.View(r.Context(), r.PathValue("id"))
 		if err != nil {
 			return ContextStats{}, err

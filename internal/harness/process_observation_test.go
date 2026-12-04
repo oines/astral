@@ -171,3 +171,33 @@ func TestProcessObserverRingBufferIsBoundedAndUTF8Safe(t *testing.T) {
 		t.Fatal("UTF-8 character was corrupted at truncation boundary")
 	}
 }
+
+func TestProcessObserverWaitsForCompleteRuneAcrossWrites(t *testing.T) {
+	obs := &processObserver{}
+	sub := &ProcessOutputSubscription{observer: obs}
+	obs.append([]byte("lead\xe4\xb8"))
+	update, ok := sub.readPending()
+	if !ok || update.Chunk != "lead" {
+		t.Fatalf("read across partial rune: %+v", update)
+	}
+	if update, ok = sub.readPending(); ok {
+		t.Fatalf("partial rune was published: %+v", update)
+	}
+	obs.append([]byte("\xad"))
+	update, ok = sub.readPending()
+	if !ok || update.Chunk != "中" {
+		t.Fatalf("completed rune was lost: %+v", update)
+	}
+}
+
+func BenchmarkProcessObserver100MiB(b *testing.B) {
+	chunk := []byte(strings.Repeat("s", 4096))
+	b.ReportAllocs()
+	b.SetBytes(100 << 20)
+	for range b.N {
+		obs := &processObserver{}
+		for i := 0; i < 100<<20; i += len(chunk) {
+			obs.append(chunk)
+		}
+	}
+}

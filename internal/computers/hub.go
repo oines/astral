@@ -21,6 +21,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/keylock"
 	"github.com/oines/astral/internal/persistence"
 	"github.com/oines/astral/internal/securetransport"
 	"github.com/oines/astral/internal/serviceurl"
@@ -40,7 +41,12 @@ type connection struct {
 	temporary           bool // guarded by Hub.mu
 	gracefulLeave       bool // guarded by Hub.mu
 	skillChanges        chan struct{}
+	grants              map[connectionGrantKey]domain.ExecutionBinding
 }
+type connectionGrantKey struct {
+	agent, session, directory string
+}
+
 type authenticationBucket struct {
 	tokens  float64
 	updated time.Time
@@ -73,6 +79,7 @@ type Hub struct {
 	nextConnection       uint64
 	admittedConnection   map[string]uint64
 	grants               map[string]domain.ExecutionBinding
+	grantPreparation     keylock.Locks
 	commandCredentials   map[string]*commandCredential
 	tempExpiryTimers     map[string]*time.Timer
 	tempGraceTimers      map[string]*time.Timer
@@ -585,6 +592,7 @@ func (h *Hub) serveConnection(ctx context.Context, conn net.Conn, id string, hel
 		return
 	}
 	old := h.live[id]
+	h.dropConnectionGrantsLocked(old)
 	// Keep this watermark after live is cleared. Otherwise an older handler
 	// could resurrect its connection after the newer connection has exited.
 	h.admittedConnection[id] = sequence
@@ -619,6 +627,7 @@ func (h *Hub) serveConnection(ctx context.Context, conn net.Conn, id string, hel
 	var shouldCleanupNow, shouldScheduleGrace bool
 	h.mu.Lock()
 	if h.live[id] == active {
+		h.dropConnectionGrantsLocked(active)
 		delete(h.live, id)
 		if active.temporary {
 			if active.gracefulLeave || (current.ExpiresAt != nil && time.Now().After(*current.ExpiresAt)) {
@@ -667,25 +676,29 @@ func (h *Hub) connectionStatus(c domain.Computer) (domain.ComputerStatus, string
 }
 
 func (h *Hub) Bind(ctx context.Context, agentID, sessionID, computerID, cwd string) (domain.ExecutionBinding, error) {
-	b := domain.ExecutionBinding{GrantID: domain.ID("grant"), AgentID: agentID, SessionID: sessionID, ComputerID: computerID, CWD: cwd}
+	key := connectionGrantKey{agentID, sessionID, cwd}
+	b := domain.ExecutionBinding{AgentID: agentID, SessionID: sessionID, ComputerID: computerID, CWD: cwd}
+	release, err := h.grantPreparation.Lock(ctx, sessionID)
+	if err != nil {
+		return b, err
+	}
+	defer release()
 	if err := h.authorize(ctx, b); err != nil {
 		return b, err
 	}
 	h.mu.RLock()
 	active := h.live[computerID]
 	if active != nil {
-		for _, existing := range h.grants {
-			if existing.AgentID == agentID && existing.SessionID == sessionID && existing.ComputerID == computerID &&
-				existing.BootID == active.hello.BootID && (existing.CWD == cwd || cwd == "" && existing.CWD == existing.AgentHome) {
-				h.mu.RUnlock()
-				return existing, nil
-			}
+		if existing, ok := active.grants[key]; ok {
+			h.mu.RUnlock()
+			return existing, nil
 		}
 	}
 	h.mu.RUnlock()
 	if active == nil {
 		return b, domain.Offline("computer is offline")
 	}
+	b.GrantID = domain.ID("grant")
 	b.BootID, b.Shell = active.hello.BootID, active.hello.Shell
 	var prepared domain.ExecutionBinding
 	if err := active.peer.JSON(ctx, "environment", Call{Binding: b}, &prepared); err != nil {
@@ -701,9 +714,52 @@ func (h *Hub) Bind(ctx context.Context, agentID, sessionID, computerID, cwd stri
 		h.mu.Unlock()
 		return b, domain.Offline("computer reconnected while preparing its environment")
 	}
+	if existing, ok := active.grants[connectionGrantKey{agentID, sessionID, b.CWD}]; ok {
+		active.grants[key] = existing
+		h.mu.Unlock()
+		return existing, nil
+	}
 	h.grants[b.GrantID] = b
+	if active.grants == nil {
+		active.grants = make(map[connectionGrantKey]domain.ExecutionBinding)
+	}
+	active.grants[key] = b
+	key.directory = b.CWD
+	active.grants[key] = b
+	if b.CWD == b.AgentHome {
+		key.directory = ""
+		active.grants[key] = b
+	}
 	h.mu.Unlock()
 	return b, nil
+}
+
+func (h *Hub) dropConnectionGrantsLocked(active *connection) {
+	if active != nil {
+		for _, grant := range active.grants {
+			delete(h.grants, grant.GrantID)
+		}
+		active.grants = nil
+	}
+}
+
+// ForgetSessionGrants releases cached grants after the durable Session seal.
+func (h *Hub) ForgetSessionGrants(id string) {
+	release, err := h.grantPreparation.Lock(context.Background(), id)
+	if err != nil {
+		return
+	}
+	defer release()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, active := range h.live {
+		for key, grant := range active.grants {
+			if key.session == id {
+				delete(active.grants, key)
+				delete(h.grants, grant.GrantID)
+			}
+		}
+	}
 }
 func (h *Hub) authorize(ctx context.Context, b domain.ExecutionBinding) error {
 	var agent domain.Agent
@@ -921,11 +977,7 @@ func (h *Hub) Forget(id string) {
 		timer.Stop()
 		delete(h.tempGraceTimers, id)
 	}
-	for key, grant := range h.grants {
-		if grant.ComputerID == id {
-			delete(h.grants, key)
-		}
-	}
+	h.dropConnectionGrantsLocked(active)
 	h.mu.Unlock()
 	if active != nil {
 		h.revokeConnectionCredentials(active)
@@ -939,6 +991,7 @@ func (h *Hub) Close() error {
 	peers := make([]*transport.Peer, 0, len(h.live))
 	for _, active := range h.live {
 		peers = append(peers, active.peer)
+		h.dropConnectionGrantsLocked(active)
 	}
 	for id, timer := range h.tempExpiryTimers {
 		timer.Stop()

@@ -72,9 +72,17 @@ func (s *Service) Send(ctx context.Context, agentID, sessionID string, request S
 // A rejection reaches the model or HTTP caller in the same result; no
 // automatic retry or silent conversion to another format occurs here.
 func (s *Service) waitReceipts(ctx context.Context, receipts []domain.Outbox) ([]domain.Outbox, error) {
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
+	if len(receipts) == 0 {
+		return receipts, nil
+	}
+	keys := make([]persistence.ChangeKey, 0, len(receipts))
+	for _, receipt := range receipts {
+		keys = append(keys, persistence.ChangeKey{Kind: "outbox", ID: receipt.ID})
+	}
+	watch := s.Store.Watch(keys...)
+	defer watch.Close()
 	for {
+		changes := watch.Changes()
 		complete := true
 		for i := range receipts {
 			if err := s.Store.Get(ctx, "outbox", receipts[i].ID, &receipts[i]); err != nil {
@@ -95,21 +103,19 @@ func (s *Service) waitReceipts(ctx context.Context, receipts []domain.Outbox) ([
 		select {
 		case <-ctx.Done():
 			return receipts, ctx.Err()
-		case <-ticker.C:
+		case <-changes:
 		}
 	}
 }
 
 func (s *Service) group(ctx context.Context, id string) ([]domain.Outbox, error) {
-	all, err := list[domain.Outbox](ctx, s.Store, "outbox")
+	rows, err := s.Store.OutboxGroup(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	result := []domain.Outbox{}
-	for _, record := range all {
-		if record.GroupID == id {
-			result = append(result, record)
-		}
+	result, err := decodeRecords[domain.Outbox](rows)
+	if err != nil {
+		return nil, err
 	}
 	slices.SortFunc(result, func(a, b domain.Outbox) int { return a.Fragment - b.Fragment })
 	return result, nil
@@ -242,7 +248,7 @@ func (s *Service) Enqueue(ctx context.Context, agentID, sessionID string, reques
 				MessageOptions: fragment.MessageOptions,
 				AgentID:        agentID, SessionID: sessionID, BindingID: binding.ID, ConversationID: conversation.ID, ConnectionID: connection.ID, ConnectionAccountID: connection.AccountID,
 				ExternalID: conversation.ExternalID, TopicID: conversation.TopicID, AssistantEntryID: request.AssistantEntryID, Fragment: index, ReplyTo: request.ReplyTo, Parts: fragment.Parts, Status: "pending"}
-			if claimErr = tx.Save(ctx, "outbox", &record.Meta, &record); claimErr != nil {
+			if claimErr = tx.SaveCurrent(ctx, "outbox", &record.Meta, &record); claimErr != nil {
 				return claimErr
 			}
 			out = append(out, record)
@@ -427,7 +433,7 @@ func (s *Service) dispatchOutcome(ctx context.Context, id string) (bool, error) 
 	connection, err := s.authorizeOutbound(ctx, record)
 	if err != nil {
 		record.Status, record.Error = "blocked", err.Error()
-		err = s.Store.Save(ctx, "outbox", &record.Meta, &record)
+		err = s.Store.SaveCurrent(ctx, "outbox", &record.Meta, &record)
 		s.gate.Unlock()
 		return err == nil, err
 	}
@@ -439,7 +445,7 @@ func (s *Service) dispatchOutcome(ctx context.Context, id string) (bool, error) 
 	// Commit dispatch before any external operation. A crash from here onwards
 	// requires a receipt check, including before a source stream is opened.
 	record.Status = "dispatching"
-	err = s.Store.Save(ctx, "outbox", &record.Meta, &record)
+	err = s.Store.SaveCurrent(ctx, "outbox", &record.Meta, &record)
 	s.gate.Unlock()
 	if err != nil {
 		return false, err
@@ -484,7 +490,7 @@ func (s *Service) finish(ctx context.Context, record *domain.Outbox, receipt Rec
 		if err := tx.RequireActiveAgent(persist, record.AgentID); err != nil {
 			return err
 		}
-		if err := tx.Save(persist, "outbox", &record.Meta, record); err != nil {
+		if err := tx.SaveCurrent(persist, "outbox", &record.Meta, record); err != nil {
 			return err
 		}
 		if record.Status != "accepted" {

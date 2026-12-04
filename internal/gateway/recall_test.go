@@ -47,10 +47,11 @@ func TestRecallThroughComputerGatewayWithoutUsableModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	selected, selectionErr := p.Harness.Core(p.Context, p.Session.ID)
+	selected, releaseCore, selectionErr := p.Harness.Core(p.Context, p.Session.ID)
 	if selectionErr != nil {
 		t.Fatal(selectionErr)
 	}
+	defer releaseCore()
 	if selectionErr = selected.SelectModel(p.Context, core.ModelSelection{ID: "removed-model"}); selectionErr != nil {
 		t.Fatal(selectionErr)
 	}
@@ -66,8 +67,11 @@ func TestRecallThroughComputerGatewayWithoutUsableModel(t *testing.T) {
 	p.Harness = harness.New(p.Store, p.CoreStore, p.Harness.Models, p.Hub)
 	gateway := New(p.Harness, channels.New(p.Store, p.Harness))
 	p.Hub.Gateway = gateway.Handle
-	if _, err = p.Harness.Core(p.Context, p.Session.ID); err != nil {
+	var releaseCore2 func()
+	if _, releaseCore2, err = p.Harness.Core(p.Context, p.Session.ID); err != nil {
 		t.Fatalf("cold history should open: %v", err)
+	} else {
+		releaseCore2()
 	}
 	if _, err = p.Harness.InspectContext(p.Context, p.Session.ID); err == nil {
 		t.Fatal("fixture model should be unusable for requests")

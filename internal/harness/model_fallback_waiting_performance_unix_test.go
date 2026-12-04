@@ -270,10 +270,11 @@ func TestModelFallbackWaitingPerformance(t *testing.T) {
 	}
 	toolsAbsent := true
 	for _, id := range ids {
-		session, err := f.service.Core(f.ctx, id)
+		session, releaseCore, err := f.service.Core(f.ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer releaseCore()
 		tools, err := session.History().Scan(f.ctx, core.Query{Kind: core.EntryToolStarted, Limit: 1})
 		if err != nil {
 			t.Fatal(err)

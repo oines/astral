@@ -38,10 +38,11 @@ type sessionEventFeed struct {
 // the Session's online clients. Slow consumers cannot block other consumers or
 // the executor. A Session without consumers has no event feed.
 func (s *Service) SubscribeSession(ctx context.Context, id string, buffer int) (*SessionSubscription, error) {
-	r, err := s.open(ctx, id)
+	r, err := s.openAcquired(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	defer r.releaseRuntime()
 	r.snapshotMu.RLock()
 	defer r.snapshotMu.RUnlock()
 	session := r.core.Load()
@@ -51,6 +52,7 @@ func (s *Service) SubscribeSession(ctx context.Context, id string, buffer int) (
 	r.eventsMu.Lock()
 	defer r.eventsMu.Unlock()
 	if r.events == nil {
+		r.runtimeUsers.Add(1)
 		r.events = &sessionEventFeed{runtime: r, viewers: make(map[*SessionSubscription]struct{})}
 		r.events.attach(session, r.eventOffset)
 	}
@@ -84,6 +86,7 @@ func (f *sessionEventFeed) remove(w *SessionSubscription) {
 func (f *sessionEventFeed) finish() {
 	if f.runtime.events == f {
 		f.runtime.events = nil
+		defer f.runtime.releaseRuntime()
 	}
 	for w := range f.viewers {
 		delete(f.viewers, w)
@@ -143,7 +146,9 @@ func (f *sessionEventFeed) forward(ctx context.Context, session *core.Session, r
 				value, err := session.History().Get(ctx, event.EntryID)
 				if err != nil {
 					f.runtime.eventsMu.Lock()
-					f.finish()
+					if f.generation.Load() == generation && !f.reopening {
+						f.finish()
+					}
 					f.runtime.eventsMu.Unlock()
 					return
 				}
@@ -165,6 +170,7 @@ func (f *sessionEventFeed) forward(ctx context.Context, session *core.Session, r
 }
 
 func (f *sessionEventFeed) broadcast(event SessionEvent) {
+	f.runtime.touch()
 	f.runtime.eventsMu.Lock()
 	defer f.runtime.eventsMu.Unlock()
 	if event.Activity != nil {

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -45,6 +46,8 @@ type Event struct {
 	ActivityStatus         *harness.ActivityStatus   `json:"activity_status,omitempty"`
 }
 
+const sessionTimelineOperation = "sessionTimeline"
+
 func (a *API) streamRoutes() {
 	for _, spec := range []struct {
 		path, id, content string
@@ -69,7 +72,7 @@ func (a *API) streamRoutes() {
 			describe(a.botRawRoute(op, spec.handler, spec.botSession))
 		}
 	}
-	sessionRoute[httpcontract.Empty, gateway.HistoryPage](a, "GET", "/sessions/{id}/timeline", "sessionTimeline", "Sessions", func(r *http.Request, _ httpcontract.Empty) (gateway.HistoryPage, error) {
+	sessionRoute[httpcontract.Empty, gateway.HistoryPage](a, "GET", "/sessions/{id}/timeline", sessionTimelineOperation, "Sessions", func(r *http.Request, _ httpcontract.Empty) (gateway.HistoryPage, error) {
 		query := r.URL.Query()
 		page := gateway.HistoryPage{Entries: []core.Entry{}}
 		view := historyView(r, "timeline")
@@ -347,8 +350,8 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 			envelope := Event{Epoch: h.RuntimeID, Core: &event}
 			refreshView := event.Type == core.EventRunStart || event.Type == core.EventRunEnd || event.Type == core.EventApproval || event.Type == core.EventContextApplied || event.Attempt != nil || event.Type == core.EventMaintenanceStart || event.Type == core.EventMaintenanceEnd
 			if frame.Entry != nil {
-				entry := timelineEntry(*frame.Entry)
-				if timelineRelevant(entry) {
+				entry, unit := timelineProjection(*frame.Entry)
+				if unit != "" || entry.Run != nil {
 					envelope.Entry = &entry
 				}
 				refreshView = refreshView || entryChangesView(entry)
@@ -474,17 +477,23 @@ func entryChangesView(entry core.Entry) bool {
 	return false
 }
 func (a *API) exportRollout(w http.ResponseWriter, r *http.Request) {
-	session, err := a.Config.Harness.Core(r.Context(), r.PathValue("id"))
+	session, release, err := a.Config.Harness.Core(r.Context(), r.PathValue("id"))
 	if err != nil {
 		httpcontract.Failure(w, r, err)
 		return
 	}
+	defer release()
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": session.ID() + ".jsonl"}))
 	w.Header().Set("Cache-Control", "no-store")
-	encoder := json.NewEncoder(w)
+	stream := httpcontract.JSONStream(w, r, http.StatusOK)
+	a.streamRollout(r.Context(), session, json.NewEncoder(stream))
+	_ = stream.Close()
+}
+
+func (a *API) streamRollout(ctx context.Context, session *core.Session, encoder *json.Encoder) {
 	state := session.State()
-	if err = encoder.Encode(map[string]any{"format": "astral-rollout-export", "version": 2, "session": state}); err != nil {
+	if err := encoder.Encode(map[string]any{"format": "astral-rollout-export", "version": 2, "session": state}); err != nil {
 		return
 	}
 	// Capture finite attempt membership first. Each observed result already has
@@ -493,7 +502,7 @@ func (a *API) exportRollout(w http.ResponseWriter, r *http.Request) {
 	cursor := ""
 	attemptsDone := false
 	for {
-		page, scanErr := session.Attempts().Scan(r.Context(), core.AttemptQuery{Cursor: cursor, Limit: 20, MaxBytes: 128 << 20})
+		page, scanErr := session.Attempts().Scan(ctx, core.AttemptQuery{Cursor: cursor, Limit: 20, MaxBytes: 128 << 20})
 		if scanErr != nil {
 			panic(http.ErrAbortHandler)
 		}
@@ -511,7 +520,7 @@ func (a *API) exportRollout(w http.ResponseWriter, r *http.Request) {
 		}
 		cursor = page.Next
 	}
-	latest, err := a.Config.Harness.CoreStore.Scan(r.Context(), session.RolloutID(), core.Query{Reverse: true, Limit: 1, MaxBytes: 128 << 20})
+	latest, err := a.Config.Harness.CoreStore.Scan(ctx, session.RolloutID(), core.Query{Reverse: true, Limit: 1, MaxBytes: 128 << 20})
 	if err != nil {
 		panic(http.ErrAbortHandler)
 	}
@@ -521,7 +530,7 @@ func (a *API) exportRollout(w http.ResponseWriter, r *http.Request) {
 	lastSequence := latest.Records[0].Entry.Sequence
 	cursor = ""
 	for {
-		page, scanErr := a.Config.Harness.CoreStore.Scan(r.Context(), session.RolloutID(), core.Query{Cursor: cursor, Limit: 20, MaxBytes: 128 << 20})
+		page, scanErr := a.Config.Harness.CoreStore.Scan(ctx, session.RolloutID(), core.Query{Cursor: cursor, Limit: 20, MaxBytes: 128 << 20})
 		if scanErr != nil {
 			panic(http.ErrAbortHandler)
 		}
@@ -598,18 +607,31 @@ func (a *API) fileContent(w http.ResponseWriter, r *http.Request) {
 		httpcontract.Failure(w, r, err)
 		return
 	}
-	a.streamComputerFile(w, r, computers.Call{Binding: b, Path: ref.Path, Version: ref.Version}, ref.DisplayName)
+	a.streamComputerFile(w, r, computers.Call{Binding: b, Path: ref.Path, Version: ref.Version}, ref.DisplayName, &ref.Size)
 }
 
-func (a *API) streamComputerFile(w http.ResponseWriter, r *http.Request, call computers.Call, displayName string) {
+func (a *API) streamComputerFile(w http.ResponseWriter, r *http.Request, call computers.Call, displayName string, pinnedSize *int64) {
 	hub := a.Config.Harness.Hub
 	var selected computers.FileInfo
+	var usedStat bool
 	if raw := strings.TrimSpace(r.Header.Get("Range")); raw != "" {
-		if err := hub.JSON(r.Context(), "file.stat", call, &selected); err != nil {
-			httpcontract.Failure(w, r, fileBrowserError(err))
-			return
+		var offset, length int64
+		var err error
+		pinned := pinnedSize != nil && call.Version != ""
+		if pinned {
+			selected.Size = *pinnedSize
+			offset, length, _, err = httpcontract.ParseRange(raw, selected.Size)
 		}
-		offset, length, _, err := httpcontract.ParseRange(raw, selected.Size)
+		if !pinned || err != nil {
+			// A failed range still goes through the source check before 416,
+			// and unversioned files require current metadata.
+			if err = hub.JSON(r.Context(), "file.stat", call, &selected); err != nil {
+				httpcontract.Failure(w, r, fileBrowserError(err))
+				return
+			}
+			usedStat = true
+			offset, length, _, err = httpcontract.ParseRange(raw, selected.Size)
+		}
 		if err != nil {
 			w.Header().Set("Accept-Ranges", "bytes")
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", selected.Size))
@@ -629,7 +651,9 @@ func (a *API) streamComputerFile(w http.ResponseWriter, r *http.Request, call co
 		httpcontract.Failure(w, r, err)
 		return
 	}
-	if call.Length != nil && (info.Size != selected.Size || !info.ModTime.Equal(selected.ModTime)) {
+	if call.Length != nil && (info.Size != selected.Size ||
+		usedStat && !info.ModTime.Equal(selected.ModTime) ||
+		!usedStat && info.Version != call.Version) {
 		httpcontract.Failure(w, r, domain.Conflict("source file changed while selecting its byte range"))
 		return
 	}

@@ -37,10 +37,11 @@ func TestStorageResetKeepsChatCreatesFreshPrivateSessionAndDeletesOld(t *testing
 	if err := p.Harness.SaveSessionPresentation(p.Context, b.SessionID, nil, nil, nil, &private); err != nil {
 		t.Fatal(err)
 	}
-	old, err := p.Harness.Core(p.Context, b.SessionID)
+	old, releaseCore, err := p.Harness.Core(p.Context, b.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	oldState := old.State()
 	request := ResetStorageRequest{SessionID: b.SessionID, Revision: b.Revision}
 	replacement, err := s.ResetStorageChat(p.Context, b.ConversationID, request)
@@ -218,8 +219,10 @@ func TestStorageFirstTriggerSurvivesFailedInitializationAndRetry(t *testing.T) {
 	if after, err := store.List(ctx, "sessions"); err != nil || len(after) != len(sessions)+1 {
 		t.Fatalf("first trigger created extra sessions: before=%d after=%d err=%v", len(sessions), len(after), err)
 	}
-	if _, err := p.Harness.Core(ctx, again.SessionID); err != nil {
+	if _, releaseCore, err := p.Harness.Core(ctx, again.SessionID); err != nil {
 		t.Fatalf("restored model cannot open the durable inbox: %v", err)
+	} else {
+		releaseCore()
 	}
 	if p.Requests.Load() != 0 {
 		t.Fatal("receiving or pruning a trigger invoked the model")

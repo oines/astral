@@ -320,10 +320,11 @@ func TestModelFallbackWaitingSurvivesRestartAndProbeRecoveryReusesToolResult(t *
 	if probeRequests.Load() != 2 || toolReplies.Load() != 2 || primaryRequests.Load() != 3 {
 		t.Fatalf("recovery repeated or replaced original work: probes=%d replies=%d primary requests=%d", probeRequests.Load(), toolReplies.Load(), primaryRequests.Load())
 	}
-	session, err := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	page, err := session.History().Scan(f.ctx, core.Query{Kind: core.EntryToolStarted, Limit: 100})
 	if err != nil || len(page.Entries) != 1 || page.Entries[0].Tool.Invocation.Call.ID != "one-durable-tool" {
 		t.Fatalf("automatic recovery replayed a completed tool: entries=%+v error=%v", page.Entries, err)

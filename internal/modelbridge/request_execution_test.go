@@ -19,6 +19,16 @@ import (
 
 type bridgeExecutionTransport func(*http.Request) (*http.Response, error)
 
+type bridgeRecoveryFilterOnly struct{ core.Model }
+
+func (bridgeRecoveryFilterOnly) CanRecoverRequest(error) bool { return true }
+
+func TestCanRecoverModelRequestRequiresRecoverer(t *testing.T) {
+	if CanRecoverModelRequest(bridgeRecoveryFilterOnly{}, errors.New("request failed")) {
+		t.Fatal("a failure filter alone cannot recover the request")
+	}
+}
+
 type bridgeMutableValidator struct{ core.ModelFunc }
 
 func (bridgeMutableValidator) EstimateTokens(context.Context, core.Request) (int, error) {

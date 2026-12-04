@@ -92,10 +92,11 @@ func (s *Service) reconcileIMReply(ctx context.Context, record domain.Session) e
 		return err
 	}
 	clear := func() error { return s.Store.DeleteMaintenance(ctx, imReplyWatchKind, record.ID) }
-	r, err := s.open(ctx, record.ID)
+	r, err := s.openAcquired(ctx, record.ID)
 	if err != nil {
 		return err
 	}
+	defer r.releaseRuntime()
 	if !r.mu.TryLock() {
 		// A read-only Host callback may release mu without another Core commit.
 		// Retain the existing worker's bounded error retry for that narrow case.

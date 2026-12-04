@@ -21,10 +21,11 @@ import (
 
 func environmentEntries(t *testing.T, f *fixture, id string) []core.Entry {
 	t.Helper()
-	session, err := f.service.Core(f.ctx, id)
+	session, releaseCore, err := f.service.Core(f.ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	page, err := session.History().Scan(f.ctx, core.Query{Kind: core.EntryContext, Limit: 1000, MaxBytes: 128 << 20})
 	if err != nil {
 		t.Fatal(err)
@@ -240,10 +241,11 @@ func TestEnvironmentInitializationDedupAndReadsAcrossRestart(t *testing.T) {
 	globalSkill := filepath.Join(f.daemons[0].Hello.Home, ".agents", "skills", "global", "SKILL.md")
 	writeEnvironmentFile(t, globalSkill, "---\nname: global\ndescription: Global test skill\n---\nbody one")
 	f.restart(t)
-	session, err := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	before := encode(session.State())
 	if _, err = f.service.View(f.ctx, f.session.ID); err != nil {
 		t.Fatal(err)
@@ -516,7 +518,8 @@ func TestEnvironmentCompactionAndSnapshotCommitAtomicallyAfterRestart(t *testing
 	if err := f.service.Compact(f.ctx, f.session.ID, ""); err == nil || !strings.Contains(err.Error(), "environment apply failed") {
 		t.Fatalf("expected atomic context commit failure: %v", err)
 	}
-	session, _ := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, _ := f.service.Core(f.ctx, f.session.ID)
+	defer releaseCore()
 	if session.State().Branch.CompactionID != "" || len(environmentEntries(t, f, f.session.ID)) != before || f.count() != 2 {
 		t.Fatal("failed boundary published a summary or partial environment")
 	}
@@ -528,7 +531,9 @@ func TestEnvironmentCompactionAndSnapshotCommitAtomicallyAfterRestart(t *testing
 		t.Fatal(err)
 	}
 	f.idle(t, f.session.ID)
-	session, _ = f.service.Core(f.ctx, f.session.ID)
+	var releaseCore2 func()
+	session, releaseCore2, _ = f.service.Core(f.ctx, f.session.ID)
+	defer releaseCore2()
 	entries := environmentEntries(t, f, f.session.ID)
 	var metadata environmentMetadata
 	_ = json.Unmarshal(entries[len(entries)-1].Message.Metadata, &metadata)

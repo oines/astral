@@ -53,7 +53,9 @@ func securityBinding(t *testing.T, d *Daemon, grant string) domain.ExecutionBind
 	t.Helper()
 	b, err := d.environment(domain.ExecutionBinding{ComputerID: d.Credentials.ComputerID, BootID: d.Hello.BootID, GrantID: grant, AgentID: "agent_security", SessionID: "session_security"})
 	if err == nil {
-		b, err = d.ensureGateway(b)
+		d.mu.Lock()
+		b, err = d.ensureGatewayLocked(b)
+		d.mu.Unlock()
 	}
 	if err != nil {
 		t.Fatal(err)

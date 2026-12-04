@@ -83,10 +83,11 @@ func TestDirectHandoffDoesNotConfirmMerelyAcceptedWakeup(t *testing.T) {
 	if err := p.Store.Get(p.Context, "connections", conversation.ConnectionID, &connection); err != nil {
 		t.Fatal(err)
 	}
-	session, err := p.Harness.Core(p.Context, b.SessionID)
+	session, releaseCore, err := p.Harness.Core(p.Context, b.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	if _, err = session.InjectContext(p.Context, core.Input{ID: event.ID + ":trigger", Contexts: []core.Message{messages.Observation(event, connection, conversation, nil, "")}}); err != nil {
 		t.Fatal(err)
 	}

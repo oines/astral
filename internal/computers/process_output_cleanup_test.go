@@ -3,6 +3,7 @@ package computers
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -35,7 +36,11 @@ func (g *processOutputHeaderGate) Write(data []byte) (int, error) {
 	var frame struct {
 		Kind string `json:"kind"`
 	}
-	if json.Unmarshal(data, &frame) == nil && frame.Kind == "headers" {
+	payload := data
+	if len(data) >= 4 && uint64(binary.BigEndian.Uint32(data[:4])) == uint64(len(data)-4) {
+		payload = data[4:]
+	}
+	if json.Unmarshal(payload, &frame) == nil && frame.Kind == "headers" {
 		g.once.Do(func() {
 			close(g.entered)
 			select {
@@ -243,7 +248,8 @@ func TestDaemonReleaseRetainsRecordWhenSpoolCleanupFails(t *testing.T) {
 	processOutputTestWait(t, p.done)
 	p.output.mu.Lock()
 	var spool string
-	for _, segment := range p.output.segments {
+	for i := range p.output.segmentCount {
+		segment := p.output.segmentLockedAt(i)
 		if segment.path != "" {
 			spool = segment.path
 			break

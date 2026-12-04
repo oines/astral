@@ -30,10 +30,11 @@ func TestAgentReasoningDefaultsAreCopiedIntoNewSessions(t *testing.T) {
 	if choice := sessionSelection(t, f, first.ID); choice.Reasoning == nil || choice.Reasoning.Effort != "high" {
 		t.Fatalf("new Session did not inherit reasoning: %+v", choice)
 	}
-	selected, err := f.service.Core(f.ctx, first.ID)
+	selected, releaseCore, err := f.service.Core(f.ctx, first.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	if selected.Configuration().Selection.Reasoning.Effort != "high" {
 		t.Fatal("Core did not use inherited reasoning")
 	}
@@ -72,10 +73,12 @@ func TestAgentReasoningDefaultsAreCopiedIntoNewSessions(t *testing.T) {
 		t.Fatal("Session selection wrote back to Bot defaults")
 	}
 	f.restart(t)
-	selected, err = f.service.Core(f.ctx, second.ID)
+	var releaseCore2 func()
+	selected, releaseCore2, err = f.service.Core(f.ctx, second.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore2()
 	if selected.Configuration().Selection.Reasoning.Effort != "low" {
 		t.Fatal("inherited reasoning was lost after restart")
 	}

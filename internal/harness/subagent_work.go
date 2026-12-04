@@ -18,12 +18,13 @@ const subagentRetryDelay = 500 * time.Millisecond
 // Worker-owned routing contains only IDs. Durable Host changes rebuild it;
 // records, Core state and message bodies are always read by reconciliation.
 type subagentWork struct {
-	parents map[string]string
-	waiting map[string]map[string]struct{}
+	parents  map[string]string
+	bindings map[string]string
+	waiting  map[string]map[string]struct{}
 }
 
 func newSubagentWork() *subagentWork {
-	return &subagentWork{parents: map[string]string{}, waiting: map[string]map[string]struct{}{}}
+	return &subagentWork{parents: map[string]string{}, bindings: map[string]string{}, waiting: map[string]map[string]struct{}{}}
 }
 
 func (w *subagentWork) clearWaiting(id string) {
@@ -37,6 +38,7 @@ func (w *subagentWork) clearWaiting(id string) {
 func (w *subagentWork) forget(id string) {
 	w.clearWaiting(id)
 	delete(w.parents, id)
+	delete(w.bindings, id)
 }
 
 func (w *subagentWork) setParent(id, parent string) {
@@ -200,19 +202,23 @@ func (s *Service) runSubagentTask(ctx context.Context, key subagentTaskKey, task
 	return result
 }
 
-func (s *Service) loadSubagentRoutes(ctx context.Context, work *subagentWork) error {
+func (s *Service) loadSubagentRoutes(ctx context.Context, work *subagentWork) ([]string, error) {
 	rows, err := s.Store.List(ctx, "sessions")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	parents := make(map[string]string)
+	bindings := make(map[string]string)
 	for _, row := range rows {
 		var record domain.Session
 		if err := json.Unmarshal(row.Data, &record); err != nil {
-			return err
+			return nil, err
 		}
 		if subagentSessionTracked(record) {
 			parents[record.ID] = record.SubagentParentID
+			if record.BindingID != "" {
+				bindings[record.ID] = record.BindingID
+			}
 		}
 	}
 	for id := range work.parents {
@@ -220,10 +226,16 @@ func (s *Service) loadSubagentRoutes(ctx context.Context, work *subagentWork) er
 			work.forget(id)
 		}
 	}
+	var changed []string
 	for id, parent := range parents {
+		previous, ok := work.parents[id]
+		if !ok || previous != parent || work.bindings[id] != bindings[id] {
+			changed = append(changed, id)
+		}
 		work.setParent(id, parent)
 	}
-	return nil
+	work.bindings = bindings
+	return changed, nil
 }
 
 func (s *Service) queueSubagentModels(ctx context.Context, queue func(subagentTaskKey) *subagentTask) error {
@@ -264,21 +276,22 @@ func (s *Service) subagentWorker() {
 	var running sync.WaitGroup
 	defer running.Wait()
 
-	routes := s.Store.Watch(
-		persistence.ChangeKey{Kind: "sessions"},
+	routes := s.Store.Watch(persistence.ChangeKey{Kind: "sessions"})
+	defer routes.Close()
+	execution := s.Store.Watch(
 		persistence.ChangeKey{Kind: "subagent_settings"},
 		persistence.ChangeKey{Kind: "agents"},
 		persistence.ChangeKey{Kind: "models"},
 		persistence.ChangeKey{Kind: "providers"},
 		persistence.ChangeKey{Kind: "subagent_activation"},
 	)
-	defer routes.Close()
+	defer execution.Close()
 	models := s.Store.Watch(
 		persistence.ChangeKey{Kind: subagentModelChangeKind},
 		persistence.ChangeKey{Kind: agentModelPriorityChangeKind},
 	)
 	defer models.Close()
-	routeChanges, modelChanges := routes.Changes(), models.Changes()
+	routeChanges, execChanges, modelChanges := routes.Changes(), execution.Changes(), models.Changes()
 	work := newSubagentWork()
 	pending := map[subagentTaskKey]*subagentTask{}
 	// Collect new notifications while a tree runs. A parent can reach idle
@@ -305,7 +318,7 @@ func (s *Service) subagentWorker() {
 		}
 	}
 
-	refreshRoutes, refreshModels := true, true
+	refreshRoutes, refreshModels, changedExecution := true, true, false
 	var routeRetry, modelRetry time.Time
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
@@ -315,12 +328,18 @@ func (s *Service) subagentWorker() {
 		now := time.Now()
 		if refreshRoutes || full || !routeRetry.IsZero() && !routeRetry.After(now) {
 			refreshRoutes, routeRetry = false, time.Time{}
-			if err := s.loadSubagentRoutes(ctx, work); err != nil {
+			if changed, err := s.loadSubagentRoutes(ctx, work); err != nil {
 				routeRetry = now.Add(subagentRetryDelay)
 			} else {
-				for id := range work.parents {
+				for _, id := range changed {
 					queueSession(id)
 				}
+			}
+		}
+		if changedExecution || full {
+			changedExecution = false
+			for id := range work.parents {
+				queueSession(id)
 			}
 		}
 		if refreshModels || full || !modelRetry.IsZero() && !modelRetry.After(now) {
@@ -366,6 +385,8 @@ func (s *Service) subagentWorker() {
 		case <-s.subagentWake:
 		case <-routeChanges:
 			routeChanges, refreshRoutes = routes.Changes(), true
+		case <-execChanges:
+			execChanges, changedExecution = execution.Changes(), true
 		case <-modelChanges:
 			modelChanges, refreshModels = models.Changes(), true
 		case <-deadline:

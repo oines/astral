@@ -353,7 +353,8 @@ func TestTelegramImagesObservationsAndCommittedReplySurviveRecovery(t *testing.T
 		t.Fatal(err)
 	}
 	p.Idle(t, binding.SessionID)
-	coreSession, _ := p.Harness.Core(p.Context, binding.SessionID)
+	coreSession, releaseCore, _ := p.Harness.Core(p.Context, binding.SessionID)
+	defer releaseCore()
 	page, err := coreSession.Attempts().Scan(p.Context, sessions.AttemptQuery{MaxBytes: 64 << 20})
 	if err != nil {
 		t.Fatal(err)

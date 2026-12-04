@@ -30,6 +30,73 @@ func qqTestAdapter(t *testing.T, server *httptest.Server) *qqbot {
 	return a.(*qqbot)
 }
 
+func TestQQGatewayRejectionKeepsNewerSharedToken(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	var refreshes atomic.Int64
+	identified, reject := make(chan struct{}), make(chan struct{})
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			refreshes.Add(1)
+			fmt.Fprint(w, `{"access_token":"socket-fixture","expires_in":"7200"}`)
+		case "/gateway":
+			fmt.Fprintf(w, `{"url":%q}`, "ws://"+r.Host+"/ws")
+		case "/ws":
+			socket, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer socket.CloseNow()
+			if err := wsjson.Write(ctx, socket, map[string]any{"op": 10, "d": map[string]int{"heartbeat_interval": 1000}}); err != nil {
+				t.Error(err)
+				return
+			}
+			var identity struct{ Op int }
+			if err := wsjson.Read(ctx, socket, &identity); err != nil || identity.Op != 2 {
+				t.Error("gateway did not identify", err)
+				return
+			}
+			close(identified)
+			select {
+			case <-reject:
+				_ = socket.Close(4004, "rejected fixture token")
+			case <-ctx.Done():
+			}
+		}
+	}))
+	server.Start()
+	defer server.Close()
+	defer cancel()
+	adapter := qqTestAdapter(t, server)
+	done := make(chan error, 1)
+	go func() {
+		_, err := adapter.Poll(ctx, "")
+		done <- err
+	}()
+	select {
+	case <-identified:
+	case <-ctx.Done():
+		t.Fatal("gateway never received identification")
+	}
+	adapter.access.Lock()
+	adapter.access.value = "new-fixture"
+	adapter.access.until = time.Now().Add(time.Hour)
+	adapter.access.Unlock()
+	close(reject)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("rejected gateway connection unexpectedly succeeded")
+		}
+	case <-ctx.Done():
+		t.Fatal("gateway rejection was not observed")
+	}
+	if token, err := adapter.accessToken(ctx); err != nil || token != "new-fixture" || refreshes.Load() != 1 {
+		t.Fatal("rejecting the socket credential discarded a newer shared credential")
+	}
+}
+
 func TestQQGatewayIdentifyHeartbeatReplayAndResume(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

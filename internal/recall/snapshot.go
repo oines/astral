@@ -67,10 +67,13 @@ func (s *Service) snapshot(ctx context.Context, db *sql.DB, agentID, kind string
 		return "", err
 	}
 	type captured struct {
-		view    Session
-		rollout string
+		view          Session
+		rollout       string
+		cacheActivity bool
+		activity      int64
 	}
-	var sessions []captured
+	sessions := make([]captured, 0, len(records))
+	ids := make([]string, 0, len(records))
 	for _, record := range records {
 		if filter.source != "" && record.Source != filter.source || filter.conversationID != "" && record.ConversationID != filter.conversationID ||
 			filter.archived != nil && record.Archived != *filter.archived || filter.title != "" && !strings.Contains(fold(record.Title), fold(filter.title)) {
@@ -82,22 +85,29 @@ func (s *Service) snapshot(ctx context.Context, db *sql.DB, agentID, kind string
 		if readErr != nil && !errors.Is(readErr, core.ErrNotFound) {
 			return "", readErr
 		}
-		activity, err := s.snapshotActivity(ctx, db, agentID, record.ID, state, kind == "search")
+		activity, cacheActivity, err := s.snapshotActivity(ctx, db, state, kind == "search")
 		if err != nil {
 			return "", err
 		}
-		sessions = append(sessions, captured{summary(record, state.Branch.HeadID, activity), state.RolloutID})
+		sessions = append(sessions, captured{summary(record, state.Branch.HeadID, activity), state.RolloutID, cacheActivity, activity})
+		ids = append(ids, record.ID)
+	}
+	// The Host records erasure intent before entering Recall. Serialize
+	// publication with erasure so either we see the intent or cleanup sees
+	// the new snapshot. Authorization needs no Recall SQLite write lock.
+	s.snapshots.Lock()
+	defer s.snapshots.Unlock()
+	if err = s.activeAgent(ctx, agentID); err != nil {
+		return "", err
+	}
+	if _, err = s.catalog(ctx, agentID, ids); err != nil {
+		return "", err
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
-	// Deletion also takes the Recall writer. Its Host intent commits first,
-	// so the snapshot either publishes before that cleanup or sees the intent.
-	if err = s.activeAgent(ctx, agentID); err != nil {
-		return "", err
-	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM snapshots WHERE expires_at<=?", time.Now().Unix()); err != nil {
 		return "", err
 	}
@@ -110,9 +120,6 @@ func (s *Service) snapshot(ctx context.Context, db *sql.DB, agentID, kind string
 		return "", err
 	}
 	for _, item := range sessions {
-		if _, err = s.authorizeSession(ctx, agentID, item.view.ID); err != nil {
-			return "", err
-		}
 		if kind == "search" && item.view.HeadID != "" {
 			var indexed bool
 			if err = tx.QueryRowContext(ctx, indexEntryExists, item.rollout, item.view.HeadID).Scan(&indexed); err != nil {
@@ -120,6 +127,11 @@ func (s *Service) snapshot(ctx context.Context, db *sql.DB, agentID, kind string
 			}
 			if !indexed {
 				return "", domain.Conflict("history changed while preparing this search; start a new search")
+			}
+		}
+		if item.cacheActivity {
+			if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO catalog_heads VALUES(?,?,?)", item.rollout, item.view.HeadID, item.activity); err != nil {
+				return "", err
 			}
 		}
 		data, marshalErr := json.Marshal(item.view)
@@ -136,21 +148,18 @@ func (s *Service) snapshot(ctx context.Context, db *sql.DB, agentID, kind string
 	return id, nil
 }
 
-func (s *Service) snapshotActivity(ctx context.Context, db *sql.DB, agentID, sessionID string, state core.RuntimeState, search bool) (int64, error) {
+func (s *Service) snapshotActivity(ctx context.Context, db *sql.DB, state core.RuntimeState, search bool) (int64, bool, error) {
 	if state.Branch.HeadID == "" {
-		return 0, nil
+		return 0, false, nil
 	}
 	unlock, err := s.rollouts.Lock(ctx, state.RolloutID)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer unlock()
-	if _, err = s.authorize(ctx, agentID, sessionID); err != nil {
-		return 0, err
-	}
 	if search {
 		if err = s.indexHead(ctx, db, state.RolloutID, state.Branch.HeadID); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 	return s.lastActivity(ctx, db, state.RolloutID, state.Branch.HeadID)
@@ -179,17 +188,24 @@ func (s *Service) resume(ctx context.Context, db *sql.DB, agentID, kind, token s
 	if err != nil {
 		return position, err
 	}
-	defer rows.Close()
+	ids := []string{}
 	for rows.Next() {
 		var id string
 		if err = rows.Scan(&id); err != nil {
+			rows.Close()
 			return position, err
 		}
-		if _, err = s.authorize(ctx, agentID, id); err != nil {
-			return position, err
-		}
+		ids = append(ids, id)
 	}
-	return position, rows.Err()
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return position, err
+	}
+	if err = rows.Close(); err != nil {
+		return position, err
+	}
+	_, err = s.catalog(ctx, agentID, ids)
+	return position, err
 }
 
 func (s *Service) List(ctx context.Context, agentID string, request ListRequest) (SessionPage, error) {

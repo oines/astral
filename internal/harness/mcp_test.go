@@ -390,6 +390,53 @@ func TestMCPReplacementWaitsUntilCurrentRunFinishes(t *testing.T) {
 	t.Fatal("the active Run's old tool result was never committed")
 }
 
+func TestMCPReplacementSettlesModelFallbackBeforeReopeningCore(t *testing.T) {
+	started, finish := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(finish) })
+	f := newFixture(t, 0, func(ctx context.Context, _ int, _ map[string]any) any {
+		close(started)
+		select {
+		case <-finish:
+			return textReply("Completed the active Run.")
+		case <-ctx.Done():
+			return nil
+		}
+	})
+	defer unblock()
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	defer cancel()
+	s, id := f.service, f.session.ID
+	r, err := s.open(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := r.core.Load()
+	if _, err := s.Submit(ctx, id, InputRequest{ID: "finish-before-mcp-reopen", Text: "Complete this Run."}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	var state modelFallbackState
+	if err := f.store.Maintenance(ctx, modelFallbackKind, id, &state); err != nil || state.Phase != "active" || state.ObservedRunID == "" {
+		t.Fatalf("fallback observer did not own the running session: %+v, %v", state, err)
+	}
+	mount := mcpHarnessFixture(t, []mcpclient.Tool{mcpHarnessDefinition("lookup", `{"type":"object"}`)}, nil)
+	if err := s.MountACPTools(ctx, id, "owner", []mcpclient.ServerSpec{mount}); err != nil {
+		t.Fatal(err)
+	}
+	if !r.mcpDirty.Load() || r.core.Load() != original {
+		t.Fatal("MCP replacement did not defer to the executing session")
+	}
+	unblock()
+	eventually(t, ctx, func() bool { return r.core.Load() != original })
+	if err := f.store.Maintenance(ctx, modelFallbackKind, id, &state); err != nil || state.Phase != "complete" {
+		t.Fatalf("MCP replacement skipped completion of the observed Run: phase=%s, last=%+v, err=%v", state.Phase, r.core.Load().State().LastRun, err)
+	}
+}
+
 func TestMCPDelegatesShareActualRequestToolsAndOtherSessionsAreIsolated(t *testing.T) {
 	remote := mcpHarnessFixture(t, []mcpclient.Tool{mcpHarnessDefinition("lookup", `{"type":"object","properties":{"q":{"type":"string"}}}`)}, nil)
 	f := newFixture(t, 0, func(context.Context, int, map[string]any) any { return textReply("Fixture response") })

@@ -23,6 +23,8 @@ const { resizing, start: resize, stop: stopResize } = useSplitResize({
   setWidth,
   enabled: () => !!surface.current && !layout.value.overlay,
 })
+const emit = defineEmits<{ resizing: [active: boolean] }>()
+watch(resizing, active => emit('resizing', active), { flush: 'sync' })
 watch(() => surface.rootID, stopResize)
 let returnFocus: HTMLElement | undefined
 watch(() => surface.current, (current, previous) => {
@@ -60,7 +62,6 @@ watch(() => app.deletedSessions, removed => { if (removed) surface.forgetSession
       <div
         v-if="!layout.overlay"
         class="surface-resize"
-        :class="{ 'is-dragging': resizing }"
         role="separator"
         tabindex="0"
         aria-orientation="vertical"

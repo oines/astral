@@ -86,10 +86,11 @@ func TestProbeEventUnappliedObservationRetainsRetry(t *testing.T) {
 	s := New(p.Store, p.Harness)
 	binding := activeDeliveryChat(t, p, s, true, false)
 	event, through := activeDeliveryArchive(t, p, binding, "queued-passive-observation", "")
-	session, err := p.Harness.Core(p.Context, binding.SessionID)
+	session, releaseCore, err := p.Harness.Core(p.Context, binding.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	state := session.State()
 	contexts := []core.Message{core.User(event.Text)}
 	raw, err := json.Marshal(contexts)
@@ -128,10 +129,11 @@ func TestProbeEventOwnerQueueDoesNotOpenColdRecovery(t *testing.T) {
 	})
 	s := New(p.Store, p.Harness)
 	binding := activeDeliveryChat(t, p, s, true, false)
-	session, err := p.Harness.Core(p.Context, binding.SessionID)
+	session, releaseCore, err := p.Harness.Core(p.Context, binding.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	for _, input := range []core.Input{
 		{ID: "owner-steer", Message: core.User("Keep ordinary Owner work queued.")},
 		{ID: "probe:other-binding:1", Message: func() core.Message {

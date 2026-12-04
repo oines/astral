@@ -115,7 +115,7 @@ func (a *API) computerFileContent(w http.ResponseWriter, r *http.Request) {
 		httpcontract.Failure(w, r, err)
 		return
 	}
-	a.streamComputerFile(w, r, computers.Call{Binding: binding, Path: path}, "")
+	a.streamComputerFile(w, r, computers.Call{Binding: binding, Path: path}, "", nil)
 }
 
 func fileBrowserError(err error) error {

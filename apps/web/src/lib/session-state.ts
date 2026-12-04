@@ -1,14 +1,15 @@
-import { markRaw } from 'vue'
+import { markRaw, toRaw } from 'vue'
 import type { ActivityStatus, Entry, ProcessStatus, SessionEvent, SessionView, Snapshot } from './types'
 import type { TranscriptPosition } from './transcript-position'
 import { carryTranscriptIdentity, reconcileTranscriptGroups } from './transcript-identity'
 import { object } from './api'
 import type { SubagentActivity } from './subagents'
 import { compareEventTime } from './event-time'
+import { countSessionEntry, startSessionHistorySize } from './session-cache'
 
 export interface PreviewPart { type: string; text: string }
 export interface Preview { runID: string; parts: Record<number, PreviewPart>; interrupted?: boolean }
-export interface LiveTool { name: string; text: string; started: boolean; ended: boolean }
+export interface LiveTool { name: string; text: string; started: boolean; ended: boolean; outputEnd?: number }
 export interface SessionState {
   epoch: string
   sequence: number
@@ -35,7 +36,9 @@ export interface SessionState {
   subagentActivityBoundary?: { sequence: number; cursor?: string }
 }
 export function emptyState(): SessionState {
-  return { epoch: '', sequence: 0, historyRevision: 0, entries: {}, trace: {}, previews: {}, tools: {}, processes: {}, completedAttempts: new Set(), completedRuns: new Set(), subagentActivity: {} }
+  const state: SessionState = { epoch: '', sequence: 0, historyRevision: 0, entries: {}, trace: {}, previews: {}, tools: {}, processes: {}, completedAttempts: new Set(), completedRuns: new Set(), subagentActivity: {} }
+  startSessionHistorySize(state)
+  return state
 }
 export function addSubagentActivity(state: SessionState, activities: SubagentActivity[] = [], cursor?: string) {
   const retained = state.subagentActivity ??= {}
@@ -62,6 +65,8 @@ export function addEntry(state: SessionState, entry: Entry, history = false) {
     return
   }
   state.trace[entry.id] = accepted
+  countSessionEntry(state, accepted, !existing, inHistory && !state.entries[entry.id])
+  if (!existing) durableHistory.get(toRaw(state))?.pending.push(accepted)
   state.historyRevision++
   if (inHistory) state.entries[entry.id] = accepted
   entry = accepted
@@ -77,6 +82,7 @@ export function addEntry(state: SessionState, entry: Entry, history = false) {
     state.tools[id] = {
       name: entry.tool.invocation.call.name,
       text: previous?.text ?? '',
+      outputEnd: previous?.outputEnd,
       started: previous?.started || entry.kind === 'tool_started' || Boolean(entry.tool.result),
       ended: previous?.ended || Boolean(entry.tool.result) || Boolean(entry.tool.control),
     }
@@ -115,6 +121,10 @@ export function reconcileSnapshot(previous: SessionState, snapshot: Snapshot): S
   const changed = Object.keys(next.trace).some(id => !previous.trace[id]) || Object.keys(next.entries).some(id => !previous.entries[id]) || Object.keys(next.subagentActivity ?? {}).some(id => !previous.subagentActivity?.[id])
   for (const id of Object.keys(next.trace)) next.trace[id] = previous.trace[id] ?? previous.entries[id] ?? next.trace[id]!
   for (const id of Object.keys(next.entries)) next.entries[id] = next.trace[id]!
+  startSessionHistorySize(next, previous)
+  for (const [id, entry] of Object.entries(next.trace)) {
+    countSessionEntry(next, entry, !previous.trace[id], Boolean(next.entries[id] && !previous.entries[id]))
+  }
   next.entries = { ...previous.entries, ...next.entries }
   next.trace = { ...previous.trace, ...next.trace }
   if (previous.historyStartTime !== undefined) next.historyStartTime = Math.min(previous.historyStartTime, next.historyStartTime ?? Infinity)
@@ -136,7 +146,7 @@ export function reconcileSnapshot(previous: SessionState, snapshot: Snapshot): S
   for (const id of previous.completedRuns) next.completedRuns.add(id)
   for (const [id, tool] of Object.entries(previous.tools)) {
     const current = next.tools[id]
-    next.tools[id] = current ? { ...current, text: tool.text, ended: tool.ended || current.ended } : tool
+    next.tools[id] = current ? { ...current, text: tool.text, outputEnd: tool.outputEnd, ended: tool.ended || current.ended } : tool
   }
   for (const [id, process] of Object.entries(previous.processes ?? {})) {
     if (!next.processes[id] && !process.running) next.processes[id] = process
@@ -186,7 +196,10 @@ export function applyEvent(state: SessionState, envelope: SessionEvent): boolean
     const tool = state.tools[e.execution_id] ??= { name: '', text: '', started: false, ended: false }
     if (e.type === 'tool_execution_start') tool.started = true
     if (e.type === 'tool_execution_end') tool.ended = true
-    if (e.progress?.text) tool.text = (tool.text + e.progress.text).slice(-128_000)
+    if (e.progress?.text) {
+      tool.outputEnd = (tool.outputEnd ?? tool.text.length) + e.progress.text.length
+      tool.text = (tool.text + e.progress.text).slice(-128_000)
+    }
   }
   return true
 }
@@ -334,9 +347,60 @@ export function executionStatus(view: SessionView, fallback = 'working'): Pick<T
   return { status: fallback }
 }
 export function durableTranscriptGroups(state: SessionState): TranscriptGroup[] {
+  const raw = toRaw(state)
+  const previous = durableHistory.get(raw)
+  const revision = state.historyRevision
+  const history = state.historyCursor
+  const start = state.historyStartTime
+  const gaps = state.historyGaps
+  const hasActivities = Boolean(Object.keys(state.subagentActivity ?? {}).length)
+  const scopeChanged = !previous || previous.history !== history || previous.start !== start || previous.gaps !== gaps
+  if (previous && !hasActivities && !scopeChanged && previous.revision === revision) return previous.groups
+
+  const tail = previous && !hasActivities && !scopeChanged && previous.canAppend
+    && revision === previous.revision + previous.pending.length
+    && previous.pending.every((entry, index) => {
+      const prior = index === 0 ? previous.tail.at(-1) : previous.pending[index - 1]
+      return (!prior || entry.sequence > prior.sequence) && toolBelongsToTail(state, entry, previous.tail[0])
+    })
+  const entries = tail ? [...previous.tail, ...previous.pending] : sortedEntries({ ...state.trace, ...state.entries })
+  const prefix = tail ? previous.groups.slice(0, previous.boundary) : []
+  const groups = [...prefix, ...buildDurableGroups(state, entries)]
+  const boundary = Math.max(0, groups.findLastIndex(group => group.role === 'user' || group.role === 'compaction'))
+  const first = groups[boundary]?.role !== 'assistant' ? groups[boundary]?.entries[0] : undefined
+  const firstIndex = first ? entries.indexOf(first) : -1
+  const nextTail = firstIndex > 0 ? entries.slice(firstIndex) : entries
+  // A tool can complete after the user boundary even though the originating
+  // assistant message is earlier. The full path is needed for that linkage.
+  const canAppend = !hasActivities
+    && nextTail.every(entry => toolBelongsToTail(state, entry, first))
+  durableHistory.set(raw, { groups, boundary, revision, history, start, gaps, canAppend, tail: nextTail, pending: [] })
+  return groups
+}
+
+interface DurableHistory {
+  groups: TranscriptGroup[]
+  boundary: number
+  revision: number
+  history?: string
+  start?: number
+  gaps?: SessionState['historyGaps']
+  canAppend: boolean
+  tail: Entry[]
+  pending: Entry[]
+}
+const durableHistory = new WeakMap<SessionState, DurableHistory>()
+
+function toolBelongsToTail(state: SessionState, entry: Entry, first: Entry | undefined) {
+  if (!entry.tool || !first) return true
+  const assistantID = entry.tool.invocation.assistant_id
+  const assistant = state.trace[assistantID] ?? state.entries[assistantID]
+  return !!assistant && assistant.sequence >= first.sequence
+}
+
+function buildDurableGroups(state: SessionState, entries: Entry[]): TranscriptGroup[] {
   // Durable messages own accepted content. Attempts are separate execution
   // records; tool lifecycle entries may repeat the same invocation.
-  const entries = sortedEntries({ ...state.trace, ...state.entries })
   const tools = new Map<string, Entry>()
   for (const entry of entries) if (entry.tool) tools.set(entry.tool.invocation.execution_id, entry)
   const calls = new Map<string, Entry>()

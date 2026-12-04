@@ -433,7 +433,7 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .surface-resize::after { content: ''; position: absolute; top: 16px; bottom: 16px; left: 50%; transform: translateX(-50%); width: 1px; background: var(--line); }
 .surface-resize:focus-visible { outline: none; }
 .surface-resize:focus-visible::after { background: var(--focus-ring); }
-.chat-workspace:has(.surface-resize.is-dragging), .chat-workspace:has(.surface-resize.is-dragging) * { user-select: none !important; cursor: col-resize !important; }
+.chat-workspace.resizing-surface, .chat-workspace.resizing-surface * { user-select: none !important; cursor: col-resize !important; }
 .surface-heading { padding: 17px 18px 12px; min-height: 58px; }
 .surface-heading h2 { font-size: 14px; overflow-wrap: anywhere; }
 .surface-heading h2:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: 4px; border-radius: 3px; }

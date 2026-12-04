@@ -9,24 +9,31 @@ import (
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/persistence"
 )
 
 // DescribeProfile attaches executable controls for API consumers. An invalid
 // saved route is reported on that profile, without hiding other resources.
 func (b *Bridge) DescribeProfile(ctx context.Context, profile domain.ModelProfile) domain.ModelProfile {
+	var provider domain.Provider
+	err := b.Store.Get(ctx, "providers", profile.ProviderID, &provider)
+	described, _ := describeProfile(profile, provider, err == nil)
+	return described
+}
+
+func describeProfile(profile domain.ModelProfile, provider domain.Provider, found bool) (domain.ModelProfile, domain.ModelValues) {
 	profile.ReasoningControls, profile.ReasoningError = nil, ""
 	available := false
 	profile.Available, profile.ProviderName, profile.UnavailableReason = &available, "", ""
-	var provider domain.Provider
-	if err := b.Store.Get(ctx, "providers", profile.ProviderID, &provider); err != nil {
+	if !found {
 		profile.UnavailableReason = "provider_missing"
-		return profile
+		return profile, domain.ModelValues{}
 	}
 	profile.ProviderName = provider.Name
 	if err := rebaseProfileRecommendations(&profile, provider); err != nil {
 		profile.ReasoningError = err.Error()
 		profile.UnavailableReason = "invalid_configuration"
-		return profile
+		return profile, domain.ModelValues{}
 	}
 	ref := Reference(profile, provider)
 	resolved, err := integration.Resolve(sdkProvider(provider), sdkModel(profile), core.ModelSpec{ID: ref, Revision: ref})
@@ -48,7 +55,7 @@ func (b *Bridge) DescribeProfile(ctx context.Context, profile domain.ModelProfil
 	default:
 		available = true
 	}
-	return profile
+	return profile, resolved.Values
 }
 
 // Availability describes whether the current selection can start a new request.
@@ -63,19 +70,49 @@ func (b *Bridge) Availability(ctx context.Context, profileID string) (bool, stri
 }
 
 func (b *Bridge) ListProfiles(ctx context.Context) ([]domain.ModelProfile, error) {
-	records, err := b.Store.List(ctx, "models")
+	var profiles []domain.ModelProfile
+	err := b.walkProfiles(ctx, func(count int) {
+		profiles = make([]domain.ModelProfile, 0, count)
+	}, func(profile domain.ModelProfile, _ domain.ModelValues) {
+		profiles = append(profiles, profile)
+	})
 	if err != nil {
 		return nil, err
 	}
-	profiles := make([]domain.ModelProfile, 0, len(records))
-	for _, record := range records {
+	return profiles, nil
+}
+
+func (b *Bridge) walkProfiles(ctx context.Context, prepare func(int), visit func(domain.ModelProfile, domain.ModelValues)) error {
+	var profiles, connections []persistence.Record
+	err := b.Store.View(ctx, func(tx *persistence.ReadTx) error {
+		var err error
+		profiles, err = tx.List(ctx, "models")
+		if err != nil || len(profiles) == 0 {
+			return err
+		}
+		connections, err = tx.List(ctx, "providers")
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	providers := make(map[string]domain.Provider, len(connections))
+	for _, record := range connections {
+		var provider domain.Provider
+		if json.Unmarshal(record.Data, &provider) == nil {
+			providers[record.ID] = provider
+		}
+	}
+	prepare(len(profiles))
+	for _, record := range profiles {
 		var profile domain.ModelProfile
 		if err := json.Unmarshal(record.Data, &profile); err != nil {
-			return nil, err
+			return err
 		}
-		profiles = append(profiles, b.DescribeProfile(ctx, profile))
+		provider, found := providers[profile.ProviderID]
+		visit(describeProfile(profile, provider, found))
 	}
-	return profiles, nil
+	return nil
 }
 
 // PreviewProfile describes an unsaved draft using its recommendation binding.

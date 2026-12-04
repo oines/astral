@@ -154,10 +154,11 @@ func activeDeliveryAcceptWakeup(t *testing.T, p *testkit.Platform, binding domai
 	if event.Trigger != "" {
 		inputID += ":trigger"
 	}
-	coreSession, err := p.Harness.Core(p.Context, binding.SessionID)
+	coreSession, releaseCore, err := p.Harness.Core(p.Context, binding.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	if _, err := coreSession.InjectContext(p.Context, core.Input{ID: inputID, Contexts: []core.Message{messages.Observation(event, connection, conversation, nil, "")}}); err != nil {
 		t.Fatal(err)
 	}
@@ -529,10 +530,11 @@ func TestBusyProbeCompletionDoesNotCoverAnUnseenObservation(t *testing.T) {
 	if text := activeDeliveryText(<-requests); strings.Count(text, event.Text) != 1 {
 		t.Fatalf("the final actual main request omitted or duplicated the observation: %s", text)
 	}
-	coreSession, err := p.Harness.Core(p.Context, binding.SessionID)
+	coreSession, releaseCore, err := p.Harness.Core(p.Context, binding.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	receipt, err := coreSession.LookupInput(p.Context, event.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -594,10 +596,11 @@ func TestWorkingIMDeliveryReplayAfterHarnessReopenDoesNotWakeAgain(t *testing.T)
 	if mains.Load() != 3 {
 		t.Fatalf("reopened delivery interpreted old context as a fresh trigger: %d", mains.Load())
 	}
-	coreSession, err := p.Harness.Core(p.Context, binding.SessionID)
+	coreSession, releaseCore, err := p.Harness.Core(p.Context, binding.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	page, err := coreSession.History().Scan(p.Context, core.Query{Kind: core.EntryContext, Limit: 1000, MaxBytes: 8 << 20})
 	if err != nil {
 		t.Fatal(err)
@@ -758,10 +761,11 @@ func TestAcceptedIMWakeupStoppedBeforeRequestConsumptionDoesNotResume(t *testing
 				binding := activeDeliveryChat(t, p, s, trigger == "", false)
 				event, through := activeDeliveryArchive(t, p, binding, "accepted-before-stopped-preparation", trigger)
 				wakeupID := activeDeliveryAcceptWakeup(t, p, binding, event, through)
-				session, err := p.Harness.Core(p.Context, binding.SessionID)
+				session, releaseCore, err := p.Harness.Core(p.Context, binding.SessionID)
 				if err != nil {
 					t.Fatal(err)
 				}
+				defer releaseCore()
 				configuration := session.Configuration()
 				models := p.Harness.Models
 				if err := p.Harness.Close(p.Context); err != nil {
@@ -905,10 +909,11 @@ func TestExistingDirectDriverWithLaggingHostCursorIsNotDrivenAgain(t *testing.T)
 	if err := p.Store.Get(p.Context, "connections", conversation.ConnectionID, &connection); err != nil {
 		t.Fatal(err)
 	}
-	session, err := p.Harness.Core(p.Context, binding.SessionID)
+	session, releaseCore, err := p.Harness.Core(p.Context, binding.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	inputID := event.ID + ":trigger"
 	if _, err := session.Steer(p.Context, core.Input{ID: inputID, Contexts: []core.Message{messages.Observation(event, connection, conversation, nil, "")}, Message: messages.Trigger(event)}); err != nil {
 		t.Fatal(err)
@@ -1052,10 +1057,11 @@ func TestFreshDirectIMResumesFrozenGenerationAfterReopen(t *testing.T) {
 			}
 			activeDeliveryReopen(t, p)
 			restarted := New(p.Store, p.Harness)
-			session, err := p.Harness.Core(p.Context, binding.SessionID)
+			session, releaseCore, err := p.Harness.Core(p.Context, binding.SessionID)
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer releaseCore()
 			before := session.Snapshot()
 			if before.Running || before.Maintenance || before.State.CurrentAttemptID != attempt.ID || mains.Load() != 0 {
 				t.Fatalf("fixture did not reopen an unstarted frozen generation: %+v calls=%d", before, mains.Load())
@@ -1118,10 +1124,11 @@ func testDeferredDirectIMHandoffResumesExistingOwnerDriverOnly(t *testing.T, kin
 	if err := p.Store.Get(p.Context, "connections", conversation.ConnectionID, &connection); err != nil {
 		t.Fatal(err)
 	}
-	session, err := p.Harness.Core(p.Context, binding.SessionID)
+	session, releaseCore, err := p.Harness.Core(p.Context, binding.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	const ownerText = "Unique Owner task queued while maintenance was pending."
 	enqueue := session.Steer
 	if kind == core.InputFollowUp {

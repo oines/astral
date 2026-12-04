@@ -37,10 +37,11 @@ type sessionConfigChoice struct {
 
 func (c *connection) readModelConfig(ctx context.Context, id string) (core.ModelSelection, []domain.ModelProfile, error) {
 	h := c.service.harness
-	session, err := h.Core(ctx, id)
+	session, release, err := h.Core(ctx, id)
 	if err != nil {
 		return core.ModelSelection{}, nil, err
 	}
+	defer release()
 	profiles, err := h.Models.ListProfiles(ctx)
 	if err != nil {
 		return core.ModelSelection{}, nil, err
@@ -98,10 +99,11 @@ func (c *connection) setConfigOption(request rpcRequest) *rpcError {
 		if err != nil {
 			return toRPCError(err)
 		}
-		session, err := h.Core(loaded.ctx, loaded.id)
+		session, release, err := h.Core(loaded.ctx, loaded.id)
 		if err != nil {
 			return toRPCError(err)
 		}
+		defer release()
 		options, _ = selectOptions(session.Configuration().Selection, profiles)
 	}
 	c.reply(request.ID, struct {

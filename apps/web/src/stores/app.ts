@@ -90,8 +90,14 @@ export const useAppStore = defineStore('app', () => {
     schedules.value = schedules.value.filter(item => item.id !== current.id)
   }
   let scheduleEvents: EventSource | undefined
+  let scheduleEventsReady = false
   let scheduleReconnect: ReturnType<typeof setTimeout> | undefined
-  function closeScheduleEvents() { scheduleEvents?.close(); scheduleEvents = undefined; clearTimeout(scheduleReconnect) }
+  function closeScheduleEvents() {
+    scheduleEvents?.close()
+    scheduleEvents = undefined
+    scheduleEventsReady = false
+    clearTimeout(scheduleReconnect)
+  }
   function connectScheduleEvents() {
     closeScheduleEvents()
     if (!authorized.value) return
@@ -99,7 +105,14 @@ export const useAppStore = defineStore('app', () => {
     scheduleEvents = stream
     stream.addEventListener('schedules', event => {
       if (scheduleEvents !== stream) return
-      try { scheduleRequest++; schedules.value = JSON.parse((event as MessageEvent<string>).data) as Schedule[]; schedulesReady.value = true; schedulesError.value = '' }
+      try {
+        const items = JSON.parse((event as MessageEvent<string>).data) as Schedule[]
+        scheduleRequest++
+        schedules.value = items
+        schedulesReady.value = true
+        schedulesError.value = ''
+        scheduleEventsReady = true
+      }
       catch { void refreshSchedules().catch(() => undefined) }
     })
     stream.onerror = () => {
@@ -121,7 +134,10 @@ export const useAppStore = defineStore('app', () => {
   useIntervalFn(async () => {
     if (!authorized.value || refreshing || document.visibilityState === 'hidden') return
     refreshing = true
-    try { await Promise.allSettled([sessionQuery.refetch(), computerQuery.refetch(), refreshSchedules()]) }
+    try {
+      const pending = [sessionQuery.refetch(), computerQuery.refetch()]
+      await Promise.allSettled(scheduleEventsReady ? pending : [...pending, refreshSchedules()])
+    }
     finally { refreshing = false }
   }, 5000)
   watch(sidebar, value => localStorage.setItem('astral:sidebar', value ? 'open' : 'closed'))

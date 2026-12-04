@@ -3,7 +3,6 @@ package persistence
 import (
 	"context"
 	"encoding/json"
-	"strings"
 
 	"github.com/oines/astral/internal/domain"
 )
@@ -16,7 +15,7 @@ func (tx *Tx) PurgeSessionDeliveries(ctx context.Context, id string) error {
 	if err := tx.purgeSessionWake(ctx, id); err != nil {
 		return err
 	}
-	if _, err := tx.exec(ctx, "DELETE FROM operations WHERE kind IN ('im_inbox_pause','im_inbox_resume','im_direct_handoff') AND json_extract(data,'$.session_id')=?", id); err != nil {
+	if err := tx.purgeSessionOperations(ctx, id, "im_inbox_pause", "im_inbox_resume", "im_direct_handoff"); err != nil {
 		return err
 	}
 	_, err := tx.exec(ctx, "DELETE FROM deliveries WHERE session_id=?", id)
@@ -28,21 +27,32 @@ func (tx *Tx) PurgeSessionDeliveries(ctx context.Context, id string) error {
 // collected before deleting records so retained receipts cannot become orphans.
 func (tx *Tx) PurgeAgentData(ctx context.Context, agentID string) error {
 	type document struct {
-		kind, id string
-		fields   map[string]json.RawMessage
+		kind, id                                 string
+		agent, connection, conversation, binding string
+		credentials                              []string
 	}
-	rows, err := tx.tx.QueryContext(ctx, "SELECT kind,id,data FROM documents UNION ALL SELECT kind,id,data FROM versions")
+	// Keep large message and prompt fields inside SQLite. Credential names
+	// include provider-specific *_credential_id fields on retained revisions.
+	const projection = `SELECT kind,id,
+		CASE json_type(data,'$.agent_id') WHEN 'text' THEN json_extract(data,'$.agent_id') ELSE '' END,
+		CASE json_type(data,'$.connection_id') WHEN 'text' THEN json_extract(data,'$.connection_id') ELSE '' END,
+		CASE json_type(data,'$.conversation_id') WHEN 'text' THEN json_extract(data,'$.conversation_id') ELSE '' END,
+		CASE json_type(data,'$.binding_id') WHEN 'text' THEN json_extract(data,'$.binding_id') ELSE '' END,
+		(SELECT json_group_array(atom) FROM json_each(data)
+			WHERE type='text' AND (key='credential_id' OR substr(key,-14)='_credential_id'))
+		FROM `
+	rows, err := tx.tx.QueryContext(ctx, projection+"documents UNION ALL "+projection+"versions")
 	if err != nil {
 		return err
 	}
 	var documents []document
 	for rows.Next() {
 		var d document
-		var raw []byte
-		if err = rows.Scan(&d.kind, &d.id, &raw); err != nil {
+		var credentials []byte
+		if err = rows.Scan(&d.kind, &d.id, &d.agent, &d.connection, &d.conversation, &d.binding, &credentials); err != nil {
 			break
 		}
-		if err = json.Unmarshal(raw, &d.fields); err != nil {
+		if err = json.Unmarshal(credentials, &d.credentials); err != nil {
 			break
 		}
 		documents = append(documents, d)
@@ -50,14 +60,8 @@ func (tx *Tx) PurgeAgentData(ctx context.Context, agentID string) error {
 	if err == nil {
 		err = rows.Err()
 	}
-	err = closeRows(rows, err)
-	if err != nil {
+	if err = closeRows(rows, err); err != nil {
 		return err
-	}
-	value := func(d document, field string) string {
-		var result string
-		_ = json.Unmarshal(d.fields[field], &result)
-		return result
 	}
 	key := func(kind, id string) string { return kind + "\x00" + id }
 	owned := map[string]bool{}
@@ -68,7 +72,7 @@ func (tx *Tx) PurgeAgentData(ctx context.Context, agentID string) error {
 			if d.kind == "agents" || d.kind == "sessions" || d.kind == "onboarding" {
 				continue
 			}
-			matches := value(d, "agent_id") == agentID || connections[value(d, "connection_id")] || conversations[value(d, "conversation_id")] || bindings[value(d, "binding_id")]
+			matches := d.agent == agentID || connections[d.connection] || conversations[d.conversation] || bindings[d.binding]
 			matches = matches || d.kind == "channel_cursors" && connections[d.id] || (d.kind == "inbox_cursors" || d.kind == "probe_cursors") && bindings[d.id]
 			if !matches || owned[key(d.kind, d.id)] {
 				continue
@@ -87,11 +91,7 @@ func (tx *Tx) PurgeAgentData(ctx context.Context, agentID string) error {
 	credentials := map[string]bool{}
 	retainedCredentials := map[string]bool{}
 	for _, d := range documents {
-		for field := range d.fields {
-			if field != "credential_id" && !strings.HasSuffix(field, "_credential_id") {
-				continue
-			}
-			id := value(d, field)
+		for _, id := range d.credentials {
 			if id == "" {
 				continue
 			}
@@ -110,14 +110,13 @@ func (tx *Tx) PurgeAgentData(ctx context.Context, agentID string) error {
 			return err
 		}
 	}
+	var outboxIDs []string
 	for _, d := range documents {
 		if !owned[key(d.kind, d.id)] {
 			continue
 		}
 		if d.kind == "outbox" {
-			if _, err = tx.exec(ctx, "DELETE FROM outbox_keys WHERE outbox_id=?", d.id); err != nil {
-				return err
-			}
+			outboxIDs = append(outboxIDs, d.id)
 		}
 		for _, table := range []string{"documents", "versions"} {
 			if _, err = tx.exec(ctx, "DELETE FROM "+table+" WHERE kind=? AND id=?", d.kind, d.id); err != nil {
@@ -125,6 +124,15 @@ func (tx *Tx) PurgeAgentData(ctx context.Context, agentID string) error {
 			}
 		}
 		delete(owned, key(d.kind, d.id))
+	}
+	if len(outboxIDs) > 0 {
+		ids, err := json.Marshal(outboxIDs)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.exec(ctx, "DELETE FROM outbox_keys WHERE outbox_id IN (SELECT value FROM json_each(?))", string(ids)); err != nil {
+			return err
+		}
 	}
 	for id := range credentials {
 		if !retainedCredentials[id] {
@@ -148,14 +156,7 @@ func closeRows(rows interface{ Close() error }, err error) error {
 // RequireActiveAgent is checked inside resource-creation transactions so a
 // caller that resolved configuration before deletion cannot resurrect data.
 func (tx *Tx) RequireActiveAgent(ctx context.Context, id string) error {
-	var agent domain.Agent
-	if err := tx.Get(ctx, "agents", id, &agent); err != nil {
-		return err
-	}
-	if agent.Deletion {
-		return domain.Missing("Bot", id)
-	}
-	return nil
+	return requireActiveAgent(ctx, tx, id)
 }
 
 // PurgeUnownedWeixinWire is used only by an explicitly requested maintenance

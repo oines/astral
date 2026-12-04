@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
@@ -68,39 +69,73 @@ func scanText(row interface{ Scan(...any) error }) (indexedText, error) {
 	return item, err
 }
 
-func adjacent(ctx context.Context, db *sql.DB, ref reference, anchor *indexedText, direction string, limit int) ([]indexedText, error) {
-	items := []indexedText{}
-	if limit == 0 {
-		return items, nil
-	}
-	query := branchPath + "SELECT " + textColumns + " FROM chain c JOIN blocks b ON b.rollout_id=? AND b.entry_id=c.id JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id"
-	args := []any{ref.RolloutID, ref.HeadID, ref.RolloutID, ref.RolloutID}
-	order, comparison := "DESC", "<"
-	if direction == "newer" {
-		order, comparison = "ASC", ">"
-	}
+// For older pages each recursion subtracts the blocks at its current entry.
+// The walk stops once the result is full, including on sparse branches.
+const olderTextSQL = `WITH RECURSIVE chain(id,parent_id,remaining) AS (
+ SELECT id,parent_id,? FROM entries WHERE rollout_id=? AND id=?
+ UNION ALL
+ SELECT e.id,e.parent_id,c.remaining-(SELECT count(*) FROM blocks b
+  WHERE b.rollout_id=? AND b.entry_id=c.id AND (c.id<>? OR b.part<?))
+ FROM chain c JOIN entries e ON e.rollout_id=? AND e.id=c.parent_id
+ WHERE c.remaining>0
+)
+SELECT ` + textColumns + ` FROM chain c
+ CROSS JOIN blocks b ON b.rollout_id=? AND b.entry_id=c.id
+ JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id
+ WHERE c.remaining>0 AND (c.id<>? OR b.part<?)
+ ORDER BY e.sequence DESC,b.part DESC LIMIT ?`
+
+// Sequences increase down the parent chain, so there is no need to traverse
+// the history before the anchor when looking for newer parts.
+const newerTextSQL = `WITH RECURSIVE chain(id,parent_id,sequence) AS (
+ SELECT id,parent_id,sequence FROM entries WHERE rollout_id=? AND id=?
+ UNION ALL
+ SELECT e.id,e.parent_id,e.sequence FROM chain c
+ JOIN entries e ON e.rollout_id=? AND e.id=c.parent_id WHERE c.sequence>?
+)
+SELECT ` + textColumns + ` FROM chain c
+ CROSS JOIN blocks b ON b.rollout_id=? AND b.entry_id=c.id
+ JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id
+ WHERE c.id<>? OR b.part>? ORDER BY e.sequence,b.part LIMIT ?`
+
+func adjacent(ctx context.Context, db *sql.DB, ref reference, anchor *indexedText, direction string, limit int) ([]indexedText, bool, error) {
+	indexedRollout := ref.RolloutID
+	start, anchorID, part := ref.HeadID, "", 0
 	if anchor != nil {
-		query += " WHERE (e.sequence" + comparison + "? OR (e.sequence=? AND b.part" + comparison + "?))"
-		args = append(args, anchor.Sequence, anchor.Sequence, anchor.Part)
+		anchorID, part = anchor.EntryID, anchor.Part
 	}
-	query += " ORDER BY e.sequence " + order + ",b.part " + order + " LIMIT ?"
-	args = append(args, limit)
+	query := newerTextSQL
+	var args []any
+	if direction == "older" {
+		if anchor != nil {
+			start = anchor.EntryID
+		}
+		query = olderTextSQL
+		args = []any{limit + 1, indexedRollout, start, indexedRollout, anchorID, part, indexedRollout, indexedRollout, anchorID, part, limit + 1}
+	} else {
+		args = []any{indexedRollout, start, indexedRollout, anchor.Sequence, indexedRollout, anchorID, part, limit + 1}
+	}
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
+	items := []indexedText{}
 	for rows.Next() {
 		item, readErr := scanText(rows)
 		if readErr != nil {
-			return nil, readErr
+			return nil, false, readErr
 		}
 		items = append(items, item)
+	}
+	more := len(items) > limit
+	if more {
+		items = items[:limit]
 	}
 	if direction == "older" {
 		slices.Reverse(items)
 	}
-	return items, rows.Err()
+	return items, more, rows.Err()
 }
 
 func (s *Service) Read(ctx context.Context, agentID, sessionID string, request ReadRequest) (HistoryPage, error) {
@@ -187,6 +222,9 @@ func (s *Service) Read(ctx context.Context, agentID, sessionID string, request R
 	var anchor *indexedText
 	if token != "" {
 		for _, pair := range [][2]string{{state.Branch.HeadID, ref.HeadID}, {ref.HeadID, ref.EntryID}} {
+			if pair[0] == pair[1] {
+				continue
+			}
 			visible, checkErr := onPath(ctx, db, ref.RolloutID, pair[0], pair[1])
 			if checkErr != nil {
 				return page, checkErr
@@ -202,31 +240,34 @@ func (s *Service) Read(ctx context.Context, agentID, sessionID string, request R
 		if readErr != nil {
 			return page, readErr
 		}
-		if ref.End > len([]rune(item.Body)) {
+		if ref.End > utf8.RuneCountInString(item.Body) {
 			return page, domain.Invalid("reference exceeds the source text part")
 		}
 		anchor = &item
 	}
 	var items []indexedText
+	var hasOlder, hasNewer bool
 	if request.Around != "" {
-		older, readErr := adjacent(ctx, db, ref, anchor, "older", before)
+		older, more, readErr := adjacent(ctx, db, ref, anchor, "older", before)
 		if readErr != nil {
 			return page, readErr
 		}
-		newer, readErr := adjacent(ctx, db, ref, anchor, "newer", after)
+		hasOlder = more
+		newer, more, readErr := adjacent(ctx, db, ref, anchor, "newer", after)
 		if readErr != nil {
 			return page, readErr
 		}
+		hasNewer = more
 		items = append(append(older, *anchor), newer...)
+	} else if ref.Direction == "newer" {
+		items, hasNewer, err = adjacent(ctx, db, ref, anchor, "newer", limit)
+		hasOlder = true
 	} else {
-		direction := ref.Direction
-		if direction == "" {
-			direction = "older"
-		}
-		items, err = adjacent(ctx, db, ref, anchor, direction, limit)
-		if err != nil {
-			return page, err
-		}
+		items, hasOlder, err = adjacent(ctx, db, ref, anchor, "older", limit)
+		hasNewer = anchor != nil
+	}
+	if err != nil {
+		return page, err
 	}
 	for _, item := range items {
 		body := []rune(item.Body)
@@ -245,20 +286,14 @@ func (s *Service) Read(ctx context.Context, agentID, sessionID string, request R
 		page.Items = append(page.Items, sliceText(item, body, start, end, itemRef))
 	}
 	if len(items) > 0 {
-		for _, boundary := range []struct {
-			direction string
-			item      indexedText
-			target    *string
-		}{
-			{"older", items[0], &page.OlderCursor}, {"newer", items[len(items)-1], &page.NewerCursor},
-		} {
-			more, readErr := adjacent(ctx, db, ref, &boundary.item, boundary.direction, 1)
-			if readErr != nil {
-				return page, readErr
-			}
-			if len(more) > 0 {
-				*boundary.target = encode(reference{Version: 1, SessionID: sessionID, RolloutID: ref.RolloutID, HeadID: ref.HeadID, EntryID: boundary.item.EntryID, Part: boundary.item.Part, Direction: boundary.direction})
-			}
+		pageCursor := func(item indexedText, direction string) string {
+			return encode(reference{Version: 1, SessionID: sessionID, RolloutID: ref.RolloutID, HeadID: ref.HeadID, EntryID: item.EntryID, Part: item.Part, Direction: direction})
+		}
+		if hasOlder {
+			page.OlderCursor = pageCursor(items[0], "older")
+		}
+		if hasNewer {
+			page.NewerCursor = pageCursor(items[len(items)-1], "newer")
 		}
 	}
 	return page, nil

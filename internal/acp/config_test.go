@@ -169,10 +169,11 @@ func TestSessionConfigOptionsUseAvailableModelsAndNativeReasoning(t *testing.T) 
 	if err = p.Harness.SelectModelReasoning(p.Context, p.Session.ID, effort.ID, &core.ReasoningOptions{Effort: "high"}); err == nil {
 		t.Fatal("a stale reasoning edit replaced the current model")
 	}
-	session, err := p.Harness.Core(p.Context, p.Session.ID)
+	session, releaseCore, err := p.Harness.Core(p.Context, p.Session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	selection := session.Configuration().Selection
 	if selection.ID != budgetModel.ID || selection.Reasoning == nil || selection.Reasoning.BudgetTokens == nil || *selection.Reasoning.BudgetTokens != 512 {
 		t.Fatalf("Host selection = %+v", selection)

@@ -303,6 +303,30 @@ func TestReadAroundRangesNeighborsPaginationAndRebuild(t *testing.T) {
 	}
 }
 
+func TestReadPagesTextPartsWithinOneEntry(t *testing.T) {
+	f := newFixture(t)
+	f.session(t, "one", "agent")
+	entry := message(core.RoleUser, "one")
+	entry.Message.Content = append(entry.Message.Content, core.Text("two")...)
+	entry.Message.Content = append(entry.Message.Content, core.Text("three")...)
+	f.append(t, "one", entry)
+	read := func(request ReadRequest, text string, older, newer bool) HistoryPage {
+		t.Helper()
+		page, err := f.recall.Read(f.ctx, "agent", "one", request)
+		if err != nil || len(page.Items) != 1 || page.Items[0].Text != text ||
+			(page.OlderCursor != "") != older || (page.NewerCursor != "") != newer {
+			t.Fatalf("unexpected history page: %+v, %v", page, err)
+		}
+		return page
+	}
+	latest := read(ReadRequest{Limit: 1}, "three", true, false)
+	center := read(ReadRequest{Cursor: latest.OlderCursor, Limit: 1}, "two", true, true)
+	read(ReadRequest{Cursor: center.OlderCursor, Limit: 1}, "one", false, true)
+	read(ReadRequest{Cursor: center.NewerCursor, Limit: 1}, "three", true, false)
+	zero := 0
+	read(ReadRequest{Around: center.Items[0].Ref, Before: &zero, After: &zero}, "two", true, true)
+}
+
 func TestCatalogActivitySnapshotsAndIncrementalIndexing(t *testing.T) {
 	f := newFixture(t)
 	f.session(t, "older", "agent")

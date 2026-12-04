@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { Check, ChevronRight, Copy, File } from '@astral/icons'
@@ -37,7 +37,8 @@ const tool = computed(() => props.entry.tool)
 const executionID = computed(() => tool.value?.invocation.execution_id ?? '')
 const result = computed(() => tool.value?.result)
 const details = computed(() => object(result.value?.details))
-const presentation = computed(() => toolPresentation(props.entry, app.computers))
+const toolName = computed(() => tool.value?.invocation.call.name)
+const presentation = computed(() => toolPresentation(props.entry, toolName.value === 'switch_computer' ? app.computers : undefined))
 const label = computed(() => presentation.value.label ? t(presentation.value.label) : presentation.value.name)
 const fileTarget = computed(() => fileToolTarget(props.entry))
 
@@ -56,6 +57,11 @@ const output = computed(() => {
   if (proc.output.value !== undefined) return proc.output.value
   return typeof details.value.output === 'string' ? details.value.output : props.live?.text || ''
 })
+const outputPosition = computed(() => {
+  if (proc.output.value !== undefined) return proc.position?.value
+  if (typeof details.value.output === 'string' || props.live?.outputEnd === undefined) return undefined
+  return { generation: 0, end: props.live.outputEnd }
+})
 const exitCode = computed(() => {
   if (proc.exitCode.value !== undefined) return proc.exitCode.value
   if (props.process?.exit_code !== undefined) return props.process.exit_code
@@ -69,20 +75,20 @@ const sources = computed(() => Array.isArray(details.value.results) ? details.va
 const text = computed(() => toolResultText(props.entry))
 const isPlainTextTool = computed(() => ['read', 'read_file', 'write', 'write_file'].includes(presentation.value.name))
 
-const mode = computed(() => toolInteractionMode(props.entry, {
+const baseMode = computed(() => toolInteractionMode(props.entry, {
   active: syncActive.value,
   process: props.process ? { ...props.process, running: asyncRunning.value } : undefined,
   liveText: props.live?.text,
-  targetTruncated: targetTruncated.value,
 }))
+const observesTarget = computed(() => baseMode.value === 'static' && ['exec_command', 'write_stdin'].includes(toolName.value ?? ''))
+const mode = computed(() => observesTarget.value && targetTruncated.value ? 'expand' : baseMode.value)
 
 function measureTarget() {
-  const el = targetEl.value
+  const el = observesTarget.value ? targetEl.value : undefined
   targetTruncated.value = Boolean(el && el.scrollWidth > el.clientWidth + 1)
 }
-useResizeObserver(targetEl, measureTarget)
-onMounted(measureTarget)
-watch(() => presentation.value.target, () => { void nextTick(measureTarget) })
+useResizeObserver(() => observesTarget.value ? targetEl.value : undefined, measureTarget)
+watch([targetEl, observesTarget, () => presentation.value.target], measureTarget, { flush: 'post' })
 
 function toggle() {
   if (mode.value !== 'expand') return
@@ -231,6 +237,7 @@ const showFallbackText = computed(() => {
                 <TerminalViewer
                   v-if="output.includes('\u001b')"
                   :content="output"
+                  :position="outputPosition"
                   :follow="active"
                   inline
                 />

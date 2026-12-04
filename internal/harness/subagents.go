@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -373,10 +374,11 @@ func (s *Service) controlSubagent(ctx context.Context, parent, execution string,
 	switch input.Signal {
 	case "":
 		if input.Input != "" {
-			r, err := s.open(ctx, record.ID)
+			r, err := s.openAcquired(ctx, record.ID)
 			if err != nil {
 				return nil, err
 			}
+			defer r.releaseRuntime()
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			if err = r.startSubagentLocked(ctx); err != nil {
@@ -601,10 +603,9 @@ func (s *Service) reconcileSubagent(ctx context.Context, record domain.Session) 
 	// Deliver persisted facts independently of opening or reconfiguring this
 	// runtime. A now-unavailable desired model must not hide an earlier failure
 	// from its parent, or hold ordinary progress behind a busy model switch.
-	s.mu.Lock()
-	r := s.runtimes[record.ID]
-	s.mu.Unlock()
+	r := s.acquireCachedRuntime(record.ID)
 	if r != nil {
+		defer r.releaseRuntime()
 		select {
 		case <-r.ready:
 			if r.openErr != nil {
@@ -663,10 +664,11 @@ func (s *Service) reconcileSubagent(ctx context.Context, record domain.Session) 
 			}
 		}
 		var err error
-		r, err = s.open(ctx, record.ID)
+		r, err = s.openAcquired(ctx, record.ID)
 		if err != nil {
 			return err
 		}
+		defer r.releaseRuntime()
 	}
 	r.mu.Lock()
 	err = r.syncSubagentModel(ctx)
@@ -781,9 +783,12 @@ func (s *Service) deliverSubagentHistoryLocked(ctx context.Context, record domai
 			if entry.Entry.Sequence <= checkpoint.Sequence {
 				continue
 			}
-			if entry.Entry.Version > checkpoint.SkipThroughVersion {
+			fact := entry.Entry
+			terminal := fact.Run != nil && (fact.Run.Status == "completed" || fact.Run.Status == "failed")
+			reported := fact.Message != nil && fact.Message.Role == core.RoleAssistant
+			if fact.Version > checkpoint.SkipThroughVersion && (terminal || reported) {
 				yields := lease.yields
-				if err = s.deliverSubagentEntryLocked(ctx, record, entry.Entry, lease); err != nil {
+				if err = s.deliverSubagentEntryLocked(ctx, record, fact, lease); err != nil {
 					return err
 				}
 				if lease.yields != yields {
@@ -797,11 +802,17 @@ func (s *Service) deliverSubagentHistoryLocked(ctx context.Context, record domai
 					}
 				}
 			}
-			checkpoint.Sequence = entry.Entry.Sequence
-			if err = s.Store.SaveMaintenance(ctx, "subagent_delivery", record.ID, "running", checkpoint); err != nil {
-				return err
+			checkpoint.Sequence = fact.Sequence
+			if terminal || reported {
+				suppressID := ""
+				if fact.Run != nil && fact.Run.Status == "failed" {
+					suppressID = fact.RunID
+				}
+				if err = s.saveSubagentCheckpoint(ctx, record.ID, checkpoint, suppressID); err != nil {
+					return err
+				}
+				persisted = checkpoint
 			}
-			persisted = checkpoint
 		}
 		if page.Next == "" {
 			break
@@ -815,6 +826,32 @@ func (s *Service) deliverSubagentHistoryLocked(ctx context.Context, record domai
 	}
 	checkpoint.Version = state.Version
 	return s.Store.SaveMaintenance(ctx, "subagent_delivery", record.ID, "running", checkpoint)
+}
+
+func (s *Service) saveSubagentCheckpoint(ctx context.Context, id string, checkpoint subagentCheckpoint, failedRunID string) error {
+	if failedRunID == "" {
+		return s.Store.SaveMaintenance(ctx, "subagent_delivery", id, "running", checkpoint)
+	}
+	s.modelFallbackMu.Lock()
+	defer s.modelFallbackMu.Unlock()
+	return s.Store.Update(ctx, func(tx *persistence.Tx) error {
+		var state modelFallbackState
+		if err := tx.Maintenance(ctx, modelFallbackKind, id, &state); err != nil && !domain.IsMissing(err) {
+			return err
+		}
+		original := len(state.SuppressedRuns)
+		state.SuppressedRuns = slices.DeleteFunc(state.SuppressedRuns, func(runID string) bool { return runID == failedRunID })
+		if len(state.SuppressedRuns) != original {
+			phase := state.Phase
+			if !fallbackArmed(state) {
+				phase = "complete"
+			}
+			if err := tx.SaveMaintenance(ctx, modelFallbackKind, id, phase, state); err != nil {
+				return err
+			}
+		}
+		return tx.SaveMaintenance(ctx, "subagent_delivery", id, "running", checkpoint)
+	})
 }
 
 // Admission, activation and Host acknowledgement are deliberately separate.
@@ -940,10 +977,11 @@ func (s *Service) deliverSubagentEntryLocked(ctx context.Context, child domain.S
 	if err := s.requireRunnable(ctx, child.ID); err != nil {
 		return err
 	}
-	parent, err := s.open(ctx, child.SubagentParentID)
+	parent, err := s.openAcquired(ctx, child.SubagentParentID)
 	if err != nil {
 		return err
 	}
+	defer parent.releaseRuntime()
 	parent.mu.Lock()
 	defer parent.mu.Unlock()
 	inputID := "subagent_report_" + child.ID + "_" + entry.ID
@@ -1016,7 +1054,7 @@ func (s *Service) deliverSubagentEntryLocked(ctx context.Context, child domain.S
 		}
 		parent.mu.Unlock()
 		lease.release()
-		_, injectErr := admission.session.InjectContext(admission.ctx, input)
+		_, injectErr := admission.inject(input)
 		lockErr := lease.resume(ctx)
 		parent.mu.Lock()
 		parent.finishPassiveLocked(admission)

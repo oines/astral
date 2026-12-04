@@ -9,7 +9,6 @@ import (
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/messages"
-	"github.com/oines/astral/internal/persistence"
 )
 
 func activityTime(e core.Entry) int64 {
@@ -29,34 +28,34 @@ func activityTime(e core.Entry) int64 {
 
 // Listing needs only the last substantive entry, not a full-text backfill.
 // Cache heads independently so repeated catalog requests do not reread content.
-func (s *Service) lastActivity(ctx context.Context, db *sql.DB, rollout, head string) (int64, error) {
+func (s *Service) lastActivity(ctx context.Context, db *sql.DB, rollout, head string) (int64, bool, error) {
 	if head == "" {
-		return 0, nil
+		return 0, false, nil
 	}
 	var activity int64
 	seen := map[string]bool{}
 	for id := head; id != ""; {
 		if seen[id] {
-			return 0, core.ErrCorrupt
+			return 0, false, core.ErrCorrupt
 		}
 		seen[id] = true
 		err := db.QueryRowContext(ctx, `SELECT activity_at FROM entries WHERE rollout_id=? AND id=?
  UNION ALL SELECT activity_at FROM catalog_heads WHERE rollout_id=? AND head_id=? LIMIT 1`, rollout, id, rollout, id).Scan(&activity)
 		if err == nil {
 			if id == head {
-				return activity, nil
+				return activity, false, nil
 			}
 			break
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
-			return 0, err
+			return 0, false, err
 		}
 		record, err := s.core.Get(ctx, rollout, id)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if record.Projection == nil || record.Entry.ID != id {
-			return 0, core.ErrCorrupt
+			return 0, false, core.ErrCorrupt
 		}
 		activity = activityTime(record.Entry)
 		if activity != 0 {
@@ -64,39 +63,57 @@ func (s *Service) lastActivity(ctx context.Context, db *sql.DB, rollout, head st
 		}
 		id = record.Entry.ParentID
 	}
-	_, err := db.ExecContext(ctx, "INSERT OR IGNORE INTO catalog_heads VALUES(?,?,?)", rollout, head, activity)
-	return activity, err
+	return activity, true, nil
+}
+
+type sessionRecords map[string]domain.Session
+
+func (records sessionRecords) Get(_ context.Context, kind, id string, target any) error {
+	record, ok := records[id]
+	if !ok || kind != "sessions" {
+		return domain.Missing(kind, id)
+	}
+	session, ok := target.(*domain.Session)
+	if !ok {
+		return domain.Invalid("invalid Session access record target")
+	}
+	*session = record
+	return nil
 }
 
 func (s *Service) catalog(ctx context.Context, agentID string, ids []string) ([]domain.Session, error) {
-	var sessions []domain.Session
-	if len(ids) > 0 {
-		for _, id := range ids {
-			session, err := s.authorize(ctx, agentID, id)
-			if err != nil {
-				return nil, err
-			}
-			sessions = append(sessions, session)
-		}
-		return sessions, nil
+	if ids != nil && len(ids) == 0 {
+		return nil, nil
 	}
-	records, err := s.store.List(ctx, "sessions")
+	records, err := s.store.SessionAccessRecords(ctx, agentID, ids)
 	if err != nil {
 		return nil, err
 	}
-	for _, raw := range records {
-		var session domain.Session
-		if err = json.Unmarshal(raw.Data, &session); err != nil {
-			return nil, err
-		}
-		if session.AgentID == agentID && session.Deletion == nil {
-			if err := persistence.CheckSessionAccess(ctx, session, s.store); domain.IsMissing(err) {
-				continue
-			} else if err != nil {
+	byID := make(sessionRecords, len(records))
+	for _, record := range records {
+		byID[record.ID] = record
+	}
+	var sessions []domain.Session
+	if ids != nil {
+		for _, id := range ids {
+			record, ok := byID[id]
+			if !ok {
+				return nil, domain.Missing("Session", id)
+			}
+			if err := authorizeRecord(ctx, agentID, record, byID); err != nil {
 				return nil, err
 			}
-			sessions = append(sessions, session)
+			sessions = append(sessions, record)
 		}
+		return sessions, nil
+	}
+	for _, session := range records {
+		if err := authorizeRecord(ctx, agentID, session, byID); domain.IsMissing(err) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, session)
 	}
 	return sessions, nil
 }

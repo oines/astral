@@ -32,6 +32,7 @@ type Service struct {
 	mu          sync.Mutex
 	connections map[*connection]struct{}
 	closed      bool
+	revocation  uint64
 }
 
 func New(h *harness.Service) *Service {
@@ -78,23 +79,49 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) connect(ctx context.Context, authorization string) (*connection, int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	for {
+		s.mu.Lock()
+		revocation, status := s.revocation, s.capacityStatusLocked()
+		s.mu.Unlock()
+		if status != 0 {
+			return nil, status
+		}
+		record, err := s.authenticate(ctx, authorization)
+		if errors.Is(err, errUnauthorized) {
+			return nil, http.StatusUnauthorized
+		}
+		if domain.IsMissing(err) {
+			return nil, http.StatusForbidden
+		}
+		if err != nil {
+			return nil, http.StatusInternalServerError
+		}
+		s.mu.Lock()
+		if s.revocation != revocation {
+			// A purge may have committed during authentication. Read again
+			// before adding any connection that could have missed cancellation.
+			s.mu.Unlock()
+			continue
+		}
+		conn, status := s.admitLocked(ctx, record)
+		s.mu.Unlock()
+		return conn, status
+	}
+}
+
+func (s *Service) capacityStatusLocked() int {
 	if s.closed {
-		return nil, http.StatusServiceUnavailable
+		return http.StatusServiceUnavailable
 	}
 	if len(s.connections) >= maxConnections {
-		return nil, http.StatusTooManyRequests
+		return http.StatusTooManyRequests
 	}
-	record, err := s.authenticate(ctx, authorization)
-	if errors.Is(err, errUnauthorized) {
-		return nil, http.StatusUnauthorized
-	}
-	if domain.IsMissing(err) {
-		return nil, http.StatusForbidden
-	}
-	if err != nil {
-		return nil, http.StatusInternalServerError
+	return 0
+}
+
+func (s *Service) admitLocked(ctx context.Context, record tokenRecord) (*connection, int) {
+	if status := s.capacityStatusLocked(); status != 0 {
+		return nil, status
 	}
 	count := 0
 	for conn := range s.connections {
@@ -120,8 +147,6 @@ func (s *Service) disconnect(conn *connection) {
 }
 
 func (s *Service) touchToken(ctx context.Context, id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	_ = s.harness.Store.Update(ctx, func(tx *persistence.Tx) error {
 		var record tokenRecord
 		if err := tx.Get(ctx, tokenKind, id, &record); err != nil {

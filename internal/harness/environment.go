@@ -2,6 +2,8 @@ package harness
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -41,10 +43,11 @@ type inspectContextKey struct{}
 // InitializeSession is an explicit creation/binding operation. Reopening or
 // inspecting history does not call it.
 func (s *Service) InitializeSession(ctx context.Context, id string) error {
-	r, err := s.open(ctx, id)
+	r, err := s.openAcquired(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer r.releaseRuntime()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var record domain.Session
@@ -86,7 +89,8 @@ func (r *runtime) collectEnvironmentContext(ctx context.Context, boundary core.C
 		return nil, err
 	}
 	latest, previousModel := environmentState(boundary.Context.Request.Messages)
-	metadata := environmentMetadata{Version: 3, SessionID: r.id, Fingerprint: digest(encode(snapshot)), CompactionID: boundary.CompactionID, Model: model, SkillHashes: map[string]string{}, TemporaryComputers: map[string]string{}}
+	sum := sha256.Sum256(encode(snapshot))
+	metadata := environmentMetadata{Version: 3, SessionID: r.id, Fingerprint: hex.EncodeToString(sum[:]), CompactionID: boundary.CompactionID, Model: model, SkillHashes: map[string]string{}, TemporaryComputers: map[string]string{}}
 	if computer, ok := snapshot["current_computer"].(map[string]any); ok {
 		metadata.ComputerID, _ = computer["id"].(string)
 		metadata.BootID, _ = computer["boot_id"].(string)
@@ -116,23 +120,30 @@ func (r *runtime) collectEnvironmentContext(ctx context.Context, boundary core.C
 }
 
 func environmentState(messages []core.Message) (environmentMetadata, modelbridge.ModelDescription) {
-	var environment environmentMetadata
 	var model modelbridge.ModelDescription
-	for _, message := range messages {
+	foundModel := false
+	for i := len(messages) - 1; i >= 0; i-- {
+		message := messages[i]
 		switch message.ContextKind {
 		case environmentKind:
 			var candidate environmentMetadata
 			if json.Unmarshal(message.Metadata, &candidate) == nil && candidate.Version >= 1 && candidate.Version <= 3 && candidate.Fingerprint != "" {
-				environment, model = candidate, candidate.Model
+				if !foundModel {
+					model = candidate.Model
+				}
+				return candidate, model
 			}
 		case modelContextKind:
+			if foundModel {
+				continue
+			}
 			var candidate modelContextMetadata
 			if json.Unmarshal(message.Metadata, &candidate) == nil && candidate.Version == 1 {
-				model = candidate.Model
+				model, foundModel = candidate.Model, true
 			}
 		}
 	}
-	return environment, model
+	return environmentMetadata{}, model
 }
 
 // The scanner and execution binding retain their full internal data. Only this
@@ -288,11 +299,17 @@ func (r *runtime) collectEnvironment(ctx context.Context) (map[string]any, error
 		seenIDs[id] = true
 	}
 	rootID := domain.RootSessionID(record)
-	if allComputers, listErr := s.Store.List(ctx, "computers"); listErr == nil {
+	allComputers, listErr := s.Store.List(ctx, "computers")
+	byID := make(map[string]domain.Computer, len(allComputers))
+	if listErr == nil {
 		now := time.Now()
 		for _, item := range allComputers {
 			var c domain.Computer
-			if json.Unmarshal(item.Data, &c) != nil || !c.Temporary || c.Revoked {
+			if json.Unmarshal(item.Data, &c) != nil {
+				continue
+			}
+			byID[item.ID] = c
+			if !c.Temporary || c.Revoked {
 				continue
 			}
 			if c.ExpiresAt != nil && now.After(*c.ExpiresAt) {
@@ -305,8 +322,11 @@ func (r *runtime) collectEnvironment(ctx context.Context) (map[string]any, error
 		}
 	}
 	for _, id := range candidateIDs {
-		var computer domain.Computer
-		if err := s.Store.Get(ctx, "computers", id, &computer); err != nil {
+		computer, exists := byID[id]
+		if listErr != nil {
+			exists = s.Store.Get(ctx, "computers", id, &computer) == nil
+		}
+		if !exists {
 			allowed = append(allowed, map[string]any{"id": id, "status": "unavailable"})
 			continue
 		}

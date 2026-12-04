@@ -25,9 +25,9 @@ type countedConn struct {
 func (c *countedConn) Write(data []byte) (int, error) {
 	c.writes.Add(1)
 	n, err := c.Conn.Write(data)
-	if n == len(data) && len(data) > 4 {
+	if n == len(data) && len(data) > 4 && int(binary.BigEndian.Uint32(data[:4])) == len(data)-4 {
 		var f frame
-		if json.Unmarshal(data, &f) == nil && f.Kind == "ping" {
+		if json.Unmarshal(data[4:], &f) == nil && f.Kind == "ping" {
 			c.pings.Add(1)
 		}
 	}

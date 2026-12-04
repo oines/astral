@@ -39,10 +39,11 @@ func (v *eventView) replay(events <-chan harness.SessionEvent, watch *persistenc
 	c := v.session.connection
 	h := c.service.harness
 	ctx := v.session.ctx
-	coreSession, err := h.Core(ctx, v.session.id)
+	coreSession, release, err := h.Core(ctx, v.session.id)
 	if err != nil {
 		return err
 	}
+	defer release()
 	snapshot, err := h.Snapshot(ctx, v.session.id)
 	if err != nil {
 		return err

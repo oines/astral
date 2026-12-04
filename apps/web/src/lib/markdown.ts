@@ -22,23 +22,35 @@ function numericFormula(value: string) {
 // Protect unambiguous dollar amounts before the renderer’s eager math rule can
 // pair a price with the next price. Work on inline source only; stored messages
 // and copy/export text remain unchanged.
+export function mightContainCurrency(source: string) {
+  return /\$[+-]?[0-9]/.test(source)
+}
+
 export function protectCurrency(source: string) {
-  let result = ''
+  if (!mightContainCurrency(source)) return source
+  const parts: string[] = []
+  const url = /https?:\/\/[^\s<>]+/y
+  const amount = /\$[+-]?[0-9]/y
+  let start = 0
   for (let index = 0; index < source.length;) {
-    const url = source.startsWith('http', index) ? source.slice(index).match(/^https?:\/\/[^\s<>]+/) : undefined
-    if (url) { result += url[0]; index += url[0].length; continue }
+    if (source.startsWith('http', index)) {
+      url.lastIndex = index
+      if (url.test(source)) { index = url.lastIndex; continue }
+    }
     if (source[index] === '`') {
-      const marker = source.slice(index).match(/^`+/)![0]
+      let afterMarker = index + 1
+      while (source[afterMarker] === '`') afterMarker++
+      const marker = source.slice(index, afterMarker)
       let end = source.indexOf(marker, index + marker.length)
       while (end >= 0 && (source[end - 1] === '`' || source[end + marker.length] === '`')) end = source.indexOf(marker, end + marker.length)
-      const next = end < 0 ? source.length : end + marker.length
-      result += source.slice(index, next); index = next; continue
+      index = end < 0 ? source.length : end + marker.length
+      continue
     }
     if (source[index] === '\\') {
       const marker = source[index + 1] === '(' ? '\\)' : source[index + 1] === '[' ? '\\]' : ''
       const end = marker ? closingDelimiter(source, marker, index + 2) : -1
-      const next = end >= 0 ? end + 2 : Math.min(source.length, index + 2)
-      result += source.slice(index, next); index = next; continue
+      index = end >= 0 ? end + 2 : Math.min(source.length, index + 2)
+      continue
     }
     if (source.startsWith('](', index)) {
       let next = index + 2
@@ -48,19 +60,23 @@ export function protectCurrency(source: string) {
         else if (source[next] === '(') depth++
         else if (source[next] === ')') depth--
       }
-      result += source.slice(index, next); index = next; continue
+      index = next
+      continue
     }
-    if (source[index] !== '$') { result += source[index++]; continue }
-    const rest = source.slice(index)
-    const marker = rest.startsWith('$$') ? '$$' : '$'
+    if (source[index] !== '$') { index++; continue }
+    const marker = source[index + 1] === '$' ? '$$' : '$'
     const end = closingDelimiter(source, marker, index + marker.length)
-    const amount = /^\$[+-]?\d/.test(rest)
-    const formula = end >= 0 && !/\d/.test(source[end + 1] || '') && numericFormula(source.slice(index + 1, end))
-    if (marker === '$' && amount && !formula) { result += '\\$'; index++; continue }
-    const next = end < 0 ? source.length : end + marker.length
-    result += source.slice(index, next); index = next
+    amount.lastIndex = index
+    if (marker === '$' && amount.test(source) && !(end >= 0 && !/\d/.test(source[end + 1] || '') && numericFormula(source.slice(index + 1, end)))) {
+      parts.push(source.slice(start, index), '\\$')
+      start = ++index
+      continue
+    }
+    index = end < 0 ? source.length : end + marker.length
   }
-  return result
+  if (!parts.length) return source
+  parts.push(source.slice(start))
+  return parts.join('')
 }
 
 const configured = new WeakSet<MarkdownIt>()

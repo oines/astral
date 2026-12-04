@@ -12,19 +12,26 @@ import (
 	"github.com/oines/astral/internal/domain"
 )
 
-// Reachability, rather than the entry writer, defines a Session's history.
-// Grouping by source entry removes repeated Fork ancestors. Prefer the writer
-// as the reading Session when it is included in this query's authorized scope.
-const searchPaths = `WITH RECURSIVE paths(session_id,rollout_id,entry_id) AS (
- SELECT session_id,rollout_id,head_id FROM snapshot_sessions WHERE snapshot_id=? AND head_id<>''
+// Restrict the ancestry walk to rollouts with exact candidate blocks. Keep
+// the writer as the reading Session when it can reach the matching entry.
+const searchPaths = `
+), matching_rollouts AS (
+ SELECT rollout_id,min(sequence) AS first_sequence FROM matches GROUP BY rollout_id
+), paths(session_id,rollout_id,entry_id,first_sequence) AS (
+ SELECT ss.session_id,ss.rollout_id,ss.head_id,m.first_sequence
+ FROM snapshot_sessions ss JOIN matching_rollouts m ON m.rollout_id=ss.rollout_id
+ WHERE ss.snapshot_id=? AND ss.head_id<>''
  UNION ALL
- SELECT p.session_id,p.rollout_id,e.parent_id FROM paths p
- JOIN entries e ON e.rollout_id=p.rollout_id AND e.id=p.entry_id WHERE e.parent_id<>''
+ SELECT p.session_id,p.rollout_id,e.parent_id,p.first_sequence FROM paths p
+ JOIN entries e ON e.rollout_id=p.rollout_id AND e.id=p.entry_id
+ WHERE e.parent_id<>'' AND e.sequence>p.first_sequence
 ), visible AS (
- SELECT p.rollout_id,p.entry_id,coalesce(min(CASE WHEN p.session_id=e.writer_id THEN p.session_id END),min(p.session_id)) AS session_id
- FROM paths p JOIN entries e ON e.rollout_id=p.rollout_id AND e.id=p.entry_id
- GROUP BY p.rollout_id,p.entry_id
-) `
+ SELECT m.id,m.time,coalesce(min(CASE WHEN p.session_id=e.writer_id THEN p.session_id END),min(p.session_id)) AS session_id
+ FROM paths p JOIN matches m ON m.rollout_id=p.rollout_id AND m.entry_id=p.entry_id
+ JOIN entries e ON e.rollout_id=p.rollout_id AND e.id=p.entry_id
+ GROUP BY m.id
+), page_blocks AS (
+ SELECT id,time,session_id FROM visible`
 
 func normalizeSearch(request SearchRequest) (SearchRequest, []string, error) {
 	request.Cursor, request.Limit = "", 0
@@ -137,31 +144,79 @@ func (s *Service) Search(ctx context.Context, agentID string, request SearchRequ
 	if err != nil {
 		return page, err
 	}
-	query := searchPaths + `SELECT b.id,b.rollout_id,b.entry_id,e.writer_id,e.sequence,e.time,b.part,b.kind,b.role,b.tool_name,b.text,ss.data
- FROM visible v JOIN blocks b ON b.rollout_id=v.rollout_id AND b.entry_id=v.entry_id
- JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id
- JOIN snapshot_sessions ss ON ss.snapshot_id=? AND ss.session_id=v.session_id WHERE `
-	args := []any{position.Snapshot, position.Snapshot}
-	conditions := make([]string, 0, len(terms))
-	for _, term := range terms {
-		column := "b.folded"
-		if parameters.CaseSensitive {
-			column = "b.text"
-		}
-		condition := "instr(" + column + ",?)>0"
-		args = append(args, term)
-		// Trigrams accelerate arbitrary substrings, including punctuation and
-		// CJK. Short terms use exact matching on the text index; they must not
-		// silently return zero results as FTS MATCH alone would.
-		if utf8.RuneCountInString(term) >= 3 {
-			condition = "(" + condition + " AND b.id IN (SELECT rowid FROM blocks_fts WHERE blocks_fts MATCH ?))"
-			args = append(args, `"`+strings.ReplaceAll(fold(term), `"`, `""`)+`"`)
-		}
-		conditions = append(conditions, condition)
+	query, args := searchQuery(parameters, terms, position, limit)
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return page, err
 	}
+	defer rows.Close()
+	for rows.Next() {
+		var item indexedText
+		var folded, sessionID, headID, title string
+		var titleJSON []byte
+		if err = rows.Scan(&item.ID, &item.RolloutID, &item.EntryID, &item.WriterID, &item.Sequence, &item.Time, &item.Part, &item.Kind, &item.Role, &item.ToolName, &item.Body, &folded, &sessionID, &headID, &titleJSON); err != nil {
+			return page, err
+		}
+		if err = json.Unmarshal(titleJSON, &title); err != nil {
+			return page, err
+		}
+		body := []rune(item.Body)
+		matched := folded
+		if parameters.CaseSensitive {
+			matched = item.Body
+		}
+		for _, window := range passages(body, matched, terms, parameters.ContextChars) {
+			if item.ID == position.Block && window.start < position.Offset {
+				continue
+			}
+			if len(page.Hits) == limit {
+				page.NextCursor = encode(cursor{Version: 1, Kind: "search", Snapshot: position.Snapshot, Time: item.Time, Block: item.ID, Offset: window.start})
+				return page, nil
+			}
+			ref := reference{Version: 1, SessionID: sessionID, RolloutID: item.RolloutID, HeadID: headID, EntryID: item.EntryID, Part: item.Part, Start: window.focus.start, End: window.focus.end}
+			page.Hits = append(page.Hits, Hit{SessionID: sessionID, SessionTitle: title,
+				Excerpt: sliceText(item, body, window.start, window.end, ref), MatchCount: window.count})
+		}
+	}
+	return page, rows.Err()
+}
+
+func searchQuery(parameters SearchRequest, terms []string, position cursor, limit int) (string, []any) {
 	join := " AND "
 	if parameters.Match == "any" {
 		join = " OR "
+	}
+	var trigrams []string
+	for _, term := range terms {
+		if utf8.RuneCountInString(term) >= 3 {
+			trigrams = append(trigrams, `"`+strings.ReplaceAll(fold(term), `"`, `""`)+`"`)
+		}
+	}
+	query := `WITH RECURSIVE matches AS MATERIALIZED (
+ SELECT b.id,b.rollout_id,b.entry_id,e.sequence,e.time FROM `
+	var args []any
+	if len(trigrams) > 0 && (parameters.Match != "any" || len(trigrams) == len(terms)) {
+		// CROSS JOIN makes FTS the outer loop and each rowid a blocks lookup.
+		query += `blocks_fts CROSS JOIN blocks b ON b.id=blocks_fts.rowid
+ CROSS JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id
+ WHERE blocks_fts MATCH ? AND EXISTS
+ (SELECT 1 FROM snapshot_sessions ss WHERE ss.snapshot_id=? AND ss.rollout_id=b.rollout_id) AND `
+		args = append(args, strings.Join(trigrams, join), position.Snapshot)
+	} else {
+		// Trigrams cannot represent one- or two-rune terms.
+		query += `(SELECT DISTINCT rollout_id FROM snapshot_sessions WHERE snapshot_id=?) sr
+ CROSS JOIN blocks b ON b.rollout_id=sr.rollout_id
+ CROSS JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id WHERE `
+		args = append(args, position.Snapshot)
+	}
+	column := "b.folded"
+	if parameters.CaseSensitive {
+		column = "b.text"
+	}
+	conditions := make([]string, 0, len(terms))
+	for _, term := range terms {
+		conditions = append(conditions, "instr("+column+",?)>0")
+		args = append(args, term)
 	}
 	query += "(" + strings.Join(conditions, join) + ")"
 	filterValues := func(column string, values []string) {
@@ -194,37 +249,16 @@ func (s *Service) Search(ctx context.Context, agentID string, request SearchRequ
 		query += " AND (e.time" + comparison + "? OR (e.time=? AND b.id" + comparison + "=?))"
 		args = append(args, position.Time, position.Time, position.Block)
 	}
-	query += " ORDER BY e.time " + order + ",b.id " + order
-	rows, err := db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return page, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var item indexedText
-		var raw []byte
-		if err = rows.Scan(&item.ID, &item.RolloutID, &item.EntryID, &item.WriterID, &item.Sequence, &item.Time, &item.Part, &item.Kind, &item.Role, &item.ToolName, &item.Body, &raw); err != nil {
-			return page, err
-		}
-		var session Session
-		if err = json.Unmarshal(raw, &session); err != nil {
-			return page, err
-		}
-		body := []rune(item.Body)
-		for _, window := range passages(item.Body, terms, parameters.CaseSensitive, parameters.ContextChars) {
-			if item.ID == position.Block && window.start < position.Offset {
-				continue
-			}
-			if len(page.Hits) == limit {
-				page.NextCursor = encode(cursor{Version: 1, Kind: "search", Snapshot: position.Snapshot, Time: item.Time, Block: item.ID, Offset: window.start})
-				return page, nil
-			}
-			ref := reference{Version: 1, SessionID: session.ID, RolloutID: item.RolloutID, HeadID: session.HeadID, EntryID: item.EntryID, Part: item.Part, Start: window.focus.start, End: window.focus.end}
-			page.Hits = append(page.Hits, Hit{SessionID: session.ID, SessionTitle: session.Title,
-				Excerpt: sliceText(item, body, window.start, window.end, ref), MatchCount: window.count})
-		}
-	}
-	return page, rows.Err()
+	// Every visible block has a match. Only the block named by the
+	// cursor may contribute no passage after skipping those already read.
+	query += searchPaths + " ORDER BY time " + order + ",id " + order + " LIMIT ?) " +
+		"SELECT " + textColumns + `,b.folded,ss.session_id,ss.head_id,coalesce(ss.data -> '$.title','""')
+ FROM page_blocks p CROSS JOIN blocks b ON b.id=p.id
+ CROSS JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id
+ JOIN snapshot_sessions ss ON ss.snapshot_id=? AND ss.session_id=p.session_id
+ ORDER BY p.time ` + order + ",p.id " + order
+	args = append(args, position.Snapshot, limit+2, position.Snapshot)
+	return query, args
 }
 
 type span struct{ start, end int }
@@ -234,11 +268,7 @@ type passage struct {
 	count int
 }
 
-func passages(text string, terms []string, caseSensitive bool, width int) []passage {
-	matched := text
-	if !caseSensitive {
-		matched = fold(text)
-	}
+func passages(body []rune, matched string, terms []string, width int) []passage {
 	var found []span
 	for _, term := range terms {
 		length := utf8.RuneCountInString(term)
@@ -261,7 +291,6 @@ func passages(text string, terms []string, caseSensitive bool, width int) []pass
 		return found[i].start < found[j].start
 	})
 	found = slices.Compact(found)
-	body := []rune(text)
 	var windows []passage
 	previousEnd := 0
 	for i := 0; i < len(found); {

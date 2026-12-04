@@ -39,7 +39,7 @@ func PauseSessions(ctx context.Context, tx *persistence.Tx, sessionIDs []string)
 			plan.LastStatus, plan.LastError = "missed", ""
 		}
 		plan.Enabled, plan.NextRunAt, plan.Pending = false, nil, nil
-		if err := tx.Save(ctx, Kind, &plan.Meta, &plan); err != nil {
+		if err := tx.SaveCurrent(ctx, Kind, &plan.Meta, &plan); err != nil {
 			return err
 		}
 	}

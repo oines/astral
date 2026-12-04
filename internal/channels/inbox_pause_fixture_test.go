@@ -29,10 +29,11 @@ func unavailableFixtureWithPending(t *testing.T, pending int) (*testkit.Platform
 	p := testkit.New(t, 0, func(context.Context, int, map[string]any) any { t.Error("workload used a network model"); return nil })
 	s := New(p.Store, p.Harness)
 	b := activeDeliveryChat(t, p, s, false, false)
-	session, err := p.Harness.Core(p.Context, b.SessionID)
+	session, releaseCore, err := p.Harness.Core(p.Context, b.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	// Ordinary readable text, about 1.5 KiB per entry, not opaque provider data.
 	for i := range 40 {
 		text := fmt.Sprintf("Earlier conversation %d: ", i) + strings.Repeat("核对资料日期和统计口径，记录已确认事项及下一步。", 20)

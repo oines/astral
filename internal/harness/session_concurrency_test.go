@@ -35,10 +35,11 @@ func seedConcurrentSession(t *testing.T, f *fixture, id, marker string) View {
 
 func putSessionInsideCompactionReserve(t *testing.T, f *fixture) {
 	t.Helper()
-	session, err := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	view, err := session.InspectContext(f.ctx)
 	if err != nil || view.EstimatedInput < 30000 || session.State().Branch.CompactionID != "" {
 		t.Fatalf("need substantial uncompacted history: tokens=%d err=%v", view.EstimatedInput, err)

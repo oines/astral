@@ -8,16 +8,7 @@ import (
 )
 
 func (s *Service) activeBinding(ctx context.Context, conversationID string) (domain.ConversationBinding, error) {
-	bindings, err := list[domain.ConversationBinding](ctx, s.Store, "bindings")
-	if err != nil {
-		return domain.ConversationBinding{}, err
-	}
-	for _, binding := range bindings {
-		if binding.Enabled && binding.ConversationID == conversationID {
-			return binding, nil
-		}
-	}
-	return domain.ConversationBinding{}, nil
+	return s.Store.ActiveConversationBinding(ctx, conversationID)
 }
 
 // Bind selects an existing unbound Session or creates one for this account's
@@ -272,7 +263,7 @@ func (s *Service) target(ctx context.Context, agentID, sessionID, conversationID
 	if err != nil {
 		return binding, conversation, connection, err
 	}
-	if err := s.authorizeBindingPrivacy(ctx, binding); err != nil {
+	if err := authorizeBindingPrivacy(ctx, s.Store, binding); err != nil {
 		return binding, conversation, connection, err
 	}
 	if connection.AccessMode != "all" && !binding.Enabled {
@@ -300,15 +291,43 @@ func (s *Service) VisibleConnections(ctx context.Context, agentID string) ([]dom
 }
 
 func (s *Service) VisibleConversations(ctx context.Context, agentID string) ([]domain.Conversation, error) {
-	all, err := list[domain.Conversation](ctx, s.Store, "conversations")
+	out := []domain.Conversation{}
+	err := s.Store.View(ctx, func(tx *persistence.ReadTx) error {
+		conversations, err := list[domain.Conversation](ctx, tx, "conversations")
+		if err != nil {
+			return err
+		}
+		connections, err := list[domain.Connection](ctx, tx, "connections")
+		if err != nil {
+			return err
+		}
+		bindings, err := list[domain.ConversationBinding](ctx, tx, "bindings")
+		if err != nil {
+			return err
+		}
+		access := make(map[string]string, len(connections))
+		for _, connection := range connections {
+			if connection.AgentID == agentID && connection.Enabled {
+				access[connection.ID] = connection.AccessMode
+			}
+		}
+		bound := make(map[string]domain.ConversationBinding, len(bindings))
+		for _, binding := range bindings {
+			if binding.Enabled && !bound[binding.ConversationID].Enabled {
+				bound[binding.ConversationID] = binding
+			}
+		}
+		for _, conversation := range conversations {
+			mode, enabled := access[conversation.ConnectionID]
+			binding := bound[conversation.ID]
+			if enabled && (mode == "all" || binding.Enabled) && authorizeBindingPrivacy(ctx, tx, binding) == nil {
+				out = append(out, conversation)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	out := []domain.Conversation{}
-	for _, c := range all {
-		if _, _, _, err := s.target(ctx, agentID, "", c.ID); err == nil {
-			out = append(out, c)
-		}
 	}
 	return out, nil
 }
@@ -318,12 +337,12 @@ func (s *Service) AuthorizeConversation(ctx context.Context, agentID, conversati
 	return err
 }
 
-func (s *Service) authorizeBindingPrivacy(ctx context.Context, binding domain.ConversationBinding) error {
+func authorizeBindingPrivacy(ctx context.Context, reader persistence.SessionAccessReader, binding domain.ConversationBinding) error {
 	if _, scoped := persistence.CurrentSessionScope(ctx); !scoped || !binding.Enabled {
 		return nil
 	}
 	var session domain.Session
-	if err := s.Store.Get(ctx, "sessions", binding.SessionID, &session); err != nil {
+	if err := reader.Get(ctx, "sessions", binding.SessionID, &session); err != nil {
 		return err
 	}
 	if err := persistence.CheckSessionAccess(ctx, session); err != nil {
@@ -357,7 +376,7 @@ func (s *Service) ResolveForAgent(ctx context.Context, agentID, connectionID, ex
 	if err != nil {
 		return domain.Conversation{}, err
 	}
-	if err := s.authorizeBindingPrivacy(ctx, bound); err != nil {
+	if err := authorizeBindingPrivacy(ctx, s.Store, bound); err != nil {
 		return domain.Conversation{}, err
 	}
 	if connection.AccessMode != "all" {

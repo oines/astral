@@ -57,6 +57,14 @@ func fixtureProviderRequestError(ctx context.Context, closing bool, err error) e
 	return err
 }
 
+func (s *Service) open(ctx context.Context, id string) (*runtime, error) {
+	r, err := s.openAcquired(ctx, id)
+	if err == nil {
+		r.releaseRuntime()
+	}
+	return r, err
+}
+
 func newFixture(t *testing.T, computerCount int, generate func(context.Context, int, map[string]any) any) *fixture {
 	t.Helper()
 	// Bound the complete integration scenario, including setup and recovery,
@@ -322,7 +330,8 @@ func TestSessionImagesRemainSelfContainedAcrossDeletionReopenAndFork(t *testing.
 	// This is the original explicit user upload, not an extra image copy made
 	// while freezing, replaying or forking the image-bearing conversation.
 	assertToolImageFileCount(t, f, 1)
-	coreSession, _ := f.service.Core(f.ctx, child.ID)
+	coreSession, releaseCore, _ := f.service.Core(f.ctx, child.ID)
+	defer releaseCore()
 	page, err := coreSession.Attempts().Scan(f.ctx, sessions.AttemptQuery{MaxBytes: 128 << 20})
 	if err != nil {
 		t.Fatal(err)
@@ -545,10 +554,11 @@ func TestInterruptedWorkWithoutQueueCanContinueAfterRestart(t *testing.T) {
 
 func TestEditPendingACPInputKeepsItsSourceAndClient(t *testing.T) {
 	f := newFixture(t, 0, func(context.Context, int, map[string]any) any { return textReply("done") })
-	session, err := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	const inputID = "queued-acp"
 	message := messages.ACP(inputID, "old text", "Owner", "Editor & QA", time.Now(), nil)
 	if _, err = session.FollowUp(f.ctx, sessions.Input{ID: inputID, Message: message}); err != nil {
@@ -611,10 +621,11 @@ func TestEditedQueueRetainsFrozenImageAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.idle(t, f.session.ID)
-	coreSession, err := f.service.Core(f.ctx, f.session.ID)
+	coreSession, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	before, err := coreSession.LookupInput(f.ctx, "b")
 	if err != nil {
 		t.Fatal(err)
@@ -637,10 +648,12 @@ func TestEditedQueueRetainsFrozenImageAcrossRestart(t *testing.T) {
 	if err != nil || len(view.Pending) != 2 || view.Pending[0].ID != "b" || view.Pending[0].Metadata.DisplayText != edited || view.Pending[1].ID != "a" {
 		t.Fatalf("queue not restored: %+v %v", view.Pending, err)
 	}
-	coreSession, err = f.service.Core(f.ctx, f.session.ID)
+	var releaseCore2 func()
+	coreSession, releaseCore2, err = f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore2()
 	after, err := coreSession.LookupInput(f.ctx, "b")
 	if err != nil || before.Digest != after.Digest || !before.AcceptedAt.Equal(after.AcceptedAt) || !bytes.Equal(encode(before.Message.Content[1:]), encode(after.Message.Content[1:])) {
 		t.Fatalf("edit changed frozen attachment or identity: %v", err)

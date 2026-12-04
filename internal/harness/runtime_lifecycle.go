@@ -133,9 +133,10 @@ func (r *runtime) storageBusy() bool {
 // Snapshot returns an already initialized runtime's consistent execution view.
 // It is safe inside WithSession: it does not reacquire the admission lock.
 func (s *Service) Snapshot(ctx context.Context, id string) (core.SessionSnapshot, error) {
-	r, err := s.open(ctx, id)
+	r, err := s.openAcquired(ctx, id)
 	if err != nil {
 		return core.SessionSnapshot{}, err
 	}
+	defer r.releaseRuntime()
 	return r.snapshot()
 }

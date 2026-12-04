@@ -84,7 +84,7 @@ func Open(directory string) (*Store, error) {
 	uri := migrationURI(path, runtime.GOOS)
 	uri.RawQuery = url.Values{
 		"_txlock": {"immediate"},
-		"_pragma": {"busy_timeout(5000)", "synchronous(FULL)", "foreign_keys(ON)"},
+		"_pragma": {"busy_timeout(5000)", "synchronous(FULL)", "foreign_keys(ON)", "cache_size(-2048)"},
 	}.Encode()
 	writeDB, err := sql.Open("sqlite", uri.String())
 	if err != nil {
@@ -135,13 +135,14 @@ func Open(directory string) (*Store, error) {
 	if err = os.Chmod(path, 0600); err != nil {
 		return fail(err)
 	}
-	uri.RawQuery = url.Values{"mode": {"ro"}, "_pragma": {"busy_timeout(5000)"}}.Encode()
+	uri.RawQuery = url.Values{"mode": {"ro"}, "_pragma": {"busy_timeout(5000)", "cache_size(-2048)"}}.Encode()
 	readDB, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return fail(err)
 	}
 	readDB.SetMaxOpenConns(4)
-	readDB.SetMaxIdleConns(4)
+	readDB.SetMaxIdleConns(1)
+	readDB.SetConnMaxIdleTime(3 * time.Minute)
 	if err := readDB.Ping(); err != nil {
 		_ = readDB.Close()
 		return fail(err)
@@ -189,11 +190,15 @@ func list(ctx context.Context, r reader, kind string) ([]Record, error) {
 	if err != nil {
 		return nil, err
 	}
+	return readDocuments(rows)
+}
+
+func readDocuments(rows *sql.Rows) ([]Record, error) {
 	defer rows.Close()
 	result := []Record{}
 	for rows.Next() {
 		var value Record
-		if err = rows.Scan(&value.ID, &value.Revision, &value.Data); err != nil {
+		if err := rows.Scan(&value.ID, &value.Revision, &value.Data); err != nil {
 			return nil, err
 		}
 		result = append(result, value)
@@ -264,6 +269,17 @@ func (tx *Tx) Get(ctx context.Context, kind, id string, target any) error {
 }
 func (tx *Tx) List(ctx context.Context, kind string) ([]Record, error) { return list(ctx, tx.tx, kind) }
 func (tx *Tx) Save(ctx context.Context, kind string, meta *domain.Meta, value any) error {
+	return tx.save(ctx, kind, meta, value, true)
+}
+
+// SaveCurrent updates a document and its optimistic revision without appending
+// another historical copy. Only callers with no consumers of prior revisions
+// should use it. Existing revisions remain available for retention and purge.
+func (tx *Tx) SaveCurrent(ctx context.Context, kind string, meta *domain.Meta, value any) error {
+	return tx.save(ctx, kind, meta, value, false)
+}
+
+func (tx *Tx) save(ctx context.Context, kind string, meta *domain.Meta, value any, retainRevision bool) error {
 	if meta.ID == "" {
 		return domain.Invalid("record ID is required")
 	}
@@ -316,13 +332,16 @@ func (tx *Tx) Save(ctx context.Context, kind string, meta *domain.Meta, value an
 		*meta = previous
 		return domain.Conflict("this record changed; reload it before saving")
 	}
-	if _, err = tx.execKey(ctx, ChangeKey{Kind: kind, ID: meta.ID}, "INSERT INTO versions(kind,id,revision,data) VALUES(?,?,?,?)", kind, meta.ID, meta.Revision, data); err != nil {
-		*meta = previous
-		return err
+	if retainRevision {
+		if _, err = tx.execKey(ctx, ChangeKey{Kind: kind, ID: meta.ID}, "INSERT INTO versions(kind,id,revision,data) VALUES(?,?,?,?)", kind, meta.ID, meta.Revision, data); err != nil {
+			*meta = previous
+			return err
+		}
 	}
 	tx.undo = append(tx.undo, func() { *meta = previous })
 	return nil
 }
+
 func (s *Store) Save(ctx context.Context, kind string, meta *domain.Meta, value any) error {
 	previous := *meta
 	err := s.Update(ctx, func(tx *Tx) error { return tx.Save(ctx, kind, meta, value) })
@@ -330,6 +349,11 @@ func (s *Store) Save(ctx context.Context, kind string, meta *domain.Meta, value 
 		*meta = previous
 	}
 	return err
+}
+
+// SaveCurrent is the one-document form of Tx.SaveCurrent.
+func (s *Store) SaveCurrent(ctx context.Context, kind string, meta *domain.Meta, value any) error {
+	return s.Update(ctx, func(tx *Tx) error { return tx.SaveCurrent(ctx, kind, meta, value) })
 }
 func (tx *Tx) Delete(ctx context.Context, kind, id string, revision int64) error {
 	result, err := tx.execKey(ctx, ChangeKey{Kind: kind, ID: id}, "DELETE FROM documents WHERE kind=? AND id=? AND revision=?", kind, id, revision)
@@ -552,11 +576,17 @@ func (s *Store) MessageAttachment(ctx context.Context, conversation, messageID, 
 	// A received same-chat reply can carry source attachment metadata even if
 	// the original message predates our archive. It remains a quoted reference,
 	// never a fabricated message or an attachment owned by the reply itself.
-	err := s.readDB.QueryRowContext(ctx, `SELECT value FROM (
-SELECT o.sequence,a.value FROM observations o,json_each(o.payload,'$.attachments') a WHERE o.conversation_id=? AND json_extract(o.payload,'$.message_id')=? AND json_extract(a.value,'$.ref')=?
-UNION ALL
-SELECT o.sequence,a.value FROM observations o,json_each(o.payload,'$.reply_attachments') a WHERE o.conversation_id=? AND json_extract(o.payload,'$.reply_id')=? AND json_extract(a.value,'$.ref')=?
-) ORDER BY sequence DESC LIMIT 1`, conversation, messageID, ref, conversation, messageID, ref).Scan(&raw)
+	err := s.readDB.QueryRowContext(ctx, `WITH own AS MATERIALIZED (
+	SELECT o.sequence,a.value FROM observations o,json_each(o.payload,'$.attachments') a
+	WHERE o.conversation_id=? AND json_extract(o.payload,'$.message_id')=? AND json_extract(a.value,'$.ref')=?
+	ORDER BY o.sequence DESC LIMIT 1
+), reply AS (
+	SELECT a.value FROM observations o,json_each(o.payload,'$.reply_attachments') a
+	WHERE o.conversation_id=? AND o.sequence>coalesce((SELECT sequence FROM own),0)
+	AND json_extract(o.payload,'$.reply_id')=? AND json_extract(a.value,'$.ref')=?
+	ORDER BY o.sequence DESC LIMIT 1
+)
+SELECT value FROM reply UNION ALL SELECT value FROM own LIMIT 1`, conversation, messageID, ref, conversation, messageID, ref).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return attachment, domain.Missing("attachment", ref)
 	}

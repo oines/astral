@@ -45,6 +45,10 @@ export function useTranscriptScroll(options: Options) {
     const owner = el.querySelector<HTMLElement>(`[data-scroll-anchor="${CSS.escape(saved.key)}"]`)
     return saved.node === undefined ? owner : owner?.querySelector<HTMLElement>(`[data-node-index="${CSS.escape(saved.node)}"]`) ?? owner
   }
+  function setOverflowAnchor(el: HTMLElement, manual: boolean) {
+    const wanted = manual ? 'none' : 'auto'
+    if (el.style.overflowAnchor !== wanted) el.style.overflowAnchor = wanted
+  }
   function captureAnchor(settled = false) {
     const el = options.scroller.value
     if (!active || !el?.clientHeight) return
@@ -55,8 +59,13 @@ export function useTranscriptScroll(options: Options) {
     // Browsers suppress native anchoring at scrollTop=0. Choose one owner
     // before the prepend, then return control after the correction leaves zero.
     manualAnchor = !nativeAnchor || current.top <= 1
-    el.style.overflowAnchor = manualAnchor ? 'none' : 'auto'
     const bounds = el.getBoundingClientRect()
+    if (anchor?.element.isConnected && anchor.metrics.top === current.top && anchor.metrics.width === current.width
+      && anchor.metrics.viewport === current.viewport && Math.abs(anchor.element.getBoundingClientRect().top - bounds.top - anchor.offset) < .5) {
+      anchor.metrics = current
+      setOverflowAnchor(el, manualAnchor)
+      return
+    }
     const body = options.content.value?.getBoundingClientRect() ?? bounds
     const left = Math.max(bounds.left, body.left)
     const right = Math.min(bounds.right, body.right)
@@ -71,9 +80,11 @@ export function useTranscriptScroll(options: Options) {
         const owner = target?.closest<HTMLElement>('[data-scroll-anchor]')
         if (!target || !owner) continue
         anchor = { element: target, key: owner.dataset.scrollAnchor!, node: target.dataset.nodeIndex, offset: target.getBoundingClientRect().top - bounds.top, metrics: current }
+        setOverflowAnchor(el, manualAnchor)
         return
       }
     }
+    setOverflowAnchor(el, manualAnchor)
   }
   function restoreFallback(el: HTMLElement, reflowed = false) {
     if (!anchor) return
@@ -133,13 +144,12 @@ export function useTranscriptScroll(options: Options) {
       if (el.scrollHeight - el.clientHeight - el.scrollTop > .5) el.scrollTop = el.scrollHeight
       measure(el, true)
       anchor = undefined
-      el.style.overflowAnchor = 'none'
+      setOverflowAnchor(el, true)
     } else {
       const reflowed = anchor && (anchor.metrics.width !== el.clientWidth || anchor.metrics.viewport !== el.clientHeight)
       if (reflowed) {
         // Width/viewport changes can suppress native anchoring too. Restore
         // the measured paragraph once, without adding any native movement.
-        el.style.overflowAnchor = 'none'
         restoreFallback(el, true)
       } else if (manualAnchor) restoreFallback(el)
       measure(el)

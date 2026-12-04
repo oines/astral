@@ -133,26 +133,38 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 	if err != nil {
 		return out, err
 	}
+	bySession := make(map[string]domain.Session, len(sessions))
+	for _, session := range sessions {
+		if session.Deletion == nil {
+			bySession[session.ID] = session
+		}
+	}
+	conversationIDs := make(map[string]bool, len(conversations))
+	for _, conversation := range conversations {
+		conversationIDs[conversation.ID] = true
+	}
 	s.mu.Lock()
 	out.Estimate, out.Reclaim = s.estimate, s.reclaim
 	cache := make(map[string]sessionEstimate, len(s.cache))
 	for k, v := range s.cache {
-		cache[k] = v
+		if _, exists := bySession[k]; exists {
+			cache[k] = v
+		} else {
+			delete(s.cache, k)
+		}
 	}
 	archives := make(map[string]persistence.ArchiveInfo, len(s.archives))
 	for k, v := range s.archives {
-		archives[k] = v
+		if conversationIDs[k] {
+			archives[k] = v
+		} else {
+			delete(s.archives, k)
+		}
 	}
 	s.mu.Unlock()
 	retentions := map[string]int{}
 	for _, policy := range policies {
 		retentions[policy.ID] = policy.RetentionDays
-	}
-	bySession := map[string]domain.Session{}
-	for _, v := range sessions {
-		if v.Deletion == nil {
-			bySession[v.ID] = v
-		}
 	}
 	// Delegation belongs to the ordinary root Session even when descendants
 	// start independent Rollouts. Fork provenance is a separate relationship.

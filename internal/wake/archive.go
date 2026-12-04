@@ -81,6 +81,7 @@ func (s *Service) InvalidateSessions(ids []string) {
 	for _, id := range ids {
 		selected[id] = true
 	}
+	s.flowGate.Lock()
 	s.mu.Lock()
 	for id := range selected {
 		s.discardFlowLocked(id)
@@ -96,6 +97,7 @@ func (s *Service) InvalidateSessions(ids []string) {
 		}
 	}
 	s.mu.Unlock()
+	s.flowGate.Unlock()
 	s.configurationChanged()
 }
 

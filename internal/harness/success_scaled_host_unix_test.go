@@ -416,10 +416,12 @@ func TestHostSuccessScaledContext(t *testing.T) {
 	openStart, openCPU := time.Now(), successScaledHostCPU(t)
 	f.service = New(f.store, f.coreStore, bridge, f.hub)
 	f.service.RuntimeID = "scaled-host-benchmark"
-	session, err = f.service.Core(f.ctx, f.session.ID)
+	var releaseCore func()
+	session, releaseCore, err = f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	coldOpenNS, coldOpenCPUNS := time.Since(openStart).Nanoseconds(), successScaledHostCPU(t)-openCPU
 	stateBefore := session.Snapshot().State
 	sub := session.Subscribe(512)

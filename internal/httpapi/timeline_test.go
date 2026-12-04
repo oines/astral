@@ -17,6 +17,11 @@ import (
 	"github.com/oines/astral/internal/testkit"
 )
 
+func timelineEntry(entry core.Entry) core.Entry {
+	entry, _ = timelineProjection(entry)
+	return entry
+}
+
 func TestTimelineProjectionIncludesCompleteToolDetails(t *testing.T) {
 	original := core.Entry{ID: "tool", Kind: core.EntryToolResult, Tool: &core.ToolRecord{Invocation: core.Invocation{Call: core.ToolCall{Name: "exec_command", Arguments: json.RawMessage(`{"cmd":"echo ok","large":"` + strings.Repeat("x", 10000) + `"}`)}}, Result: &core.ToolResult{Outcome: core.OutcomeSucceeded, Content: core.Text(strings.Repeat("output", 10000)), Details: json.RawMessage(`{"output":"large"}`)}}}
 	projected := timelineEntry(original)
@@ -49,8 +54,8 @@ func TestTimelineExternalBatchKeepsDisplayAndSourceButHidesInternalDriver(t *tes
 		Role: core.RoleUser, ContextKind: "external.events", Content: core.Text("trusted model notice and escaped external payload"),
 		Metadata: json.RawMessage(`{"source":"external","display_text":"[Game events · Example Computer] Player joined","external":{"title":"Game events","sources":[{"computer_id":"computer_example","computer_name":"Example Computer","notes":"/opt/example/listener.py"}]}}`),
 	}}
-	projected := timelineEntry(original)
-	if projected.Message == nil || timelineUnit(projected) != "message:external-batch" {
+	projected, unit := timelineProjection(original)
+	if projected.Message == nil || unit != "message:external-batch" {
 		t.Fatal("actual external event batch disappeared from the visible timeline")
 	}
 	if projected.Message.Content[0].Text != "" || !strings.Contains(string(projected.Message.Metadata), "Player joined") || !strings.Contains(string(projected.Message.Metadata), "/opt/example/listener.py") {
@@ -58,7 +63,7 @@ func TestTimelineExternalBatchKeepsDisplayAndSourceButHidesInternalDriver(t *tes
 	}
 	original.Message.ContextKind = "external.wakeup"
 	original.Kind = core.EntryMessage
-	if projected := timelineEntry(original); projected.Message != nil || timelineUnit(projected) != "" {
+	if projected, unit := timelineProjection(original); projected.Message != nil || unit != "" {
 		t.Fatal("internal external-event driver appeared as another message")
 	}
 }
@@ -119,8 +124,8 @@ func TestTimelineProjectionRemovesOpaquePayloadWithoutMutatingSource(t *testing.
 	if original.Tool.Invocation.Binding == nil || original.Tool.Invocation.Call.Metadata == nil || original.Tool.Result.Content[0].Metadata == nil || original.Tool.Result.Content[1].Data == nil || original.Tool.Result.Content[1].URL == "" {
 		t.Fatal("timeline projection mutated the stored record")
 	}
-	file := timelineEntry(core.Entry{ID: "file", Kind: core.EntryMessage, Message: &core.Message{Role: core.RoleUser, Metadata: json.RawMessage(`{"display_text":"","files":[{"id":"file"}]}`), Content: core.Text("model envelope")}})
-	if timelineUnit(file) != "message:file" {
+	_, unit := timelineProjection(core.Entry{ID: "file", Kind: core.EntryMessage, Message: &core.Message{Role: core.RoleUser, Metadata: json.RawMessage(`{"display_text":"","files":[{"id":"file"}]}`), Content: core.Text("model envelope")}})
+	if unit != "message:file" {
 		t.Fatal("file-only input disappeared from the visible timeline budget")
 	}
 }
@@ -275,10 +280,11 @@ func TestTimelineLargeTextIsNotCutAtByteBoundary(t *testing.T) {
 func TestSnapshotWatermarkDoesNotSkipCommitsObservedByLaterView(t *testing.T) {
 	p := testkit.New(t, 0, func(context.Context, int, map[string]any) any { return testkit.Text("answer") })
 	api, _ := apiFixture(t, p)
-	session, err := p.Harness.Core(p.Context, p.Session.ID)
+	session, releaseCore, err := p.Harness.Core(p.Context, p.Session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	subscription := session.Subscribe(256)
 	defer subscription.Close()
 	before := session.Snapshot().EventSequence
@@ -342,8 +348,10 @@ func TestEventsRetainCommitWhileSnapshotPagesAreBeingRead(t *testing.T) {
 	p := testkit.New(t, 0, func(context.Context, int, map[string]any) any { return testkit.Text("during snapshot") })
 	_, server := apiFixture(t, p)
 	// Open Core before replacing the API's Store reference.
-	if _, err := p.Harness.Core(p.Context, p.Session.ID); err != nil {
+	if _, releaseCore, err := p.Harness.Core(p.Context, p.Session.ID); err != nil {
 		t.Fatal(err)
+	} else {
+		releaseCore()
 	}
 	release := make(chan struct{})
 	held := &heldTimelineStore{Store: p.CoreStore, read: make(chan struct{}, 2), release: release}
@@ -472,7 +480,7 @@ func TestTimelineForkKeepsInheritedHistoryAndCurrentWriterTrace(t *testing.T) {
 }
 
 func TestTimelineCompactionFileBindingAndPlatformMetadata(t *testing.T) {
-	compaction := timelineEntry(core.Entry{
+	compaction, unit := timelineProjection(core.Entry{
 		ID:   "cmp-1",
 		Kind: core.EntryCompaction,
 		Compaction: &core.CompactionRecord{
@@ -482,7 +490,7 @@ func TestTimelineCompactionFileBindingAndPlatformMetadata(t *testing.T) {
 			InputTokens:  90000,
 		},
 	})
-	if compaction.Compaction == nil || compaction.Compaction.Summary != "Condensed earlier turns." || compaction.Compaction.Instructions != "Keep API decisions." || compaction.Compaction.ModelID != "" || timelineUnit(compaction) != "compaction:cmp-1" {
+	if compaction.Compaction == nil || compaction.Compaction.Summary != "Condensed earlier turns." || compaction.Compaction.Instructions != "Keep API decisions." || compaction.Compaction.ModelID != "" || unit != "compaction:cmp-1" {
 		t.Fatalf("unexpected compaction projection: %+v", compaction.Compaction)
 	}
 

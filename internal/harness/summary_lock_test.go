@@ -11,8 +11,10 @@ func TestSummaryReadsCommittedSnapshotWhileHostAdmissionIsBlocked(t *testing.T) 
 		t.Error("directory lookup called the model")
 		return nil
 	})
-	if _, err := f.service.Core(f.ctx, f.session.ID); err != nil {
+	if _, releaseCore, err := f.service.Core(f.ctx, f.session.ID); err != nil {
 		t.Fatal(err)
+	} else {
+		releaseCore()
 	}
 	r := f.service.runtimes[f.session.ID]
 	r.mu.Lock()

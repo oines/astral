@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { useNow } from '@vueuse/core'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watchEffect, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, ConfirmPopover, SettingsRow, SettingsSection, Switch, useDelayedPending } from '@astral/ui'
 import { Copy, Pencil, Trash2 } from '@astral/icons'
@@ -16,8 +15,32 @@ import CopyValue from './CopyValue.vue'
 const app = useAppStore()
 const { t, locale } = useI18n()
 const feed = useWakeEndpoints(computed(() => app.activeAgentID), computed(() => app.authorized))
-const now = useNow({ interval: 1000 })
+const now = ref(Date.now())
+const tick = ref(0)
 const endpoints = computed(() => feed.items.value.filter(endpoint => endpoint.agent_id === app.activeAgentID).sort((a, b) => (b.last_received_at || b.created_at).localeCompare(a.last_received_at || a.created_at) || a.id.localeCompare(b.id)))
+const visible = ref(false)
+function activate() { now.value = Date.now(); visible.value = true }
+onMounted(activate)
+onActivated(activate)
+onDeactivated(() => { visible.value = false })
+onBeforeUnmount(() => { visible.value = false })
+watchEffect(cleanup => {
+  if (!visible.value) return
+  void tick.value
+  const current = Date.now()
+  let next = Infinity
+  for (const endpoint of endpoints.value) {
+    const until = Date.parse(endpoint.blocked_until ?? '')
+    if (until > current) next = Math.min(next, until)
+  }
+  if (now.value !== current && endpoints.value.some(endpoint => wakeBlocked(endpoint, now.value) !== wakeBlocked(endpoint, current))) {
+    now.value = current
+  }
+  if (Number.isFinite(next)) {
+    const timer = setTimeout(() => { tick.value++ }, Math.min(next - current, 2_147_483_647))
+    cleanup(() => clearTimeout(timer))
+  }
+})
 const editor = ref<WakeEndpoint>()
 const editorElement = ref<HTMLFormElement>()
 const deliveryURL = computed(() => {
@@ -144,7 +167,7 @@ watch(() => app.activeAgentID, () => { deleting.value = '' })
         </RouterLink>
         <small v-if="!endpoint.enabled">{{ t('wakePaused') }}</small>
         <small v-if="archivedSessions.has(endpoint.session_id)">{{ t('automationArchivedTarget') }}</small>
-        <small v-else-if="wakeBlocked(endpoint, now.getTime())">{{ t('wakeBlocked', { time: formatTime(endpoint.blocked_until) }) }}</small>
+        <small v-else-if="wakeBlocked(endpoint, now)">{{ t('wakeBlocked', { time: formatTime(endpoint.blocked_until) }) }}</small>
         <small v-if="endpoint.last_received_at">{{ t('wakeLast', { time: formatTime(endpoint.last_received_at) }) }}</small>
         <small
           v-if="endpoint.last_error"

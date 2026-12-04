@@ -42,6 +42,66 @@ func (s *Service) cycle(ctx context.Context) time.Duration {
 	return s.dispatchDue(ctx, nil, math.MaxInt, func(id string) { s.dispatch(ctx, id) })
 }
 
+func TestAcceptKeepsEndpointReadsAvailableWhileWaitingForWriter(t *testing.T) {
+	f := manualWorkerFixture(t, nil)
+	endpoint := f.create(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	staged, commit := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(commit) })
+	defer release()
+	written := make(chan error, 1)
+	go func() {
+		written <- f.store.Update(ctx, func(*persistence.Tx) error {
+			close(staged)
+			<-commit
+			return nil
+		})
+	}()
+	select {
+	case <-staged:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	accepted := make(chan error, 1)
+	go func() {
+		_, err := f.s.Accept(ctx, endpoint.ComputerID, endpoint.ID, Event{EventID: "writer-overlap", Text: "event"})
+		accepted <- err
+	}()
+	for {
+		unlock, available := f.s.flowLocks.TryLock(endpoint.SessionID)
+		if !available {
+			break
+		}
+		unlock()
+		select {
+		case <-ctx.Done():
+			t.Fatal("event never reached its flow lock")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	checked := make(chan error, 1)
+	go func() {
+		_, err := f.s.Check(ctx, endpoint.ComputerID, endpoint.ID)
+		checked <- err
+	}()
+	select {
+	case err := <-checked:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the waiting SQLite write blocked checking the endpoint")
+	}
+	release()
+	if err := <-written; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-accepted; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWorkerDispatchesDifferentSessionsDuringDeliveryAndWaitsOnClose(t *testing.T) {
 	const blockedSessionID = "session_root"
 	started := make(chan Batch, wakeDispatchLimit)
@@ -459,11 +519,10 @@ func TestWorkerStopClearsRetryAndInvalidatesReturningCallback(t *testing.T) {
 			f.s.mu.Lock()
 			_, retry := f.s.retry[e.SessionID]
 			_, dirty := f.s.dirty[e.SessionID]
-			flow := f.s.flows[e.SessionID]
-			pending := flow != nil && (flow.Inflight != nil || len(flow.Buffer) > 0)
+			_, flow := f.s.flows[e.SessionID]
 			f.s.mu.Unlock()
-			if retry || dirty || pending {
-				t.Fatalf("Stop retained automatic wake work: retry=%v dirty=%v pending=%v", retry, dirty, pending)
+			if retry || dirty || flow {
+				t.Fatalf("Stop retained automatic wake work: retry=%v dirty=%v flow=%v", retry, dirty, flow)
 			}
 			if delay := f.s.cycle(f.ctx); delay != time.Hour {
 				t.Fatalf("Stop left a hot timer: %s", delay)

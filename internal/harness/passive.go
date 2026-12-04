@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"errors"
 
 	core "github.com/oines/astral-core"
 )
@@ -63,6 +64,14 @@ func (r *runtime) cancelPassiveLocked(matches func(*passiveAdmission) bool) {
 	}
 }
 
+func (a *passiveAdmission) inject(input core.Input) (core.InputReceipt, error) {
+	receipt, err := a.session.InjectContext(a.ctx, input)
+	if err != nil {
+		err = errors.Join(err, a.ctx.Err())
+	}
+	return receipt, err
+}
+
 // Caller holds runtime.mu on entry and return. Any follow-on Host mutation
 // must recheck the persisted owner/binding and the captured Core handle.
 func (r *runtime) injectPassiveLocked(ctx context.Context, input core.Input, external bool) (InputReceipt, error) {
@@ -71,7 +80,7 @@ func (r *runtime) injectPassiveLocked(ctx context.Context, input core.Input, ext
 		return InputReceipt{}, err
 	}
 	r.mu.Unlock()
-	receipt, err := admission.session.InjectContext(admission.ctx, input)
+	receipt, err := admission.inject(input)
 	r.mu.Lock()
 	r.finishPassiveLocked(admission)
 	if err == nil {

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,10 +34,11 @@ func (s *Service) UpdatePending(ctx context.Context, id, inputID string, edit Pe
 	if edit.Mode != "" && edit.Mode != "steer" && edit.Mode != "follow_up" {
 		return domain.Invalid("input mode must be steer or follow_up")
 	}
-	r, err := s.openRunnable(ctx, id)
+	r, err := s.openRunnableAcquired(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer r.releaseRuntime()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var message *core.Message
@@ -84,10 +86,11 @@ func (s *Service) UpdatePending(ctx context.Context, id, inputID string, edit Pe
 }
 
 func (s *Service) RemovePending(ctx context.Context, id, inputID string) error {
-	r, err := s.openRunnable(ctx, id)
+	r, err := s.openRunnableAcquired(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer r.releaseRuntime()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.requireRunnable(ctx); err != nil {
@@ -101,10 +104,11 @@ func (s *Service) RemovePending(ctx context.Context, id, inputID string) error {
 }
 
 func (s *Service) MovePending(ctx context.Context, id, inputID, beforeID string) error {
-	r, err := s.openRunnable(ctx, id)
+	r, err := s.openRunnableAcquired(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer r.releaseRuntime()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.requireRunnable(ctx); err != nil {
@@ -178,65 +182,96 @@ func (s *Service) submit(ctx context.Context, id string, input InputRequest, acp
 	if input.Mode != "steer" && input.Mode != "follow_up" {
 		return InputReceipt{}, domain.Invalid("input mode must be steer or follow_up")
 	}
-	r, err := s.openRunnable(ctx, id)
+	r, err := s.openRunnableAcquired(ctx, id)
 	if err != nil {
 		return InputReceipt{}, err
 	}
-	r.mu.Lock()
-	resume := false
-	if err := r.requireRunnable(ctx); err != nil {
-		r.mu.Unlock()
-		return InputReceipt{}, err
-	}
-	defer func() {
-		r.mu.Unlock()
-		if err == nil && resume {
-			err = s.resumeIMSession(ctx, id)
+	defer r.releaseRuntime()
+	prepareOutside := hasInlineImages || len(input.Files) > 0
+	if prepareOutside {
+		release, err := r.preparingInputs.Lock(ctx, input.ID)
+		if err != nil {
+			return InputReceipt{}, err
 		}
-	}()
+		defer release()
+	}
 	var hash string
 	if hasInlineImages {
 		hash = acpImageInputDigest(input, images)
 	} else {
 		hash = digest(input)
 	}
-	if receipt, exists, err := r.existingReceipt(ctx, input.ID, hash); err != nil || exists {
+	r.mu.Lock()
+	resume := false
+	defer func() {
+		r.mu.Unlock()
+		if err == nil && resume {
+			err = s.resumeIMSession(ctx, id)
+		}
+	}()
+	if receipt, exists, err := r.checkSubmitLocked(ctx, input.ID, hash, acp); err != nil || exists {
 		return receipt, err
 	}
-	if acp != nil {
-		snapshot, err := r.snapshot()
-		if err != nil {
+	var computerID string
+	if hasInlineImages {
+		var record domain.Session
+		if err := s.Store.Get(ctx, "sessions", id, &record); err != nil {
 			return InputReceipt{}, err
 		}
-		if snapshot.Running || snapshot.Maintenance || snapshot.State.PendingInputs[core.InputSteer]+snapshot.State.PendingInputs[core.InputFollowUp] != 0 {
-			return InputReceipt{}, domain.Conflict("the Session already has active or queued work")
+		computerID = record.ComputerID
+	}
+	if prepareOutside {
+		r.mu.Unlock()
+	}
+	message, prepareErr := r.prepareSubmitMessage(ctx, input, acp, images)
+	if prepareOutside {
+		r.mu.Lock()
+	}
+	if prepareErr != nil {
+		return InputReceipt{}, prepareErr
+	}
+	if prepareOutside {
+		if receipt, exists, err := r.checkSubmitLocked(ctx, input.ID, hash, acp); err != nil || exists {
+			return receipt, err
 		}
-		if pending, err := s.ModelFallbackPending(ctx, id); err != nil || pending {
-			if err != nil {
+		if hasInlineImages {
+			var record domain.Session
+			if err := s.Store.Get(ctx, "sessions", id, &record); err != nil {
 				return InputReceipt{}, err
 			}
-			return InputReceipt{}, domain.Conflict("the Session is recovering its model connection")
+			if record.ComputerID != computerID {
+				return InputReceipt{}, domain.Conflict("the Session's Computer changed during image preparation")
+			}
 		}
 	}
-	kind := core.InputKind(input.Mode)
+	receipt, err = r.accept(ctx, core.Input{ID: input.ID, Digest: hash, Message: message}, core.InputKind(input.Mode))
+	if err == nil {
+		r.maybeGenerateSessionTitle(input.Text)
+		resume = true
+	}
+	return receipt, err
+}
+
+func (r *runtime) prepareSubmitMessage(ctx context.Context, input InputRequest, acp *acpPromptAdmission, images []ACPImage) (core.Message, error) {
+	s, id := r.service, r.id
 	files := make([]domain.FileRef, 0, len(input.Files))
 	for _, uri := range input.Files {
 		file, err := s.Files.Get(ctx, r.agentID, uri)
 		if err != nil {
-			return InputReceipt{}, err
+			return core.Message{}, err
 		}
 		files = append(files, file)
 	}
 	location, err := s.Timezone.Location(ctx)
 	if err != nil {
-		return InputReceipt{}, err
+		return core.Message{}, err
 	}
 	at := time.Now().In(location)
 	var frozen map[string]core.Content
-	if hasInlineImages {
+	if len(images) > 0 {
 		uploaded, prepared, err := r.uploadACPImages(ctx, images)
 		if err != nil {
-			return InputReceipt{}, err
+			return core.Message{}, err
 		}
 		files, frozen = append(files, uploaded...), prepared
 	}
@@ -246,22 +281,43 @@ func (s *Service) submit(ctx context.Context, id string, input InputRequest, acp
 	} else {
 		message = messages.Web(input.ID, input.Text, "Owner", at, files)
 	}
-	if hasInlineImages {
+	if len(images) > 0 {
 		for i, part := range message.Content {
 			if image, ok := frozen[part.URL]; ok {
 				message.Content[i] = image
 			}
 		}
 	}
-	if err = s.Files.FreezeImages(ctx, r.agentID, id, &message); err != nil {
-		return InputReceipt{}, err
+	if err := s.Files.FreezeImages(ctx, r.agentID, id, &message); err != nil {
+		return core.Message{}, err
 	}
-	receipt, err = r.accept(ctx, core.Input{ID: input.ID, Digest: hash, Message: message}, kind)
-	if err == nil {
-		r.maybeGenerateSessionTitle(input.Text)
-		resume = true
+	return message, nil
+}
+
+func (r *runtime) checkSubmitLocked(ctx context.Context, inputID, hash string, acp *acpPromptAdmission) (InputReceipt, bool, error) {
+	if err := r.requireRunnable(ctx); err != nil {
+		return InputReceipt{}, false, err
 	}
-	return receipt, err
+	if receipt, exists, err := r.existingReceipt(ctx, inputID, hash); err != nil || exists {
+		return receipt, exists, err
+	}
+	if acp == nil {
+		return InputReceipt{}, false, nil
+	}
+	snapshot, err := r.snapshot()
+	if err != nil {
+		return InputReceipt{}, false, err
+	}
+	if snapshot.Running || snapshot.Maintenance || snapshot.State.PendingInputs[core.InputSteer]+snapshot.State.PendingInputs[core.InputFollowUp] != 0 {
+		return InputReceipt{}, false, domain.Conflict("the Session already has active or queued work")
+	}
+	if pending, err := r.service.ModelFallbackPending(ctx, r.id); err != nil || pending {
+		if err != nil {
+			return InputReceipt{}, false, err
+		}
+		return InputReceipt{}, false, domain.Conflict("the Session is recovering its model connection")
+	}
+	return InputReceipt{}, false, nil
 }
 
 // Deliver keeps idle direct triggers atomic. During a running turn, all IM
@@ -274,71 +330,80 @@ func (s *Service) Deliver(ctx context.Context, id string, observation core.Messa
 	if target.SubagentParentID != "" {
 		return InputReceipt{}, domain.Forbidden("new IM context is only delivered to user-facing root Sessions")
 	}
-	r, err := s.openRunnable(ctx, id)
+	r, err := s.openRunnableAcquired(ctx, id)
 	if err != nil {
 		return InputReceipt{}, err
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err := r.requireRunnable(ctx); err != nil {
-		return InputReceipt{}, err
-	}
-	if len(bindingID) > 0 {
-		var session domain.Session
-		if err = s.Store.Get(ctx, "sessions", id, &session); err != nil {
-			return InputReceipt{}, err
-		}
-		if session.BindingID != bindingID[0] {
-			return InputReceipt{}, domain.Conflict("the inbound binding is no longer active")
-		}
-	}
-
+	defer r.releaseRuntime()
 	var metadata messages.Metadata
 	if err = json.Unmarshal(observation.Metadata, &metadata); err != nil || metadata.EventID == "" {
 		return InputReceipt{}, domain.Invalid("observation needs an event identity")
 	}
-	inputID, kind := metadata.EventID, core.InputContext
+	inputID := metadata.EventID
 	if trigger != nil {
 		inputID += ":trigger"
-		canProbe, probeErr := s.IMCanProbe(ctx, id, r.core.Load())
-		if probeErr != nil {
-			return InputReceipt{}, probeErr
-		}
-		if canProbe {
-			kind = core.InputSteer
-		}
 	}
 	hash := digest(struct {
 		Observation core.Message
 		Trigger     *core.Message
 	}{observation, trigger})
-	if receipt, exists, err := r.existingReceipt(ctx, inputID, hash); err != nil || exists {
+	needsFreeze := slices.ContainsFunc(observation.Content, func(part core.Content) bool {
+		return part.Type == "image" && len(part.Data) == 0
+	})
+	if needsFreeze {
+		release, err := r.preparingInputs.Lock(ctx, inputID)
+		if err != nil {
+			return InputReceipt{}, err
+		}
+		defer release()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	check := func() (InputReceipt, bool, error) {
+		if err := r.requireRunnable(ctx); err != nil {
+			return InputReceipt{}, false, err
+		}
+		if len(bindingID) > 0 {
+			var session domain.Session
+			if err := s.Store.Get(ctx, "sessions", id, &session); err != nil {
+				return InputReceipt{}, false, err
+			}
+			if session.BindingID != bindingID[0] {
+				return InputReceipt{}, false, domain.Conflict("the inbound binding is no longer active")
+			}
+		}
+		return r.existingReceipt(ctx, inputID, hash)
+	}
+	if receipt, exists, err := check(); err != nil || exists {
 		return receipt, err
 	}
-	input := core.Input{ID: inputID, Digest: hash, Contexts: []core.Message{observation}}
-	if kind == core.InputSteer {
-		input.Message = *trigger
-		prior, err := r.core.Load().LookupInput(ctx, metadata.EventID)
-		if err == nil {
-			passiveHash := digest(struct {
-				Observation core.Message
-				Trigger     *core.Message
-			}{Observation: observation})
-			if prior.Digest != passiveHash {
-				return InputReceipt{}, domain.Conflict("referenced observation has different content")
-			}
-			if prior.State != core.InputApplied {
-				return InputReceipt{}, domain.Conflict("referenced observation has not been applied yet")
-			}
-			input.Contexts = nil
-		} else if !errors.Is(err, core.ErrNotFound) {
+	kind, skipObservation, err := r.deliveryKindLocked(ctx, metadata.EventID, observation, trigger)
+	if err != nil {
+		return InputReceipt{}, err
+	}
+	frozen := observation
+	if needsFreeze && !skipObservation {
+		frozen.Content = slices.Clone(observation.Content)
+		r.mu.Unlock()
+		freezeErr := s.Files.FreezeImages(ctx, r.agentID, id, &frozen)
+		r.mu.Lock()
+		if freezeErr != nil {
+			return InputReceipt{}, freezeErr
+		}
+		if receipt, exists, err := check(); err != nil || exists {
+			return receipt, err
+		}
+		kind, skipObservation, err = r.deliveryKindLocked(ctx, metadata.EventID, observation, trigger)
+		if err != nil {
 			return InputReceipt{}, err
 		}
 	}
-	for i := range input.Contexts {
-		if err = s.Files.FreezeImages(ctx, r.agentID, id, &input.Contexts[i]); err != nil {
-			return InputReceipt{}, err
-		}
+	input := core.Input{ID: inputID, Digest: hash}
+	if !skipObservation {
+		input.Contexts = []core.Message{frozen}
+	}
+	if kind == core.InputSteer {
+		input.Message = *trigger
 	}
 	if err := r.watchIMReply(ctx, inputID, metadata, trigger); err != nil {
 		return InputReceipt{}, err
@@ -395,6 +460,35 @@ func (s *Service) Deliver(ctx context.Context, id string, observation core.Messa
 	return receipt, err
 }
 
+func (r *runtime) deliveryKindLocked(ctx context.Context, eventID string, observation core.Message, trigger *core.Message) (core.InputKind, bool, error) {
+	if trigger == nil {
+		return core.InputContext, false, nil
+	}
+	session := r.core.Load()
+	canProbe, err := r.service.IMCanProbe(ctx, r.id, session)
+	if err != nil || !canProbe {
+		return core.InputContext, false, err
+	}
+	prior, err := session.LookupInput(ctx, eventID)
+	if errors.Is(err, core.ErrNotFound) {
+		return core.InputSteer, false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	passiveHash := digest(struct {
+		Observation core.Message
+		Trigger     *core.Message
+	}{Observation: observation})
+	if prior.Digest != passiveHash {
+		return "", false, domain.Conflict("referenced observation has different content")
+	}
+	if prior.State != core.InputApplied {
+		return "", false, domain.Conflict("referenced observation has not been applied yet")
+	}
+	return core.InputSteer, true, nil
+}
+
 type IMWakeup struct {
 	InputID string
 	Message core.Message
@@ -405,10 +499,11 @@ type IMWakeup struct {
 // rather than reconstructing the same history for every recovered message.
 // A busy observation ends the batch so the caller can retain its scan position.
 func (s *Service) WakeObservations(ctx context.Context, id string, inputs []IMWakeup, bindingID string) ([]IMWakeStatus, error) {
-	r, err := s.openRunnable(ctx, id)
+	r, err := s.openRunnableAcquired(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	defer r.releaseRuntime()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var record domain.Session
@@ -537,10 +632,11 @@ func (s *Service) ResumeContext(ctx context.Context, id string) error {
 	if err != nil || state.PendingInputs[core.InputContext] == 0 {
 		return err
 	}
-	r, err := s.openRunnable(ctx, id)
+	r, err := s.openRunnableAcquired(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer r.releaseRuntime()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.requireRunnable(ctx); err != nil {

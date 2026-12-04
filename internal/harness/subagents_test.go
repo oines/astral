@@ -76,10 +76,11 @@ func subagentTestEntries(t *testing.T, f *fixture, id string) []core.Entry {
 
 func subagentTestRequest(t *testing.T, f *fixture, id string) core.Request {
 	t.Helper()
-	session, err := f.service.Core(f.ctx, id)
+	session, releaseCore, err := f.service.Core(f.ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	page, err := session.Attempts().Scan(f.ctx, core.AttemptQuery{Purpose: "generation", Reverse: true, Limit: 1, MaxBytes: 128 << 20})
 	if err != nil || len(page.Attempts) != 1 {
 		t.Fatalf("no generation for %s: %+v %v", id, page, err)
@@ -252,10 +253,11 @@ func TestInheritedSubagentUsesExplicitModelWithoutChangingParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	subagentTestFinished(t, f, child.SessionID)
-	session, err := f.service.Core(f.ctx, child.SessionID)
+	session, releaseCore, err := f.service.Core(f.ctx, child.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	if session.Configuration().Selection.ID != override.ID || !usedOverride.Load() {
 		t.Fatalf("inherited parent selection overrode requested child model: selection=%+v used=%v", session.Configuration().Selection, usedOverride.Load())
 	}
@@ -287,10 +289,11 @@ func TestStopCancelsSubagentSpawnWaitingForTreeLock(t *testing.T) {
 	case <-f.ctx.Done():
 		t.Fatal(f.ctx.Err())
 	}
-	session, err := f.service.Core(f.ctx, child.SessionID)
+	session, releaseCore, err := f.service.Core(f.ctx, child.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	events := session.Subscribe(128)
 	defer events.Close()
 	unlock, err := f.service.treeLocks.Lock(f.ctx, parent.id)

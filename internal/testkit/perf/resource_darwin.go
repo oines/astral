@@ -24,6 +24,7 @@ func readOSResources(value *Sample) {
 		value.IOUnavailable = fmt.Sprintf("unexpected rusage_info_v2 layout: %d bytes, want 160", size)
 		return
 	}
+	//nolint:staticcheck // x/sys has no Go wrapper for proc_pid_rusage.
 	result, _, errno := unix.Syscall6(unix.SYS_PROC_INFO, 9, uintptr(os.Getpid()), 2, 0, uintptr(unsafe.Pointer(&usage)), 0)
 	goruntime.KeepAlive(&usage)
 	if errno != 0 {

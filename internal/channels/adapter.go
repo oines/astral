@@ -101,8 +101,25 @@ type Adapter interface {
 type Factory func(domain.Connection, string, *http.Client) (Adapter, error)
 type Registry map[string]Factory
 
+type adapterDefinition struct {
+	open         Factory
+	capabilities func() Capabilities
+}
+
+var builtInAdapters = map[string]adapterDefinition{
+	"telegram.bot": {NewTelegram, (&telegram{}).Capabilities},
+	"qq.bot":       {NewQQBot, (&qqbot{}).Capabilities},
+	"qq.napcat":    {NewNapCat, (&napcat{}).Capabilities},
+	"weixin.ilink": {NewWeixin, (&weixinAdapter{}).Capabilities},
+	"feishu.bot":   {NewFeishu, (&feishu{}).Capabilities},
+}
+
 func DefaultRegistry() Registry {
-	return Registry{"telegram.bot": NewTelegram, "qq.bot": NewQQBot, "qq.napcat": NewNapCat, "weixin.ilink": NewWeixin, "feishu.bot": NewFeishu}
+	registry := make(Registry, len(builtInAdapters))
+	for name, definition := range builtInAdapters {
+		registry[name] = definition.open
+	}
+	return registry
 }
 
 func stableID(prefix string, values ...string) string {

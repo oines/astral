@@ -47,10 +47,11 @@ func TestBoundWebInputsRespectRequestedMode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			session, err := f.service.Core(f.ctx, f.session.ID)
+			session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer releaseCore()
 			receipt, err := session.LookupInput(f.ctx, input.ID)
 			if err != nil || receipt.Kind != test.kind || receipt.State != core.InputPending {
 				t.Fatalf("bound Web input changed mode or applied early: %+v, %v", receipt, err)

@@ -146,10 +146,11 @@ func TestSystemPromptMatchesCurrentBindingAndExposedTools(t *testing.T) {
 	check("persona updated in a bound Session", f.session.ID, true)
 	f.restart(t)
 	check("reopened bound Session", f.session.ID, true)
-	parent, err := f.service.Core(f.ctx, f.session.ID)
+	parent, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	child, err := f.service.Fork(f.ctx, f.session.ID, parent.Head(), "unbound fork", domain.ID("session"))
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +198,8 @@ func TestPersonaAppliesToNextRequestInEverySessionWithoutContextChanges(t *testi
 	case <-f.ctx.Done():
 		t.Fatal(f.ctx.Err())
 	}
-	session, _ := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, _ := f.service.Core(f.ctx, f.session.ID)
+	defer releaseCore()
 	head := session.Head()
 	savePersona(t, f, updated)
 	expected.Store(updated)
@@ -228,7 +230,9 @@ func TestPersonaAppliesToNextRequestInEverySessionWithoutContextChanges(t *testi
 
 	// Reconstructed requests retain exactly the persona used at the time, even
 	// after the saved field has changed twice and the runtime was reopened.
-	session, _ = f.service.Core(f.ctx, f.session.ID)
+	var releaseCore2 func()
+	session, releaseCore2, _ = f.service.Core(f.ctx, f.session.ID)
+	defer releaseCore2()
 	page, err := session.Attempts().Scan(f.ctx, core.AttemptQuery{Purpose: "generation", Limit: 100})
 	if err != nil {
 		t.Fatal(err)
@@ -261,7 +265,8 @@ func TestPersonaDoesNotReplaceCompactionPromptOrLeakAcrossBots(t *testing.T) {
 	if err := f.service.Compact(f.ctx, f.session.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	session, _ := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, _ := f.service.Core(f.ctx, f.session.ID)
+	defer releaseCore()
 	page, err := session.Attempts().Scan(f.ctx, core.AttemptQuery{Purpose: "compaction", Limit: 1})
 	if err != nil || len(page.Attempts) != 1 {
 		t.Fatalf("missing compaction: %v", err)
@@ -297,10 +302,11 @@ func TestSystemIdentityRefreshesWithoutEnvironmentAndForkUsesOwnID(t *testing.T)
 			t.Fatal(err)
 		}
 		f.idle(t, id)
-		session, err := f.service.Core(f.ctx, id)
+		session, releaseCore, err := f.service.Core(f.ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer releaseCore()
 		page, err := session.Attempts().Scan(f.ctx, core.AttemptQuery{Purpose: "generation", Reverse: true, Limit: 1})
 		if err != nil || len(page.Attempts) != 1 {
 			t.Fatalf("missing attempt: %v", err)
@@ -332,10 +338,11 @@ func TestSystemIdentityRefreshesWithoutEnvironmentAndForkUsesOwnID(t *testing.T)
 	if len(environmentEntries(t, f, f.session.ID)) != len(before) {
 		t.Fatal("Bot rename appended an environment snapshot")
 	}
-	parent, err := f.service.Core(f.ctx, f.session.ID)
+	parent, releaseCore2, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore2()
 	child, err := f.service.Fork(f.ctx, f.session.ID, parent.Head(), "copy", domain.ID("session"))
 	if err != nil {
 		t.Fatal(err)

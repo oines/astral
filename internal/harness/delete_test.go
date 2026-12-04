@@ -194,10 +194,11 @@ func TestPermanentSessionDeletionRequiresArchivedUnboundCurrentRevision(t *testi
 	if err := f.store.Save(f.ctx, "sessions", &record.Meta, &record); err != nil {
 		t.Fatal(err)
 	}
-	selected, err := f.service.Core(f.ctx, record.ID)
+	selected, releaseCore, err := f.service.Core(f.ctx, record.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	if err = selected.SelectModel(f.ctx, core.ModelSelection{ID: "removed-provider"}); err != nil {
 		t.Fatal(err)
 	}

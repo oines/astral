@@ -57,7 +57,8 @@ async function transcript(options: { height?: number; hasMore?: boolean; needsHi
   }
   if (options.rows) for (const row of options.rows) add(row.key, row.top, row.height)
   else for (let y = 0; y < height; y += 100) add(`message-${y}`, y)
-  vi.stubGlobal('document', { elementFromPoint: (_x: number, y: number) => nodes.find(node => y >= 40 + node.top - top && y < 40 + node.top + node.height - top)?.element })
+  const hitTest = vi.fn((_x: number, y: number) => nodes.find(node => y >= 40 + node.top - top && y < 40 + node.top + node.height - top)?.element)
+  vi.stubGlobal('document', { elementFromPoint: hitTest })
   let finishLoad: (loaded: boolean) => void = () => {}
   const pendingLoads: Array<(loaded: boolean) => void> = []
   const loadOlder = vi.fn(() => new Promise<boolean>(resolve => { finishLoad = resolve; pendingLoads.push(resolve) }))
@@ -94,7 +95,7 @@ async function transcript(options: { height?: number; hasMore?: boolean; needsHi
   await nextTick()
   frame()
   writes.length = 0
-  return { el, scroll, scrollTo, sessionID, hasMore, needsHistory, frame, wheel, move, prepend, grow, reflow, writes, nodes, add, loadOlder, pendingLoads, savePosition, finishLoad: (loaded = true) => finishLoad(loaded) }
+  return { el, scroll, scrollTo, sessionID, hasMore, needsHistory, frame, wheel, move, prepend, grow, reflow, writes, nodes, add, loadOlder, pendingLoads, savePosition, hitTest, finishLoad: (loaded = true) => finishLoad(loaded) }
 }
 
 describe('filling the readable history window', () => {
@@ -250,6 +251,17 @@ describe('transcript history scroll anchoring', () => {
     t.frame()
     expect(t.el.scrollTop).toBe(3000)
     expect(t.el.style.overflowAnchor).toBe('auto')
+  })
+
+  it('keeps a stationary reading anchor when only the tail grows', async () => {
+    const t = await transcript({ savedTop: 400, hasMore: false })
+    t.hitTest.mockClear()
+    for (let index = 0; index < 5; index++) {
+      t.grow(60)
+      t.frame()
+    }
+    expect(t.el.scrollTop).toBe(400)
+    expect(t.hitTest).not.toHaveBeenCalled()
   })
 
   it.each([false, true])('keeps the visible paragraph on width changes even if native correction is %s', async nativeCorrected => {

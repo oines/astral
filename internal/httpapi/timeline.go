@@ -12,10 +12,10 @@ import (
 	"github.com/oines/astral/internal/gateway"
 )
 
-// timelineEntry owns its presentation slices. Already-loaded execution details
+// timelineProjection owns its presentation slices. Already-loaded execution details
 // are complete: expanding them requires no second network request. Provider
 // protocol data and image bytes remain outside the transcript response.
-func timelineEntry(entry core.Entry) core.Entry {
+func timelineProjection(entry core.Entry) (core.Entry, string) {
 	entry.Created = nil
 	entry.Configuration = nil
 	entry.Input = nil
@@ -26,6 +26,7 @@ func timelineEntry(entry core.Entry) core.Entry {
 		}
 	}
 	entry.Approval = nil
+	var visibleMetadata map[string]json.RawMessage
 	if entry.Message != nil {
 		message := *entry.Message
 		var metadata map[string]json.RawMessage
@@ -45,7 +46,7 @@ func timelineEntry(entry core.Entry) core.Entry {
 			entry.Message = nil
 		} else {
 			message.Content = timelineContent(message.Content)
-			visibleMetadata := map[string]json.RawMessage{}
+			visibleMetadata = map[string]json.RawMessage{}
 			for _, key := range []string{"source", "platform", "display_text", "files", "sender", "schedule", "external", "accepted_at"} {
 				if value, ok := metadata[key]; ok {
 					visibleMetadata[key] = value
@@ -82,7 +83,7 @@ func timelineEntry(entry core.Entry) core.Entry {
 		}
 		entry.Tool = &tool
 	}
-	return entry
+	return entry, visibleTimelineUnit(entry, visibleMetadata)
 }
 
 // Historical IM documents can have a platform filename but no caption or
@@ -173,7 +174,7 @@ func timelineContent(content []core.Content) []core.Content {
 // A visible unit is a message or a tool execution, not an internal input,
 // environment or configuration event. Run facts are retained for terminal state
 // reconciliation without consuming the visible-content budget.
-func timelineUnit(entry core.Entry) string {
+func visibleTimelineUnit(entry core.Entry, metadata map[string]json.RawMessage) string {
 	if entry.Compaction != nil {
 		return "compaction:" + entry.ID
 	}
@@ -189,8 +190,6 @@ func timelineUnit(entry core.Entry) string {
 		if message.IsError || message.Failed() {
 			return ""
 		}
-		var metadata map[string]json.RawMessage
-		_ = json.Unmarshal(message.Metadata, &metadata)
 		var display string
 		_ = json.Unmarshal(metadata["display_text"], &display)
 		var files []json.RawMessage
@@ -207,12 +206,37 @@ func timelineUnit(entry core.Entry) string {
 	return ""
 }
 
-func timelineRelevant(entry core.Entry) bool { return timelineUnit(entry) != "" || entry.Run != nil }
-
 const timelinePageBytes = 8 << 20
 const timelineScanBytes = 64 << 20
 const timelineScanEntries = 1024
 const timelineScanPage = 64
+
+type timelineSizedStore interface {
+	ScanSized(context.Context, string, core.Query) (core.Page, int, error)
+}
+
+func scanTimelinePage(ctx context.Context, store core.Store, rollout string, query core.Query) (core.Page, int, error) {
+	sized, ok := store.(timelineSizedStore)
+	if !ok {
+		page, err := store.Scan(ctx, rollout, query)
+		return page, 0, err
+	}
+	page, entryBytes, err := sized.ScanSized(ctx, rollout, query)
+	if err != nil {
+		return page, 0, err
+	}
+	bytes := entryBytes + len(page.Records)*len(`{"entry":}`)
+	for _, record := range page.Records {
+		if record.Projection != nil {
+			encoded, err := json.Marshal(record.Projection)
+			if err != nil {
+				return core.Page{}, 0, err
+			}
+			bytes += len(`,"projection":`) + len(encoded)
+		}
+	}
+	return page, bytes, nil
+}
 
 // timelineHistory follows exactly the Store's branch path / current-writer trace
 // semantics. Presentation filtering happens while consuming raw pages, so an
@@ -239,23 +263,29 @@ func timelineHistory(ctx context.Context, store core.Store, id, cursor string, l
 	units := map[string]bool{}
 	scanned, rawBytes, responseBytes := 0, 0, 0
 	for {
-		page, err := store.Scan(ctx, state.RolloutID, query)
+		page, pageBytes, err := scanTimelinePage(ctx, store, state.RolloutID, query)
 		if errors.Is(err, core.ErrBudget) {
 			// Preserve a complete single large record, matching the old history API's
 			// maximum record budget. Page bytes are a soft ceiling for this one case.
 			large := query
 			large.Limit = 1
 			large.MaxBytes = 128 << 20
-			page, err = store.Scan(ctx, state.RolloutID, large)
+			page, pageBytes, err = scanTimelinePage(ctx, store, state.RolloutID, large)
 		}
 		if err != nil {
 			return gateway.HistoryPage{}, err
 		}
 		progress := query.Cursor
+		// Most pages fit within the remaining raw budget. The SQLite store
+		// already measured their decoded entries during the read. Re-encode a
+		// record only when a page can cross the boundary or lacks byte counts.
+		countRecords := pageBytes == 0 || pageBytes >= timelineScanBytes-rawBytes
+		if !countRecords {
+			rawBytes += pageBytes
+		}
 		for index, record := range page.Records {
-			entry := timelineEntry(record.Entry)
-			unit := timelineUnit(entry)
-			include := timelineRelevant(entry) && (unit == "" || !units[unit])
+			entry, unit := timelineProjection(record.Entry)
+			include := unit != "" && !units[unit] || unit == "" && entry.Run != nil
 			var encoded []byte
 			if include {
 				encoded, err = json.Marshal(entry)
@@ -270,11 +300,13 @@ func timelineHistory(ctx context.Context, store core.Store, id, cursor string, l
 				}
 			}
 			scanned++
-			raw, err := json.Marshal(record)
-			if err != nil {
-				return gateway.HistoryPage{}, err
+			if countRecords {
+				raw, err := json.Marshal(record)
+				if err != nil {
+					return gateway.HistoryPage{}, err
+				}
+				rawBytes += len(raw)
 			}
-			rawBytes += len(raw)
 			if trace {
 				progress = strconv.FormatUint(record.Entry.Sequence, 10)
 			} else {

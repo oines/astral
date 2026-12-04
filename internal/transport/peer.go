@@ -3,7 +3,7 @@
 package transport
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -19,11 +19,14 @@ import (
 )
 
 const chunkSize = 32 << 10
+const maxFrameSize = 128 << 10
 const window = 8
 const maxCalls = 128
 const heartbeatInterval = 20 * time.Second
 const heartbeatTimeout = 10 * time.Second
 const heartbeatMaxWait = 2 * time.Minute
+
+var frameBuffers = sync.Pool{New: func() any { return new([]byte) }}
 
 var ErrDisconnected = errors.New("computer connection closed")
 
@@ -121,23 +124,33 @@ func (p *Peer) send(value frame) error {
 	if err != nil {
 		return err
 	}
-	p.write.Lock()
-	defer p.write.Unlock()
-	if len(raw) > 128<<10 {
+	if len(raw) > maxFrameSize {
 		return errors.New("computer protocol frame exceeds 128 KiB")
 	}
+	p.write.Lock()
+	defer p.write.Unlock()
 	if err := p.conn.SetWriteDeadline(time.Now().Add(15 * time.Second)); err != nil {
 		return err
 	}
 	defer p.conn.SetWriteDeadline(time.Time{})
-	var prefix [4]byte
-	binary.BigEndian.PutUint32(prefix[:], uint32(len(raw)))
-	if _, err := io.Copy(p.conn, bytes.NewReader(prefix[:])); err != nil {
-		return err
+	buffer := frameBuffers.Get().(*[]byte)
+	defer frameBuffers.Put(buffer)
+	payload := frameBuffer(buffer, 4+len(raw))
+	binary.BigEndian.PutUint32(payload[:4], uint32(len(raw)))
+	copy(payload[4:], raw)
+	n, err := p.conn.Write(payload)
+	if err == nil && n != len(payload) {
+		return io.ErrShortWrite
 	}
-	_, err = io.Copy(p.conn, bytes.NewReader(raw))
 	return err
 }
+func frameBuffer(buffer *[]byte, size int) []byte {
+	if cap(*buffer) < size {
+		*buffer = make([]byte, size)
+	}
+	return (*buffer)[:size]
+}
+
 func (p *Peer) makeStream(id string, incoming bool) (*stream, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -287,21 +300,25 @@ func (p *Peer) handleHeartbeat(f frame) bool {
 func (p *Peer) read() {
 	defer close(p.done)
 	defer func() { p.cancel(ErrDisconnected); _ = p.conn.Close() }()
+	input := bufio.NewReader(p.conn)
 	for {
 		var prefix [4]byte
-		if _, err := io.ReadFull(p.conn, prefix[:]); err != nil {
+		if _, err := io.ReadFull(input, prefix[:]); err != nil {
 			return
 		}
 		size := binary.BigEndian.Uint32(prefix[:])
-		if size == 0 || size > 128<<10 {
+		if size == 0 || size > maxFrameSize {
 			return
 		}
-		raw := make([]byte, int(size))
-		if _, err := io.ReadFull(p.conn, raw); err != nil {
-			return
-		}
+		buffer := frameBuffers.Get().(*[]byte)
+		raw := frameBuffer(buffer, int(size))
+		_, err := io.ReadFull(input, raw)
 		var f frame
-		if json.Unmarshal(raw, &f) != nil || f.ID == "" {
+		if err == nil {
+			err = json.Unmarshal(raw, &f)
+		}
+		frameBuffers.Put(buffer)
+		if err != nil || f.ID == "" {
 			return
 		}
 		if f.Kind == "ping" || f.Kind == "pong" {

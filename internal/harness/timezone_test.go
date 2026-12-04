@@ -35,10 +35,11 @@ func setFixtureTimezone(t *testing.T, f *fixture, name string) {
 
 func timezoneHistory(t *testing.T, f *fixture) map[string][]byte {
 	t.Helper()
-	session, err := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	page, err := session.History().Scan(f.ctx, core.Query{Limit: 1000, MaxBytes: 64 << 20})
 	if err != nil {
 		t.Fatal(err)

@@ -260,6 +260,10 @@ func (m sessionModel) ValidateRequestReadOnly(ctx context.Context, request core.
 	return core.ValidateRequest(ctx, m.Model, request)
 }
 
+func (m sessionModel) CanRecoverRequest(cause error) bool {
+	return modelbridge.CanRecoverModelRequest(m.Model, cause)
+}
+
 func (m sessionModel) RecoverRequest(ctx context.Context, request core.Request, cause error) (core.Request, bool, error) {
 	// Core already isolated the request at its public recovery boundary.
 	if recoverer, ok := m.Model.(core.ModelRequestRecoverer); ok {

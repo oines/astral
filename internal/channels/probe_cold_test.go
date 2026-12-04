@@ -136,10 +136,11 @@ func TestProbeRecoveryChecksWorkBeforeOpeningIdenticalColdFixtures(t *testing.T)
 			})
 			s := New(p.Store, p.Harness)
 			binding := activeDeliveryChat(t, p, s, true, false)
-			session, err := p.Harness.Core(p.Context, binding.SessionID)
+			session, releaseCore, err := p.Harness.Core(p.Context, binding.SessionID)
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer releaseCore()
 			if _, err = session.InjectContext(p.Context, core.Input{ID: "visible-history", Contexts: []core.Message{core.User(strings.Repeat("Already-confirmed conversation context. ", 64))}}); err != nil {
 				t.Fatal(err)
 			}
@@ -194,10 +195,11 @@ func TestProbeRecoveryChecksWorkBeforeOpeningIdenticalColdFixtures(t *testing.T)
 				// The controlled baseline restores the old opening order on the
 				// exact same DB bytes. The subsequent recovery logic is shared.
 				if legacy {
-					current, openErr := fixture.Harness.Core(p.Context, binding.SessionID)
+					current, releaseCore2, openErr := fixture.Harness.Core(p.Context, binding.SessionID)
 					if openErr != nil {
 						t.Fatal(openErr)
 					}
+					defer releaseCore2()
 					if current.State().PendingInputs[core.InputSteer] != 0 {
 						err = fixture.resumeAcceptedProbeSession(p.Context, binding)
 					}
@@ -368,10 +370,11 @@ func TestBusyProbeRecoveryDoesNotReadQueuedOwnerBodies(t *testing.T) {
 		t.Fatal(err)
 	}
 	activeDeliveryWait(t, p.Context, entered, "held local model request")
-	session, err := p.Harness.Core(p.Context, binding.SessionID)
+	session, releaseCore, err := p.Harness.Core(p.Context, binding.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	const body = "Queued owner instructions must not be decoded while this Session is busy. "
 	if _, err = session.Steer(p.Context, core.Input{ID: "large-owner-steer", Message: core.User(strings.Repeat(body, 4096))}); err != nil {
 		t.Fatal(err)

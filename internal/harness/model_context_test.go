@@ -13,10 +13,11 @@ import (
 
 func modelEntries(t *testing.T, f *fixture) []core.Entry {
 	t.Helper()
-	session, err := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	page, err := session.History().Scan(f.ctx, core.Query{Kind: core.EntryContext, Limit: 1000})
 	if err != nil {
 		t.Fatal(err)

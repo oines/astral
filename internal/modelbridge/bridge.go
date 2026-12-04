@@ -589,6 +589,22 @@ func (m *boundModel) PrepareExecution(ctx context.Context, request core.Request)
 	}), nil
 }
 
+// CanRecoverModelRequest preserves legacy recoverers while forwarding an
+// adapter's optional failure filter.
+func CanRecoverModelRequest(model core.Model, cause error) bool {
+	if _, ok := model.(core.ModelRequestRecoverer); !ok {
+		return false
+	}
+	if filter, ok := model.(interface{ CanRecoverRequest(error) bool }); ok {
+		return filter.CanRecoverRequest(cause)
+	}
+	return true
+}
+
+func (m *boundModel) CanRecoverRequest(cause error) bool {
+	return CanRecoverModelRequest(m.adapter, cause)
+}
+
 func (m *boundModel) RecoverRequest(ctx context.Context, req core.Request, cause error) (core.Request, bool, error) {
 	if recoverer, ok := m.adapter.(core.ModelRequestRecoverer); ok {
 		return recoverer.RecoverRequest(ctx, req, cause)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 
@@ -10,11 +10,13 @@ const { t } = useI18n()
 const body = ref<HTMLElement>()
 const expanded = ref(false)
 const collapsible = ref(false)
+// The 24px line height keeps this many characters below the threshold even at
+// one character per line, including the vertical padding and a final newline.
+const needsMeasurement = computed(() => props.text.length >= 13)
 
 function measure() {
-  const el = body.value
-  if (!el) return
-  collapsible.value = el.scrollHeight > MAX_COLLAPSED_HEIGHT + 36
+  const el = needsMeasurement.value ? body.value : undefined
+  collapsible.value = Boolean(el && el.scrollHeight > MAX_COLLAPSED_HEIGHT + 36)
 }
 
 function toggle() {
@@ -22,9 +24,8 @@ function toggle() {
   expanded.value = !expanded.value
 }
 
-useResizeObserver(body, measure)
-onMounted(measure)
-watch(() => props.text, () => { void nextTick(measure) })
+useResizeObserver(() => needsMeasurement.value ? body.value : undefined, measure)
+watch([body, () => props.text], measure, { flush: 'post' })
 </script>
 <template>
   <div
