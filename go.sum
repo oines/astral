@@ -59,6 +59,8 @@ github.com/oines/astral-core v0.0.0-20261122045242-953717082ea6 h1:WhHkagAWYh/54
 github.com/oines/astral-core v0.0.0-20261122045242-953717082ea6/go.mod h1:JmuaJ0nTvTlNcA9Fw/uNOBocO8t1W7k4Bj7bE+gLHXQ=
 github.com/oines/astral-core v0.0.0-20261202055729-1d3a14086ef4 h1:HDyUo1S5SvRmKhPjQv3ZQhiqyKbuitMKpflnNFYbbco=
 github.com/oines/astral-core v0.0.0-20261202055729-1d3a14086ef4/go.mod h1:JmuaJ0nTvTlNcA9Fw/uNOBocO8t1W7k4Bj7bE+gLHXQ=
+github.com/oines/astral-core v0.0.0-20261204031217-400c3ddf1e58 h1:Pb2uOEo8Wa7q4iGnYCVrU2snOSHUsDCtUIfHrYjgJZU=
+github.com/oines/astral-core v0.0.0-20261204031217-400c3ddf1e58/go.mod h1:JmuaJ0nTvTlNcA9Fw/uNOBocO8t1W7k4Bj7bE+gLHXQ=
 github.com/philhofer/fwd v1.2.0 h1:e6DnBTl7vGY+Gz322/ASL4Gyp1FspeMvx1RNDoToZuM=
 github.com/philhofer/fwd v1.2.0/go.mod h1:RqIHx9QI14HlwKwm98g9Re5prTQ6LdeRQn+gXJFxsJM=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
