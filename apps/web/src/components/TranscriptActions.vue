@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { Button, Popover } from '@astral/ui'
 import { Check, Copy, Ellipsis, GitBranch } from '@astral/icons'
 import { useClipboard } from '../composables/useClipboard'
-import { useSharedNow } from '../composables/useSharedNow'
+import { useMessageDay } from '../composables/useSharedNow'
 import { errorText } from '../lib/api'
 import { createMessageTimeFormatter } from '../lib/message-time'
 import { useAppStore } from '../stores/app'
@@ -19,11 +19,11 @@ const props = defineProps<{
 const emit = defineEmits<{ fork: [] }>()
 const { t, locale } = useI18n()
 const app = useAppStore()
-const now = useSharedNow()
+const day = useMessageDay(() => app.displayTimezone)
 const { copy, copied } = useClipboard()
 const copyError = ref('')
 
-const timestamp = computed(() => createMessageTimeFormatter(locale.value, app.displayTimezone)(props.time, now.value))
+const timestamp = computed(() => createMessageTimeFormatter(locale.value, app.displayTimezone)(props.time, day.value))
 
 async function copyText() {
   copyError.value = ''

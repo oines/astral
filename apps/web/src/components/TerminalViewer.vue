@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { useAppStore } from '../stores/app'
-const props = defineProps<{ content: string; inline?: boolean; follow?: boolean }>()
+import type { ProcessOutputPosition } from '../composables/useProcessOutput'
+const props = defineProps<{ content: string; position?: ProcessOutputPosition; inline?: boolean; follow?: boolean }>()
 const app = useAppStore()
 const host = ref<HTMLElement>()
 const height = ref(72)
@@ -12,6 +13,9 @@ const terminal = new Terminal({ disableStdin: true, convertEol: true, fontSize: 
 const fit = new FitAddon()
 let observer: ResizeObserver | undefined
 let shown = ''
+let lastPosition: ProcessOutputPosition | undefined
+let completeRows = 0
+let lineLength = 0
 function theme() {
   const style = getComputedStyle(document.documentElement)
   const background = props.inline ? style.getPropertyValue('--bg').trim() : '#212121'
@@ -25,31 +29,60 @@ function theme() {
     scrollbarSliderActiveBackground: props.inline ? `${muted}a3` : '#ffffff80',
   }
 }
-function fitContent() {
-  fit.fit()
-  if (props.inline) {
-    const lines = props.content.split('\n').reduce((rows, line) => rows + Math.max(1, Math.ceil(line.length / Math.max(terminal.cols, 1))), 0)
-    height.value = Math.max(52, Math.min(300, lines * 17 + 8))
-    void nextTick(() => { fit.fit(); if (!props.follow) terminal.scrollToTop() })
+function measureOutput(chunk: string, replace = false) {
+  if (!props.inline) return
+  if (replace) { completeRows = 0; lineLength = 0 }
+  const columns = Math.max(terminal.cols, 1)
+  const rows = (length: number) => Math.max(1, Math.ceil(length / columns))
+  let start = 0
+  while (completeRows < 18) {
+    const newline = chunk.indexOf('\n', start)
+    if (newline < 0) { lineLength += chunk.length - start; break }
+    completeRows += rows(lineLength + newline - start)
+    lineLength = 0
+    start = newline + 1
   }
+  height.value = Math.max(52, Math.min(300, (completeRows + rows(lineLength)) * 17 + 8))
 }
-function update() {
-  if (props.content.startsWith(shown)) terminal.write(props.content.slice(shown.length), fitContent)
-  else { terminal.reset(); terminal.write(props.content, fitContent) }
-  shown = props.content
-  if (host.value) fitContent()
+function fitToHost() {
+  const before = terminal.cols
+  const readingTop = props.inline && !props.follow && terminal.buffer.active.viewportY === 0
+  fit.fit()
+  if (terminal.cols !== before) measureOutput(shown, true)
+  if (readingTop && terminal.buffer.active.viewportY !== 0) terminal.scrollToTop()
+}
+function update(initial = false) {
+  const { content, position } = props
+  let replace = initial
+  let chunk = content
+  if (!initial && position && lastPosition && position.generation === lastPosition.generation) {
+    const appended = position.end - lastPosition.end
+    if (appended >= 0 && appended <= content.length) chunk = content.slice(content.length - appended)
+    else replace = true
+  } else if (!initial && (position?.generation ?? 0) === (lastPosition?.generation ?? 0) && content.startsWith(shown)) {
+    chunk = content.slice(shown.length)
+  } else {
+    replace = true
+  }
+  const buffer = terminal.buffer.active
+  const readingTop = props.inline && !props.follow && (initial || buffer.viewportY === 0 && buffer.baseY > 0)
+  if (replace && !initial) terminal.reset()
+  shown = content
+  lastPosition = position
+  measureOutput(chunk, replace)
+  if (chunk) terminal.write(chunk, readingTop ? () => terminal.scrollToTop() : undefined)
 }
 onMounted(() => {
   if (!host.value) return
   theme()
   terminal.loadAddon(fit)
   terminal.open(host.value)
-  fit.fit()
-  update()
-  observer = new ResizeObserver(fitContent)
+  fitToHost()
+  update(true)
+  observer = new ResizeObserver(fitToHost)
   observer.observe(host.value)
 })
-watch(() => props.content, update)
+watch([() => props.content, () => props.position], () => update())
 watch(() => app.dark, theme)
 onBeforeUnmount(() => { observer?.disconnect(); terminal.dispose() })
 </script>

@@ -85,7 +85,8 @@ func TestOwnerAuthAndIndependentHistoricalImageAndOriginalDownload(t *testing.T)
 	}
 	response.Body.Close()
 	p.Idle(t, p.Session.ID)
-	session, _ := p.Harness.Core(p.Context, p.Session.ID)
+	session, releaseCore, _ := p.Harness.Core(p.Context, p.Session.ID)
+	defer releaseCore()
 	page, err := session.History().Scan(p.Context, sessions.Query{Kind: sessions.EntryMessage, MaxBytes: 64 << 20})
 	if err != nil {
 		t.Fatal(err)
@@ -210,10 +211,11 @@ func TestIdleContextUsesCurrentVerifiedProfileWithoutStartingRun(t *testing.T) {
 	if _, err := p.Harness.Models.Verify(p.Context, p.Profile.ID); err != nil {
 		t.Fatal(err)
 	}
-	coreSession, err := p.Harness.Core(p.Context, p.Session.ID)
+	coreSession, releaseCore, err := p.Harness.Core(p.Context, p.Session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	before := testkit.JSON(coreSession.State())
 	response := request(t, p.Context, server, "GET", "/api/v1/sessions/"+p.Session.ID+"/context", nil, true)
 	defer response.Body.Close()
@@ -423,10 +425,11 @@ func TestRetrySnapshotSurvivesEventStreamReconnectWithoutResubmission(t *testing
 		t.Fatalf("expected one retry and one completion, got requests=%d completed=%v", p.Requests.Load(), completed)
 	}
 	p.Idle(t, p.Session.ID)
-	coreSession, err := p.Harness.Core(p.Context, p.Session.ID)
+	coreSession, releaseCore, err := p.Harness.Core(p.Context, p.Session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	page, err := coreSession.History().Scan(p.Context, sessions.Query{Kind: sessions.EntryInputQueued, MaxBytes: 1 << 20})
 	if err != nil || len(page.Entries) != 1 {
 		t.Fatalf("reconnect duplicated input: %d %v", len(page.Entries), err)
@@ -471,10 +474,11 @@ func TestContextStatsUseTheSelectionActuallyInspected(t *testing.T) {
 	}
 	wrapped := &contextSelectionStore{Store: p.CoreStore}
 	p.Harness = harness.New(p.Store, wrapped, p.Harness.Models, p.Hub)
-	session, err := p.Harness.Core(p.Context, p.Session.ID)
+	session, releaseCore, err := p.Harness.Core(p.Context, p.Session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	if _, err = p.Harness.View(p.Context, p.Session.ID); err != nil {
 		t.Fatal(err)
 	}

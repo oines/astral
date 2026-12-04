@@ -141,7 +141,7 @@ func (s *Service) inbox(ctx context.Context, b domain.ConversationBinding) {
 				break
 			}
 			position.Sequence = event.Sequence
-			if err = s.Store.Save(ctx, "inbox_cursors", &position.Meta, &position); err != nil {
+			if err = s.Store.SaveCurrent(ctx, "inbox_cursors", &position.Meta, &position); err != nil {
 				break
 			}
 		}

@@ -112,10 +112,11 @@ func TestSummaryKeepsHistoryColdAndUsesMemoryForHotSessions(t *testing.T) {
 
 func TestDirectoryDoesNotDecodeQueuedInputBodies(t *testing.T) {
 	f := newFixture(t, 0, func(context.Context, int, map[string]any) any { return textReply("Not expected.") })
-	session, err := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	if _, err := session.Steer(f.ctx, core.Input{ID: "large-queued-input", Message: core.User(strings.Repeat("Queued owner text. ", 8192))}); err != nil {
 		t.Fatal(err)
 	}

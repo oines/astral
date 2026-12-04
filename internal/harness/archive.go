@@ -306,19 +306,21 @@ func (s *Service) finishArchivedSession(ctx context.Context, id string) error {
 	if err := s.cancelModelFallback(ctx, id); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	r := s.runtimes[id]
-	s.mu.Unlock()
+	r := s.acquireCachedRuntime(id)
+	if r != nil {
+		defer r.releaseRuntime()
+	}
 	state, err := s.CoreStore.LoadState(ctx, id)
 	if err != nil && !errors.Is(err, core.ErrNotFound) {
 		return err
 	}
 	// Cold history with no driving queue does not need a Core execution window.
 	if r == nil && err == nil && state.PendingInputs[core.InputSteer]+state.PendingInputs[core.InputFollowUp] > 0 {
-		r, err = s.open(ctx, id)
+		r, err = s.openAcquired(ctx, id)
 		if err != nil {
 			return err
 		}
+		defer r.releaseRuntime()
 	}
 	if r != nil {
 		select {
@@ -364,6 +366,10 @@ func (s *Service) finishArchivedSession(ctx context.Context, id string) error {
 		if err != nil && !errors.Is(err, core.ErrNotFound) {
 			return err
 		}
+	} else {
+		s.mu.Lock()
+		s.clearColdMemosLocked(id)
+		s.mu.Unlock()
 	}
 	return s.Store.Update(ctx, func(tx *persistence.Tx) error {
 		for _, kind := range []string{imReplyWatchKind, "subagent_activation", subagentModelChangeKind} {
@@ -396,11 +402,7 @@ func (s *Service) finishArchivedSession(ctx context.Context, id string) error {
 }
 
 func retireArchivedProcessHandles(ctx context.Context, tx *persistence.Tx, ids []string) error {
-	selected := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		selected[id] = true
-	}
-	rows, err := tx.List(ctx, "process_handles")
+	rows, err := tx.SessionProcessHandles(ctx, ids)
 	if err != nil {
 		return err
 	}
@@ -409,7 +411,7 @@ func retireArchivedProcessHandles(ctx context.Context, tx *persistence.Tx, ids [
 		if err := json.Unmarshal(row.Data, &handle); err != nil {
 			return err
 		}
-		if !selected[handle.SessionID] || handle.Retired {
+		if handle.Retired {
 			continue
 		}
 		handle.Retired = true

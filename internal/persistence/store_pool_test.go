@@ -80,8 +80,23 @@ func TestStoreReadPoolSeesCommittedStateWhileWriterIsActive(t *testing.T) {
 	if s.readDB.Stats().OpenConnections < 2 {
 		t.Fatal("concurrent read did not use a second read connection")
 	}
-	close(commit)
-	if err := <-completed; err != nil {
+	if err := s.View(ctx, func(tx *ReadTx) error {
+		var initial, stillCurrent domain.Agent
+		if err := tx.Get(ctx, "agents", id, &initial); err != nil {
+			return err
+		}
+		close(commit)
+		if err := <-completed; err != nil {
+			return err
+		}
+		if err := tx.Get(ctx, "agents", id, &stillCurrent); err != nil {
+			return err
+		}
+		if initial.Revision != base.Revision || stillCurrent.Revision != initial.Revision || stillCurrent.Name != initial.Name {
+			return fmt.Errorf("read transaction changed snapshots: before %+v, after %+v", initial, stillCurrent)
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Get(ctx, "agents", id, &current); err != nil || current.Name != "staged" || current.Revision != base.Revision+1 {

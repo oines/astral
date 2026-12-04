@@ -12,10 +12,11 @@ import (
 
 func (a *API) readSessionEntry(r *http.Request, id string) (core.Entry, error) {
 	target := r.PathValue("id")
-	session, err := a.Config.Harness.Core(r.Context(), target)
+	session, release, err := a.Config.Harness.Core(r.Context(), target)
 	if err != nil {
 		return core.Entry{}, err
 	}
+	defer release()
 	entry, err := session.History().Get(r.Context(), id)
 	if err != nil || botID(r) == "" || entry.SessionID == target {
 		return entry, err

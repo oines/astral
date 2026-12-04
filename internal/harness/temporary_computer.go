@@ -135,12 +135,13 @@ func (s *Service) refreshSessionTreeEnvironment(ctx context.Context, rootSession
 		if err != nil {
 			return
 		}
-		r, err := s.openRunnable(ctx, sid)
+		r, err := s.openRunnableAcquired(ctx, sid)
 		release()
 		if err != nil {
 			continue
 		}
 		if err := lockSubagentContext(ctx, &r.mu); err != nil {
+			r.releaseRuntime()
 			return
 		}
 		snap, snapErr := r.snapshot()
@@ -148,6 +149,7 @@ func (s *Service) refreshSessionTreeEnvironment(ctx context.Context, rootSession
 			_ = r.refreshEnvironment(ctx)
 		}
 		r.mu.Unlock()
+		r.releaseRuntime()
 	}
 }
 

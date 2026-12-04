@@ -177,10 +177,11 @@ func TestProbePerformance(t *testing.T) {
 		}
 		expectedModel, expectedEffort = p.Profile.ModelID, "low"
 	}
-	session, err := p.Harness.Core(p.Context, binding.SessionID)
+	session, releaseCore, err := p.Harness.Core(p.Context, binding.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	view := core.Context{Request: core.Request{
 		SystemPrompt: "Synthetic main-Session instructions are not Probe instructions.",
 		Messages: []core.Message{

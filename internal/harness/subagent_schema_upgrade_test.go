@@ -41,10 +41,11 @@ func TestSubagentUsesCurrentSharedToolsAfterOpeningLegacySettings(t *testing.T) 
 	child := subagentTestSpawn(t, f, root, "old-tool-child", "Keep this delegated task intact.", true)
 	subagentTestFinished(t, f, child.SessionID)
 	f.idle(t, root.id)
-	childCore, err := f.service.Core(f.ctx, child.SessionID)
+	childCore, releaseCore, err := f.service.Core(f.ctx, child.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	attempts, err := childCore.Attempts().Scan(f.ctx, core.AttemptQuery{Purpose: "generation", Reverse: true, Limit: 1})
 	if err != nil || len(attempts.Attempts) != 1 {
 		t.Fatalf("missing existing frozen request: %v", err)

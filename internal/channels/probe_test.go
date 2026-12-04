@@ -143,7 +143,8 @@ func TestProactiveModeUsesLLMOnlyAndDoesNotRepeatCoveredInputs(t *testing.T) {
 		t.Fatalf("calls: Probe=%d main=%d sends=%d", probes.Load(), mains.Load(), bot.sends.Load())
 	}
 	// Inspect the exact persisted request: the wakeup contains only Host metadata.
-	session, _ := p.Harness.Core(p.Context, b.SessionID)
+	session, releaseCore, _ := p.Harness.Core(p.Context, b.SessionID)
+	defer releaseCore()
 	view, err := session.InspectContext(p.Context)
 	if err != nil {
 		t.Fatal(err)

@@ -41,32 +41,49 @@ type View struct {
 // InspectContext describes persisted context without appending environment or
 // configuration entries. Request preparation includes the current Bot persona.
 func (s *Service) InspectContext(ctx context.Context, id string) (sessions.Context, error) {
-	r, err := s.open(ctx, id)
+	r, err := s.openAcquired(ctx, id)
 	if err != nil {
 		return sessions.Context{}, err
 	}
+	defer r.releaseRuntime()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.core.Load().InspectContext(context.WithValue(ctx, inspectContextKey{}, true))
 }
 
 func (s *Service) View(ctx context.Context, id string) (View, error) {
-	r, err := s.open(ctx, id)
+	r, err := s.openAcquired(ctx, id)
 	if err != nil {
 		return View{}, err
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	defer r.releaseRuntime()
 	var record domain.Session
-	if err := s.Store.Get(ctx, "sessions", id, &record); err != nil {
-		return View{}, err
-	}
 	var snapshot sessions.SessionSnapshot
-	if record.Archived {
-		snapshot, err = r.snapshot()
-	} else {
-		snapshot, err = r.snapshotAfterInterruptedTools(ctx)
-	}
+	var usage *ContextUsage
+	var pending []sessions.InputRecord
+	err = func() error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if err := s.Store.Get(ctx, "sessions", id, &record); err != nil {
+			return err
+		}
+		var err error
+		if record.Archived {
+			snapshot, err = r.snapshot()
+		} else {
+			snapshot, err = r.snapshotAfterInterruptedTools(ctx)
+		}
+		if err != nil {
+			return err
+		}
+		if usage, err = r.reportedContextUsage(ctx, snapshot.State.Branch.HeadID); err != nil {
+			return err
+		}
+		if snapshot.State.PendingInputs[sessions.InputSteer]+snapshot.State.PendingInputs[sessions.InputFollowUp] > 0 {
+			pending, err = r.core.Load().PeekQueuedInputs(ctx)
+		}
+		return err
+	}()
 	if err != nil {
 		return View{}, err
 	}
@@ -76,7 +93,13 @@ func (s *Service) View(ctx context.Context, id string) (View, error) {
 	if view.Archived {
 		view.CanContinue = false
 	}
-	view.Selection = r.core.Load().Configuration().Selection
+	selection, err := s.selectionAtState(ctx, id, snapshot.State)
+	if err != nil {
+		return view, err
+	}
+	if err = json.Unmarshal(selection.value, &view.Selection); err != nil {
+		return view, err
+	}
 	view.ProfileID, view.Reasoning = view.Selection.ID, view.Selection.Reasoning
 	view.ModelAvailable, view.ModelUnavailableReason = s.Models.Availability(ctx, view.ProfileID)
 	if !view.ModelAvailable && snapshot.State.CurrentAttemptID == "" {
@@ -84,9 +107,7 @@ func (s *Service) View(ctx context.Context, id string) (View, error) {
 	}
 	state := snapshot.State
 	view.RolloutID, view.HeadID, view.LastRun = state.RolloutID, state.Branch.HeadID, state.LastRun
-	if view.ContextUsage, err = r.reportedContextUsage(ctx, view.HeadID); err != nil {
-		return view, err
-	}
+	view.ContextUsage = usage
 	if view.HeadID != "" {
 		if stamp, readErr := s.sessionHeadTime(ctx, id, state.RolloutID, view.HeadID); readErr == nil && stamp.After(view.UpdatedAt) {
 			view.UpdatedAt = stamp
@@ -133,10 +154,6 @@ func (s *Service) View(ctx context.Context, id string) (View, error) {
 			view.RunID = state.LastRun.ID
 		}
 	}
-	pending, err := r.core.Load().PeekQueuedInputs(ctx)
-	if err != nil {
-		return view, err
-	}
 	for _, input := range pending {
 		var metadata messages.Metadata
 		if input.Message != nil {
@@ -149,18 +166,18 @@ func (s *Service) View(ctx context.Context, id string) (View, error) {
 
 // ReadContext returns bounded active history without model resolution or preparation.
 func (s *Service) ReadContext(ctx context.Context, id string) (sessions.Context, error) {
-	r, err := s.open(ctx, id)
+	r, err := s.openAcquired(ctx, id)
 	if err != nil {
 		return sessions.Context{}, err
 	}
+	defer r.releaseRuntime()
 	return r.core.Load().ReadContext(ctx)
 }
 func (s *Service) ModelSelection(ctx context.Context, id string) (sessions.ModelSelection, error) {
-	s.mu.Lock()
-	r := s.runtimes[id]
-	s.mu.Unlock()
+	r := s.acquireCachedRuntime(id)
 	var state sessions.RuntimeState
 	if r != nil {
+		defer r.releaseRuntime()
 		select {
 		case <-ctx.Done():
 			return sessions.ModelSelection{}, ctx.Err()

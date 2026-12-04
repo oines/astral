@@ -45,10 +45,11 @@ func TestIMChatMetadataUpdatesDuringRunAndKeepsFrozenRequestsAndHistory(t *testi
 		t.Fatal(err)
 	}
 	bindPromptFixture(t, f, chat)
-	session, err := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	observation := messages.Observation(domain.Observation{ID: "event-A", MessageID: "100", Text: "hello from A", SentAt: time.Now()}, domain.Connection{}, chat, nil, "")
 	if _, err := session.InjectContext(f.ctx, core.Input{ID: "event-A", Contexts: []core.Message{observation}}); err != nil {
 		t.Fatal(err)
@@ -133,10 +134,12 @@ func TestIMChatMetadataUpdatesDuringRunAndKeepsFrozenRequestsAndHistory(t *testi
 		t.Fatalf("rebinding did not replace the current-chat block: %v", err)
 	}
 	f.restart(t)
-	session, err = f.service.Core(f.ctx, f.session.ID)
+	var releaseCore2 func()
+	session, releaseCore2, err = f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore2()
 	for id, want := range frozen {
 		request, err := session.Attempts().Request(f.ctx, id)
 		if err != nil || request.SystemPrompt != want {

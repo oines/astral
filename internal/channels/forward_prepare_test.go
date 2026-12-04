@@ -201,10 +201,11 @@ func TestForwardRecallBeforeOrDuringPreparationDoesNotBlockLaterIMTrigger(t *tes
 			f.p.Idle(t, binding.SessionID)
 			// Inspect the actual second frozen request: this resource fixture
 			// returns text without exposing a provider-request callback.
-			session, err := f.p.Harness.Core(f.p.Context, binding.SessionID)
+			session, releaseCore, err := f.p.Harness.Core(f.p.Context, binding.SessionID)
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer releaseCore()
 			attempts, err := session.Attempts().Scan(f.p.Context, core.AttemptQuery{Purpose: "generation", Reverse: true, Limit: 3, MaxBytes: 1 << 20})
 			if err != nil || len(attempts.Attempts) != 2 {
 				t.Fatalf("expected the later mention and one reply reminder: attempts=%d error=%v", len(attempts.Attempts), err)

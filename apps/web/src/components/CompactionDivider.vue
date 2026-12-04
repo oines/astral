@@ -5,7 +5,7 @@ import { ChevronRight } from '@astral/icons'
 import { Collapse } from '@astral/ui'
 import type { Entry } from '../lib/types'
 import { createMessageTimeFormatter } from '../lib/message-time'
-import { useSharedNow } from '../composables/useSharedNow'
+import { useMessageDay } from '../composables/useSharedNow'
 import { useAppStore } from '../stores/app'
 import Markdown from './Markdown.vue'
 
@@ -13,11 +13,11 @@ const props = defineProps<{ entry: Entry; sessionID: string }>()
 const emit = defineEmits<{ expand: [] }>()
 const { t, locale } = useI18n()
 const app = useAppStore()
-const now = useSharedNow()
+const day = useMessageDay(() => app.displayTimezone)
 const open = ref(false)
 const compaction = computed(() => props.entry.compaction)
 const hasDetails = computed(() => Boolean(compaction.value?.summary?.trim() || compaction.value?.instructions?.trim()))
-const timestamp = computed(() => createMessageTimeFormatter(locale.value, app.displayTimezone)(props.entry.time, now.value))
+const timestamp = computed(() => createMessageTimeFormatter(locale.value, app.displayTimezone)(props.entry.time, day.value))
 
 function toggle() {
   if (!hasDetails.value) return

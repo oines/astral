@@ -165,13 +165,15 @@ func splitHTML(source string, limit int) ([]string, error) {
 	return packMarkupBlocks(blocks, limit)
 }
 
+var weixinMarkdownParser = goldmark.New(goldmark.WithExtensions(extension.GFM), goldmark.WithRendererOptions(goldhtml.WithUnsafe()))
+var weixinMarkdownEscapes = strings.NewReplacer("\\", "\\\\", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "`", "\\`")
+
 // Weixin's published plugin preserves only part of Markdown. Parse before
 // adapting so literal asterisks, filenames and fenced code remain intact.
 // Images remain readable links; uploading media still requires attachments.
 func weixinMarkdown(source string) string {
 	var rendered bytes.Buffer
-	md := goldmark.New(goldmark.WithExtensions(extension.GFM), goldmark.WithRendererOptions(goldhtml.WithUnsafe()))
-	_ = md.Convert([]byte(source), &rendered)
+	_ = weixinMarkdownParser.Convert([]byte(source), &rendered)
 	root, _ := xhtml.Parse(&rendered)
 	var render func(*xhtml.Node) string
 	children := func(n *xhtml.Node) string {
@@ -191,7 +193,7 @@ func weixinMarkdown(source string) string {
 	}
 	render = func(n *xhtml.Node) string {
 		if n.Type == xhtml.TextNode {
-			return strings.NewReplacer("\\", "\\\\", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "`", "\\`").Replace(n.Data)
+			return weixinMarkdownEscapes.Replace(n.Data)
 		}
 		if n.Type == xhtml.CommentNode {
 			return ""

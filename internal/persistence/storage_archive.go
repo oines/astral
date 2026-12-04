@@ -63,7 +63,7 @@ func (s *Store) PruneObservations(ctx context.Context, conversation string, afte
 	count := 0
 	next := after
 	err := s.Update(ctx, func(tx *Tx) error {
-		query := `SELECT sequence,payload FROM observations WHERE conversation_id=? AND sequence>? AND sequence<=? AND COALESCE(json_extract(payload,'$.kind'),'')<>?`
+		query := `SELECT sequence,id,connection_id,conversation_id,external_id FROM observations WHERE conversation_id=? AND sequence>? AND sequence<=? AND COALESCE(json_extract(payload,'$.kind'),'')<>?`
 		args := []any{conversation, after, through, PrunedObservation}
 		if !before.IsZero() {
 			query += ` AND julianday(COALESCE(json_extract(payload,'$.received_at'),json_extract(payload,'$.sent_at'))) < julianday(?)`
@@ -80,12 +80,7 @@ func (s *Store) PruneObservations(ctx context.Context, conversation string, afte
 		var items []item
 		for rows.Next() {
 			var it item
-			var raw []byte
-			if err = rows.Scan(&it.seq, &raw); err != nil {
-				rows.Close()
-				return err
-			}
-			if err = json.Unmarshal(raw, &it.event); err != nil {
+			if err = rows.Scan(&it.seq, &it.event.ID, &it.event.ConnectionID, &it.event.ConversationID, &it.event.ExternalEventID); err != nil {
 				rows.Close()
 				return err
 			}

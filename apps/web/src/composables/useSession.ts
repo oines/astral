@@ -7,7 +7,7 @@ import type { SessionEvent, Snapshot } from '../lib/types'
 import { useAppStore } from '../stores/app'
 import { useAuthStore } from '../stores/auth'
 import { createSessionEventBatch } from '../lib/session-event-batch'
-import { createSessionCache, type HistoryBoundary } from '../lib/session-cache'
+import { cachedSessionBytes, createSessionCache, type HistoryBoundary } from '../lib/session-cache'
 
 const caches = new WeakMap<ReturnType<typeof useAppStore>, ReturnType<typeof createSessionCache>>()
 function accountIdentity(app: ReturnType<typeof useAppStore>, auth: ReturnType<typeof useAuthStore>) {
@@ -16,7 +16,7 @@ function accountIdentity(app: ReturnType<typeof useAppStore>, auth: ReturnType<t
 function sessionCache(app: ReturnType<typeof useAppStore>, auth: ReturnType<typeof useAuthStore>) {
   let cache = caches.get(app)
   if (cache) return cache
-  cache = createSessionCache()
+  cache = createSessionCache(undefined, undefined, cachedSessionBytes)
   caches.set(app, cache)
   const owned = cache
   // The app/account outlive ChatPage. Invalidate even if logout happens from a

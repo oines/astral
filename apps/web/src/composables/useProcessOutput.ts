@@ -21,6 +21,7 @@ interface ProcessOutputUpdate {
 }
 
 const MAX_CLIENT_OUTPUT_CHARS = 128_000
+export interface ProcessOutputPosition { generation: number; end: number }
 
 export function useProcessOutput(options: {
   sessionID: Ref<string>
@@ -28,6 +29,7 @@ export function useProcessOutput(options: {
   enabled: Ref<boolean>
 }) {
   const output = ref<string | undefined>(undefined)
+  const position = ref<ProcessOutputPosition>()
   const running = ref<boolean | undefined>(undefined)
   const exitCode = ref<number | undefined>(undefined)
   const error = ref('')
@@ -35,8 +37,40 @@ export function useProcessOutput(options: {
   const loading = ref(false)
   const waiting = useDelayedPending(loading)
   let source: EventSource | undefined
+  let generation = 0
+  let end = 0
+  let chunks: string[] = []
+  let pendingLength = 0
+  let frame: number | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  function cancelPending() {
+    if (frame !== undefined) cancelAnimationFrame(frame)
+    clearTimeout(timer)
+    frame = undefined
+    timer = undefined
+    chunks = []
+    pendingLength = 0
+  }
+
+  function flush() {
+    const chunk = chunks.join('')
+    cancelPending()
+    if (!chunk) return
+    end += chunk.length
+    output.value = ((output.value ?? '') + chunk).slice(-MAX_CLIENT_OUTPUT_CHARS)
+    position.value = { generation, end }
+  }
+
+  function replace(content: string) {
+    cancelPending()
+    end = content.length
+    output.value = content
+    position.value = { generation: ++generation, end }
+  }
 
   function close() {
+    cancelPending()
     if (source) {
       source.close()
       source = undefined
@@ -57,7 +91,7 @@ export function useProcessOutput(options: {
       if (source !== stream) return
       try {
         const snap = JSON.parse((event as MessageEvent<string>).data) as ProcessOutputSnapshot
-        output.value = snap.output
+        replace(snap.output)
         running.value = snap.running
         exitCode.value = snap.exit_code
         error.value = snap.error || ''
@@ -71,10 +105,16 @@ export function useProcessOutput(options: {
       if (source !== stream) return
       const update = JSON.parse((event as MessageEvent<string>).data) as ProcessOutputUpdate
       if (update.reset) {
-        output.value = update.output ?? ''
+        replace(update.output ?? '')
       } else if (update.chunk) {
-        const combined = (output.value ?? '') + update.chunk
-        output.value = combined.length > MAX_CLIENT_OUTPUT_CHARS ? combined.slice(-MAX_CLIENT_OUTPUT_CHARS) : combined
+        chunks.push(update.chunk)
+        pendingLength += update.chunk.length
+        if (pendingLength >= MAX_CLIENT_OUTPUT_CHARS) flush()
+        else if (timer === undefined) {
+          if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(flush)
+          // Hidden tabs can suspend animation frames indefinitely.
+          timer = setTimeout(flush, frame === undefined ? 16 : 100)
+        }
       }
       if (update.truncated) truncated.value = true
     })
@@ -82,6 +122,7 @@ export function useProcessOutput(options: {
     stream.addEventListener('done', event => {
       if (source !== stream) return
       try {
+        flush()
         const done = JSON.parse((event as MessageEvent<string>).data) as ProcessOutputUpdate
         running.value = false
         if (done.exit_code !== undefined) exitCode.value = done.exit_code
@@ -94,6 +135,7 @@ export function useProcessOutput(options: {
 
     stream.onerror = () => {
       if (source !== stream) return
+      flush()
       close()
     }
   }
@@ -105,5 +147,5 @@ export function useProcessOutput(options: {
 
   onBeforeUnmount(close)
 
-  return { output, running, exitCode, error, truncated, waiting }
+  return { output, position, running, exitCode, error, truncated, waiting }
 }

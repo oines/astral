@@ -21,10 +21,11 @@ func (s *Service) deliverSchedule(ctx context.Context, occurrence schedule.Occur
 			return err
 		}
 	}
-	r, err := s.openRunnable(ctx, occurrence.SessionID)
+	r, err := s.openRunnableAcquired(ctx, occurrence.SessionID)
 	if err != nil {
 		return err
 	}
+	defer r.releaseRuntime()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var record domain.Session

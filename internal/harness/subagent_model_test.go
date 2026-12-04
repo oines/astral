@@ -346,10 +346,11 @@ func TestSubagentCompactionBypassesTreeLockAndKeepsFrozenSummaryModel(t *testing
 		return f.store.Maintenance(f.ctx, "subagent_delivery", child.SessionID, &checkpoint) == nil && checkpoint.Version == state.Version
 	})
 	subagentRecoveryStopWorker(f)
-	session, err := f.service.Core(f.ctx, child.SessionID)
+	session, releaseCore, err := f.service.Core(f.ctx, child.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	target := subagentTreeModel(t, f)
 	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
 	var operation sync.WaitGroup

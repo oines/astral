@@ -23,6 +23,7 @@ func botOperationID(id string) string { return "bot" + strings.ToUpper(id[:1]) +
 func botRoute[Request, Response any](a *API, method, path, id, tag string, handler func(*http.Request, Request) (Response, error), query ...httpcontract.Parameter) {
 	httpcontract.Register(a.Contract, a.botMux, httpcontract.Operation{
 		Method: method, Path: BotAPIPrefix + path, ID: botOperationID(id), Tag: tag, BotAuth: true, Query: query,
+		CompressJSON: id == sessionTimelineOperation,
 	}, func(_ http.ResponseWriter, r *http.Request, request Request) (Response, error) {
 		return handler(r, request)
 	})

@@ -9,6 +9,7 @@ import (
 )
 
 const processOutputSegmentSize = 32 << 10
+const processOutputSpoolSize = 1 << 20
 
 var (
 	errProcessOutputBufferLimit = errors.New("command output exceeded its pending output limit")
@@ -56,7 +57,7 @@ type processOutputSegment struct {
 }
 
 // processOutputBuffer drains its source independently of a network consumer.
-// Small pending output stays in memory; overflow uses closed, private temporary
+// Small pending output stays in memory; overflow uses private temporary
 // files. Consumed memory segments remain reusable up to MemoryLimit and continue
 // counting against quotas until Close. Quotas reserve whole segments, bounding
 // tiny-write metadata as well as bytes. The one 32 KiB source-read scratch buffer
@@ -73,6 +74,10 @@ type processOutputBuffer struct {
 	mu             sync.Mutex
 	ready          *sync.Cond
 	segments       []*processOutputSegment
+	segmentHead    int
+	segmentCount   int
+	spoolReader    *os.File
+	spoolWriter    *os.File
 	freeMemory     []*processOutputSegment
 	reserved       int64
 	memoryReserved int64
@@ -142,6 +147,7 @@ func (b *processOutputBuffer) drain() {
 			terminal = fmt.Errorf("command output reader failed: %v", recovered)
 		}
 		b.mu.Lock()
+		terminal = errors.Join(terminal, closeSpool(&b.spoolWriter))
 		if !b.closed {
 			b.failLocked(terminal)
 		}
@@ -181,21 +187,28 @@ func (b *processOutputBuffer) drain() {
 }
 
 func (b *processOutputBuffer) segmentLocked() (*processOutputSegment, error) {
-	if n := len(b.segments); n > 0 && b.segments[n-1].size < b.segments[n-1].capacity {
-		return b.segments[n-1], nil
+	if b.segmentCount > 0 {
+		last := b.segmentLockedAt(b.segmentCount - 1)
+		if last.size < last.capacity {
+			return last, nil
+		}
 	}
 	if n := len(b.freeMemory); n > 0 {
 		segment := b.freeMemory[n-1]
 		b.freeMemory[n-1] = nil
 		b.freeMemory = b.freeMemory[:n-1]
-		b.segments = append(b.segments, segment)
+		b.queueSegmentLocked(segment)
 		return segment, nil
 	}
-	capacity := min(int64(processOutputSegmentSize), b.config.BufferLimit-b.reserved)
+	memory := b.memoryReserved < b.config.MemoryLimit
+	target := int64(processOutputSpoolSize)
+	if memory {
+		target = processOutputSegmentSize
+	}
+	capacity := min(target, b.config.BufferLimit-b.reserved)
 	if capacity <= 0 {
 		return nil, errProcessOutputBufferLimit
 	}
-	memory := b.memoryReserved < b.config.MemoryLimit
 	if memory {
 		capacity = min(capacity, b.config.MemoryLimit-b.memoryReserved)
 	}
@@ -216,17 +229,42 @@ func (b *processOutputBuffer) segmentLocked() (*processOutputSegment, error) {
 			return nil, fmt.Errorf("create command output spool: %w", err)
 		}
 		segment.path = file.Name()
-		err = errors.Join(file.Chmod(0600), file.Close())
+		b.spoolWriter = file
+		err = file.Chmod(0600)
 		// Retain even an empty segment on failure so Close owns its cleanup and
 		// its quota cannot be released while an undeletable file still exists.
-		b.segments = append(b.segments, segment)
+		b.queueSegmentLocked(segment)
 		if err != nil {
 			return nil, fmt.Errorf("prepare command output spool: %w", err)
 		}
 		return segment, nil
 	}
-	b.segments = append(b.segments, segment)
+	b.queueSegmentLocked(segment)
 	return segment, nil
+}
+
+func (b *processOutputBuffer) segmentLockedAt(i int) *processOutputSegment {
+	return b.segments[(b.segmentHead+i)%len(b.segments)]
+}
+
+func (b *processOutputBuffer) queueSegmentLocked(segment *processOutputSegment) {
+	if len(b.segments) == b.segmentCount {
+		queue := make([]*processOutputSegment, max(2, 2*b.segmentCount))
+		n := copy(queue, b.segments[b.segmentHead:])
+		copy(queue[n:], b.segments[:b.segmentHead])
+		b.segments, b.segmentHead = queue, 0
+	}
+	b.segments[(b.segmentHead+b.segmentCount)%len(b.segments)] = segment
+	b.segmentCount++
+}
+
+func closeSpool(file **os.File) error {
+	if *file == nil {
+		return nil
+	}
+	err := (*file).Close()
+	*file = nil
+	return err
 }
 
 func (b *processOutputBuffer) append(data []byte) (err error) {
@@ -253,13 +291,12 @@ func (b *processOutputBuffer) append(data []byte) (err error) {
 			segment.data = append(segment.data, data[:n]...)
 			segment.size += int64(n)
 		} else {
-			file, err := os.OpenFile(segment.path, os.O_WRONLY, 0)
-			if err != nil {
-				return fmt.Errorf("open command output spool for writing: %w", err)
-			}
-			written, writeErr := file.WriteAt(data[:n], segment.size)
+			written, writeErr := b.spoolWriter.WriteAt(data[:n], segment.size)
 			segment.size += int64(written)
-			closeErr := file.Close()
+			var closeErr error
+			if segment.size == segment.capacity {
+				closeErr = closeSpool(&b.spoolWriter)
+			}
 			if written != n && writeErr == nil {
 				writeErr = io.ErrShortWrite
 			}
@@ -275,7 +312,14 @@ func (b *processOutputBuffer) append(data []byte) (err error) {
 
 // releaseSegmentLocked only returns storage quota after deletion succeeds.
 func (b *processOutputBuffer) releaseSegmentLocked(segment *processOutputSegment) error {
+	var closeErr error
 	if segment.path != "" {
+		if b.spoolReader != nil && b.spoolReader.Name() == segment.path {
+			closeErr = closeSpool(&b.spoolReader)
+		}
+		if b.spoolWriter != nil && b.spoolWriter.Name() == segment.path {
+			closeErr = errors.Join(closeErr, closeSpool(&b.spoolWriter))
+		}
 		if err := os.Remove(segment.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove command output spool: %w", err)
 		}
@@ -285,7 +329,8 @@ func (b *processOutputBuffer) releaseSegmentLocked(segment *processOutputSegment
 	b.reserved -= segment.capacity
 	b.budget.release(segment.capacity)
 	segment.data = nil
-	return nil
+	segment.capacity = 0
+	return closeErr
 }
 
 func (b *processOutputBuffer) consumeSegmentLocked(segment *processOutputSegment) error {
@@ -303,7 +348,7 @@ func (b *processOutputBuffer) Read(data []byte) (int, error) {
 		return 0, nil
 	}
 	b.mu.Lock()
-	for !b.closed && b.readErr == nil && len(b.segments) == 0 && !b.drained {
+	for !b.closed && b.readErr == nil && b.segmentCount == 0 && !b.drained {
 		b.ready.Wait()
 	}
 	if b.closed {
@@ -315,8 +360,8 @@ func (b *processOutputBuffer) Read(data []byte) (int, error) {
 		b.mu.Unlock()
 		return 0, err
 	}
-	for len(b.segments) > 0 {
-		segment := b.segments[0]
+	for b.segmentCount > 0 {
+		segment := b.segments[b.segmentHead]
 		var n int
 		var err error
 		if segment.offset < segment.size {
@@ -324,14 +369,14 @@ func (b *processOutputBuffer) Read(data []byte) (int, error) {
 			if segment.path == "" {
 				n = copy(target, segment.data[int(segment.offset):])
 			} else {
-				var file *os.File
-				file, err = os.Open(segment.path)
+				if b.spoolReader == nil {
+					b.spoolReader, err = os.Open(segment.path)
+				}
 				if err == nil {
-					n, err = file.ReadAt(target, segment.offset)
+					n, err = b.spoolReader.ReadAt(target, segment.offset)
 					if errors.Is(err, io.EOF) {
 						err = io.ErrUnexpectedEOF
 					}
-					err = errors.Join(err, file.Close())
 				}
 				if err != nil {
 					err = fmt.Errorf("read command output spool: %w", err)
@@ -342,12 +387,9 @@ func (b *processOutputBuffer) Read(data []byte) (int, error) {
 		if err == nil && segment.offset == segment.size {
 			err = b.consumeSegmentLocked(segment)
 			if err == nil {
-				b.segments[0] = nil
-				if len(b.segments) == 1 {
-					b.segments = b.segments[:0]
-				} else {
-					b.segments = b.segments[1:]
-				}
+				b.segments[b.segmentHead] = nil
+				b.segmentHead = (b.segmentHead + 1) % len(b.segments)
+				b.segmentCount--
 			}
 		}
 		if err != nil {
@@ -380,13 +422,14 @@ func (b *processOutputBuffer) Close() error {
 		<-b.done
 		b.mu.Lock()
 		var cleanupErr error
-		for _, segment := range b.segments {
-			cleanupErr = errors.Join(cleanupErr, b.releaseSegmentLocked(segment))
+		for i := range b.segmentCount {
+			cleanupErr = errors.Join(cleanupErr, b.releaseSegmentLocked(b.segmentLockedAt(i)))
 		}
 		for _, segment := range b.freeMemory {
 			cleanupErr = errors.Join(cleanupErr, b.releaseSegmentLocked(segment))
 		}
 		b.segments = nil
+		b.segmentCount = 0
 		b.freeMemory = nil
 		b.closeErr = errors.Join(sourceErr, cleanupErr)
 		b.mu.Unlock()

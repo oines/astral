@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/oines/astral/internal/domain"
 )
@@ -37,12 +38,12 @@ func parseNapcatParts(raw json.RawMessage, messageID, prefix string, depth int, 
 	}
 	parts := make([]domain.MessagePart, 0, min(len(segments), *remaining))
 	var attachments []domain.Attachment
-	var summary strings.Builder
+	var summary napcatSummary
 	for index, segment := range segments {
 		ref := napcatPartRef(prefix, index)
 		if prefix == "" && index >= napcatPartBudget || prefix != "" && *remaining == 0 {
 			parts = append(parts, domain.MessagePart{Ref: ref, Type: "unsupported", Text: "[QQ message preview truncated; read the parent forward resource for more content]"})
-			napcatAppendSummary(&summary, "[QQ message preview truncated]")
+			summary.append("[QQ message preview truncated]")
 			break
 		}
 		if prefix != "" {
@@ -108,11 +109,11 @@ func parseNapcatParts(raw json.RawMessage, messageID, prefix string, depth int, 
 			part.Type, part.Text = "unsupported", "[Unsupported QQ segment: "+napcatShort(segment.Type, 64)+"]"
 		}
 		parts = append(parts, part)
-		if segment.Type != "reply" {
-			napcatAppendSummary(&summary, napcatPartSummary(part))
+		if segment.Type != "reply" && summary.used < napcatSummaryLimit {
+			summary.append(napcatPartSummary(part))
 		}
 	}
-	return parts, summary.String(), attachments
+	return parts, summary.text.String(), attachments
 }
 
 func napcatPartRef(prefix string, index int) string {
@@ -420,19 +421,22 @@ func napcatPartSummary(part domain.MessagePart) string {
 		return "[QQ card: " + strings.Join(slices.DeleteFunc([]string{part.Card.Source, part.Card.Title, part.Card.Description, part.Card.URL}, func(value string) bool { return value == "" }), " | ") + "]"
 	}
 	if part.Forward != nil {
-		var result strings.Builder
-		fmt.Fprintf(&result, "[Merged forward: %s", part.Forward.Status)
+		var result napcatSummary
+		result.append("[Merged forward: " + part.Forward.Status)
 		if part.Forward.Total > 0 {
-			fmt.Fprintf(&result, ", %d messages", part.Forward.Total)
+			result.append(", " + strconv.Itoa(part.Forward.Total) + " messages")
 		}
 		for _, node := range part.Forward.Messages {
-			napcatAppendSummary(&result, "\n"+node.Sender.Name+": ")
+			result.append("\n" + node.Sender.Name + ": ")
 			for _, child := range node.Parts {
-				napcatAppendSummary(&result, napcatPartSummary(child))
+				if result.used >= napcatSummaryLimit {
+					break
+				}
+				result.append(napcatPartSummary(child))
 			}
 		}
-		napcatAppendSummary(&result, "]")
-		return result.String()
+		result.append("]")
+		return result.text.String()
 	}
 	if part.Attachment != nil {
 		return "[" + part.Attachment.Kind + ": " + part.Attachment.Name + "]"
@@ -440,14 +444,36 @@ func napcatPartSummary(part domain.MessagePart) string {
 	return part.Text
 }
 
-func napcatAppendSummary(out *strings.Builder, text string) {
-	left := napcatSummaryLimit - len([]rune(out.String()))
-	if left > 0 {
-		out.WriteString(napcatShort(text, left))
+type napcatSummary struct {
+	text strings.Builder
+	used int
+}
+
+func (out *napcatSummary) append(text string) {
+	for index := range text {
+		if out.used == napcatSummaryLimit {
+			text = text[:index]
+			break
+		}
+		out.used++
 	}
+	if !utf8.ValidString(text) {
+		text = string([]rune(text))
+	}
+	out.text.WriteString(text)
 }
 
 func napcatShort(text string, limit int) string {
-	runes := []rune(text)
-	return string(runes[:min(len(runes), limit)])
+	count := 0
+	for index := range text {
+		if count == limit {
+			text = strings.Clone(text[:index])
+			break
+		}
+		count++
+	}
+	if !utf8.ValidString(text) {
+		return string([]rune(text))
+	}
+	return text
 }

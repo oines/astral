@@ -88,10 +88,11 @@ func TestACPInlineImageUsesComputerAttachmentAndFrozenModelContent(t *testing.T)
 	case <-client.ctx.Done():
 		t.Fatal(client.ctx.Err())
 	}
-	session, err := p.Harness.Core(p.Context, sessionID)
+	session, releaseCore, err := p.Harness.Core(p.Context, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	page, err := session.History().Scan(p.Context, core.Query{SessionID: sessionID, HistoryOnly: true, Limit: 64})
 	if err != nil {
 		t.Fatal(err)

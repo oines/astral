@@ -55,6 +55,7 @@ type Service struct {
 	changes                 chan string
 	sessionChanges          sessionChangeSignal
 	workers                 sync.WaitGroup
+	reaperDone              chan struct{}
 	treeLocks               keylock.Locks
 	modelPriorityRuns       keylock.Locks
 	subagentWake            chan struct{}
@@ -84,7 +85,10 @@ type runtime struct {
 	ready             chan struct{}
 	openErr           error
 	mu                sync.Mutex
+	lastActive        atomic.Int64
+	runtimeUsers      atomic.Int64
 	passiveInputs     map[*passiveAdmission]struct{}
+	preparingInputs   keylock.Locks
 	core              atomic.Pointer[core.Session]
 	snapshotMu        sync.RWMutex
 	corePhase         runtimeCorePhase
@@ -106,6 +110,7 @@ type runtime struct {
 	externalBatchID   string
 	activityMu        sync.Mutex
 	activity          atomic.Pointer[activityObserver]
+	activityVersion   atomic.Uint64
 	eventsMu          sync.Mutex
 	events            *sessionEventFeed
 	eventOffset       uint64 // guarded by snapshotMu
@@ -134,6 +139,8 @@ func New(store *persistence.Store, coreStore core.Store, models *modelbridge.Bri
 	s.subagentWorkers.Add(1)
 	go s.subagentWorker()
 	s.startModelFallbackWorker()
+	s.reaperDone = make(chan struct{})
+	go s.reapIdleRuntimes()
 	s.RecoverTemporaryComputers(ctx)
 	return s
 }
@@ -150,11 +157,11 @@ func (s *Service) notify(id string) {
 	}
 }
 
-func (s *Service) open(ctx context.Context, id string) (*runtime, error) {
+func (s *Service) openAcquired(ctx context.Context, id string) (*runtime, error) {
 	return s.openMode(ctx, id, false)
 }
 
-func (s *Service) openRunnable(ctx context.Context, id string) (*runtime, error) {
+func (s *Service) openRunnableAcquired(ctx context.Context, id string) (*runtime, error) {
 	return s.openMode(ctx, id, true)
 }
 
@@ -180,15 +187,24 @@ func (s *Service) openMode(ctx context.Context, id string, execution bool) (*run
 		return nil, core.ErrClosed
 	}
 	if found := s.runtimes[id]; found != nil {
+		found.touch()
+		found.runtimeUsers.Add(1)
 		s.mu.Unlock()
+		var err error
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			err = ctx.Err()
 		case <-found.ready:
-			return found, found.openErr
+			err = found.openErr
 		}
+		if err != nil {
+			found.releaseRuntime()
+		}
+		return found, err
 	}
 	r := &runtime{service: s, id: id, ready: make(chan struct{}), processes: map[string]standardtools.Process{}}
+	r.touch()
+	r.runtimeUsers.Add(1)
 	s.runtimes[id] = r
 	s.workers.Add(1)
 	s.mu.Unlock()
@@ -199,6 +215,7 @@ func (s *Service) openMode(ctx context.Context, id string, execution bool) (*run
 	close(r.ready)
 	if err != nil {
 		delete(s.runtimes, id)
+		r.releaseRuntime()
 	}
 	s.mu.Unlock()
 	s.workers.Done()
@@ -280,10 +297,11 @@ func (r *runtime) initialize(ctx context.Context) (err error) {
 			}
 		}
 		if r.subagent != nil && r.subagent.InheritContext {
-			parent, openErr := s.open(ctx, record.SubagentParentID)
+			parent, openErr := s.openAcquired(ctx, record.SubagentParentID)
 			if openErr != nil {
 				return openErr
 			}
+			defer parent.releaseRuntime()
 			child, forkErr := parent.core.Load().Fork(ctx, r.subagent.ForkEntryID, core.ForkOptions{ID: r.id, Mode: core.ForkShared})
 			if forkErr != nil {
 				return forkErr
@@ -293,10 +311,11 @@ func (r *runtime) initialize(ctx context.Context) (err error) {
 			}
 			session, err = core.OpenSession(ctx, config, r.id)
 		} else if record.ParentSessionID != "" {
-			parent, openErr := s.open(ctx, record.ParentSessionID)
+			parent, openErr := s.openAcquired(ctx, record.ParentSessionID)
 			if openErr != nil {
 				return openErr
 			}
+			defer parent.releaseRuntime()
 			child, forkErr := parent.core.Load().Fork(ctx, record.ForkEntryID, core.ForkOptions{ID: r.id, Mode: core.ForkDetached})
 			if forkErr != nil {
 				return forkErr
@@ -359,7 +378,7 @@ func (r *runtime) initialize(ctx context.Context) (err error) {
 func (r *runtime) coreConfig(record domain.Session) core.Config {
 	s := r.service
 	config := core.Config{
-		Store: subagentWakeStore{Store: s.CoreStore, service: s}, ResolveModel: r.resolveModel, RestoreModel: r.restoreModel, EstimateTokensReadOnly: modelbridge.EstimateTokens,
+		Store: s.sessionCoreStore(), ResolveModel: r.resolveModel, RestoreModel: r.restoreModel, EstimateTokensReadOnly: modelbridge.EstimateTokens,
 		SystemPrompt: systemPromptFor(record), Tools: r.hostTools(),
 		Compaction: core.CompactionPolicy{SystemPrompt: r.compactionPrompt}, CollectContextReadOnly: r.collectContext,
 		MaxContextBytes: 64 << 20, MaxParallelTools: 8,
@@ -408,12 +427,19 @@ func (r *runtime) currentBinding(ctx context.Context) (domain.ExecutionBinding, 
 	return b, err
 }
 
-func (s *Service) Core(ctx context.Context, id string) (*core.Session, error) {
-	r, err := s.open(ctx, id)
+// Core returns the current handle and a release function. The caller must
+// release the handle after its last use, even if ctx has been canceled.
+func (s *Service) Core(ctx context.Context, id string) (*core.Session, func(), error) {
+	r, err := s.openAcquired(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return r.readableCore()
+	session, err := r.readableCore()
+	if err != nil {
+		r.releaseRuntime()
+		return nil, nil, err
+	}
+	return session, sync.OnceFunc(r.releaseRuntime), nil
 }
 func (s *Service) CreateSession(ctx context.Context, agentID, title string) (domain.Session, error) {
 	return s.createSession(ctx, agentID, title, domain.ID("session"), "web", false, false, "")
@@ -583,7 +609,14 @@ func (s *Service) Close(ctx context.Context) error {
 		}
 	}
 	done := make(chan struct{})
-	go func() { s.workers.Wait(); s.subagentWorkers.Wait(); close(done) }()
+	go func() {
+		s.workers.Wait()
+		s.subagentWorkers.Wait()
+		if s.reaperDone != nil {
+			<-s.reaperDone
+		}
+		close(done)
+	}()
 	select {
 	case <-done:
 	case <-ctx.Done():

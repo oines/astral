@@ -29,10 +29,11 @@ func TestCompactionPromptFollowsCurrentIMBinding(t *testing.T) {
 		if err := f.service.Compact(f.ctx, id, ""); err != nil {
 			t.Fatal(err)
 		}
-		session, err := f.service.Core(f.ctx, id)
+		session, releaseCore, err := f.service.Core(f.ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer releaseCore()
 		page, err := session.Attempts().Scan(f.ctx, core.AttemptQuery{Purpose: "compaction", Reverse: true, Limit: 1, MaxBytes: 8 << 20})
 		if err != nil || len(page.Attempts) != 1 {
 			t.Fatalf("missing actual compaction request: %v", err)
@@ -93,10 +94,11 @@ func TestCompactionPromptFollowsCurrentIMBinding(t *testing.T) {
 	f.restart(t)
 	check("reopening a bound Session", f.session.ID, imCompactionPrompt)
 
-	parent, err := f.service.Core(f.ctx, f.session.ID)
+	parent, releaseCore2, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore2()
 	child, err := f.service.Fork(f.ctx, f.session.ID, parent.Head(), "unbound copy", domain.ID("session"))
 	if err != nil {
 		t.Fatal(err)

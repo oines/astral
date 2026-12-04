@@ -14,6 +14,48 @@ import (
 	"github.com/oines/astral/internal/testkit"
 )
 
+func TestFeishuServiceSharesOnlyAccessTokenAcrossAdapters(t *testing.T) {
+	p := testkit.New(t, 1, nil)
+	f := newFeishuFixture(t)
+	service := New(p.Store, p.Harness)
+	connection := domain.Connection{Name: "Feishu", AgentID: p.Agent.ID, Adapter: "feishu.bot", Enabled: true, AccessMode: "all",
+		Config: encoded(FeishuConfig{AppID: "cli_app", BaseURL: f.server.URL})}
+	secret := "app-secret"
+	if err := service.SaveConnection(p.Context, &connection, &secret); err != nil {
+		t.Fatal(err)
+	}
+	makeAdapter := func() *feishu {
+		t.Helper()
+		adapter, err := service.adapter(p.Context, connection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return adapter.(*feishu)
+	}
+	first, second := makeAdapter(), makeAdapter()
+	if first == second || first.access != second.access {
+		t.Fatal("operations and pollers must share the token cache but own separate adapter state")
+	}
+	var group sync.WaitGroup
+	for _, adapter := range []*feishu{first, second} {
+		group.Go(func() {
+			if token, err := adapter.accessToken(p.Context); err != nil || token != "tenant-token" {
+				t.Errorf("failed to obtain tenant token: %v", err)
+			}
+		})
+	}
+	group.Wait()
+	if got := f.authCount.Load(); got != 2 {
+		t.Fatalf("expected one validation and one shared tenant token request, got %d", got)
+	}
+	if err := service.SaveConnection(p.Context, &connection, &secret); err != nil {
+		t.Fatal(err)
+	}
+	if rotated := makeAdapter(); rotated.access == first.access {
+		t.Fatal("credential rotation reused the prior tenant token")
+	}
+}
+
 func TestFeishuServiceActivatesAndContinuesOnlyThroughExplicitSend(t *testing.T) {
 	for _, chatType := range []string{"group", "p2p"} {
 		t.Run(chatType, func(t *testing.T) {

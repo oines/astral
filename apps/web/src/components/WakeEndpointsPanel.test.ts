@@ -1,9 +1,10 @@
 /* eslint-disable vue/one-component-per-file -- Shared controls are isolated SSR test stubs. */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createSSRApp, defineComponent, getCurrentInstance, h, nextTick, reactive, ref, type Ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createSSRApp, defineComponent, getCurrentInstance, h, nextTick, reactive, ref, type Component, type Ref } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import WakeEndpointsPanel from './WakeEndpointsPanel.vue'
-import type { WakeEndpoint, WakePatch } from '../lib/wake-endpoints'
+import { wakeBlocked, type WakeEndpoint, type WakePatch } from '../lib/wake-endpoints'
+import { mountComponent } from '../test/mount-component'
 
 interface Setup {
   editor?: WakeEndpoint
@@ -34,7 +35,6 @@ vi.mock('../stores/app', () => ({ useAppStore: () => fixture.app }))
 vi.mock('vue-router', () => ({ useRoute: () => fixture.route, useRouter: () => ({ replace: fixture.replace }) }))
 vi.mock('../composables/useWakeEndpoints', () => ({ useWakeEndpoints: () => fixture.feed }))
 vi.mock('../composables/useClipboard', () => ({ useClipboard: () => ({ copy: fixture.copy, copied: false }) }))
-vi.mock('@vueuse/core', () => ({ useNow: () => ref(new Date('2026-11-08T03:00:00Z')) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, values: Record<string, unknown> = {}) => `${key}${Object.values(values).length ? ` ${Object.values(values).join(' ')}` : ''}`, locale: { value: 'en' } }) }))
 vi.mock('@astral/ui', () => ({
   Button: defineComponent({ setup(_props, { slots, attrs }) {
@@ -66,6 +66,7 @@ beforeEach(() => {
   fixture.feed = { items: ref([endpoint]), ready: ref(true), error: ref(''), update: vi.fn(async (current: WakeEndpoint, patch: WakePatch) => ({ ...current, ...patch, revision: current.revision + 1 })), remove: vi.fn(async () => {}), refresh: vi.fn(async () => {}) }
   vi.clearAllMocks()
 })
+afterEach(() => vi.restoreAllMocks())
 
 describe('Agent-created event endpoint management', () => {
   it('opens the linked endpoint in the right Bot once and preserves a draft across SSE refreshes', async () => {
@@ -101,6 +102,7 @@ describe('Agent-created event endpoint management', () => {
     expect(fixture.setup!.editor?.id).toBe(endpoint.id)
   })
   it('lists endpoints and temporary protection separately from manual pause without exposing create or credential controls', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-08T03:00:00Z'))
     fixture.feed.items.value = [{ ...endpoint, blocked_until: '2026-11-08T03:01:00Z', last_received_at: '2026-11-08T02:59:59Z' }, { ...endpoint, id: 'other', agent_id: 'other-bot', title: 'Another Bot' }]
     const html = await render()
     expect(html).toContain('Minecraft events')
@@ -110,6 +112,34 @@ describe('Agent-created event endpoint management', () => {
     expect(html).not.toContain('Another Bot')
     expect(html).not.toMatch(/wakeCreate|wakeRotate|wakeCredential|wakeReveal/)
     expect(fixture.feed.update).not.toHaveBeenCalled()
+  })
+
+  it('reschedules an early expiration timeout even when the clock returns the same millisecond', async () => {
+    vi.useFakeTimers()
+    const start = Date.parse('2026-11-08T03:00:00Z')
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start)
+    const blocked = { ...endpoint, blocked_until: new Date(start + 1).toISOString() }
+    fixture.feed.items.value = [blocked]
+    const component = { ...WakeEndpointsPanel, render: () => null } as Component
+    const mounted = mountComponent(component)
+    try {
+      const state = (mounted.instance.$ as unknown as { setupState: { now: number } }).setupState
+      expect(wakeBlocked(blocked, state.now)).toBe(true)
+      vi.advanceTimersByTime(1)
+      await nextTick()
+      expect(wakeBlocked(blocked, state.now)).toBe(true)
+      expect(vi.getTimerCount()).toBe(1)
+
+      clock.mockReturnValue(start + 1)
+      vi.advanceTimersByTime(1)
+      await nextTick()
+      expect(wakeBlocked(blocked, state.now)).toBe(false)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      mounted.unmount()
+      clock.mockRestore()
+      vi.useRealTimers()
+    }
   })
 
   it('edits only mutable fields and preserves independent maintenance notes', async () => {

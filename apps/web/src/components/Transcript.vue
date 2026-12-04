@@ -14,6 +14,7 @@ import TranscriptActions from './TranscriptActions.vue'
 import CompactionDivider from './CompactionDivider.vue'
 import UserMessageText from './UserMessageText.vue'
 import { useTranscriptScroll } from '../composables/useTranscriptScroll'
+import { useMessageDay } from '../composables/useSharedNow'
 import { createMessageTimeFormatter } from '../lib/message-time'
 import { formatDateTime } from '../lib/timezone'
 import { useAppStore } from '../stores/app'
@@ -42,6 +43,7 @@ const durable = computed(() => {
 const groups = computed(() => liveTranscriptGroups(props.state, durable.value))
 const attachmentCache = new WeakMap<Entry, ReturnType<typeof messageAttachments>>()
 const formatTimestamp = computed(() => createMessageTimeFormatter(locale.value, app.displayTimezone))
+const day = useMessageDay(() => app.displayTimezone)
 
 // Track unseen activity at the tail while the reader is scrolled up.
 const unseenNew = ref(false)
@@ -72,21 +74,6 @@ function groupTime(group: TranscriptGroup) {
     return entry.time
   }
   return undefined
-}
-function groupProcessKey(group: TranscriptGroup) {
-  const processes = props.state.processes
-  if (!processes || group.role !== 'assistant') return ''
-  let sig = ''
-  for (const block of group.blocks) {
-    if (block.kind !== 'process') continue
-    for (const item of block.items) {
-      if (item.kind !== 'tool') continue
-      const execID = item.entry.tool?.invocation.execution_id
-      const proc = execID ? processes[execID] : undefined
-      if (proc) sig += `${execID}:${proc.running ? 1 : 0}:${proc.exit_code ?? ''};`
-    }
-  }
-  return sig
 }
 function statusText(group: TranscriptGroup) {
   const params = { ...group.statusParams }
@@ -132,8 +119,8 @@ function imageDimensions(image: Content) {
   const height = Number(metadata.height)
   return { width: width > 0 ? width : undefined, height: height > 0 ? height : undefined }
 }
-function scheduledTime(entry: Entry) { return formatTimestamp.value(scheduledMessage(entry)?.deliveredAt, new Date()) }
-function externalTime(entry: Entry) { return formatTimestamp.value(externalMessage(entry)?.deliveredAt, new Date()) }
+function scheduledTime(entry: Entry) { return formatTimestamp.value(scheduledMessage(entry)?.deliveredAt, day.value) }
+function externalTime(entry: Entry) { return formatTimestamp.value(externalMessage(entry)?.deliveredAt, day.value) }
 </script>
 <template>
   <div class="transcript-viewport">
@@ -168,7 +155,7 @@ function externalTime(entry: Entry) { return formatTimestamp.value(externalMessa
         <section
           v-for="(group, groupIndex) in groups"
           :key="group.key"
-          v-memo="[group, groupIndex === groups.length - 1, locale, app.displayTimezone, groupProcessKey(group)]"
+          v-memo="[group, groupIndex === groups.length - 1, locale, app.displayTimezone, day, state, sessionID, readonly]"
           class="transcript-turn"
           :class="`turn-${group.role}`"
         >

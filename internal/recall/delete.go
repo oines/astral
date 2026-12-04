@@ -9,7 +9,7 @@ import (
 // DeleteAgent completes the snapshot cleanup after DeleteSession has erased
 // each owned Rollout projection. Empty-result snapshots have no Session link,
 // so they must be removed by Agent ownership as well. Snapshot publication
-// rechecks the durable Host intent under the same SQLite writer.
+// rechecks the durable Host intent under the same publication lock.
 func (s *Service) DeleteAgent(ctx context.Context, id string) error {
 	var agent domain.Agent
 	if err := s.store.Get(ctx, "agents", id, &agent); err != nil {
@@ -24,6 +24,8 @@ func (s *Service) DeleteAgent(ctx context.Context, id string) error {
 		return err
 	}
 	defer release()
+	s.snapshots.Lock()
+	defer s.snapshots.Unlock()
 	_, err = db.ExecContext(ctx, "DELETE FROM snapshots WHERE agent_id=?", id)
 	return err
 }
@@ -43,6 +45,8 @@ func (s *Service) DeleteSession(ctx context.Context, id, rollout string) error {
 		}
 		defer unlock()
 	}
+	s.snapshots.Lock()
+	defer s.snapshots.Unlock()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

@@ -14,6 +14,24 @@ type subagentWakeStore struct {
 	service *Service
 }
 
+type sizedRolloutReads interface {
+	GetSized(context.Context, string, string) (core.Record, int, error)
+	ScanSized(context.Context, string, core.Query) (core.Page, int, error)
+}
+
+type sizedSubagentWakeStore struct {
+	subagentWakeStore
+	sizedRolloutReads
+}
+
+func (s *Service) sessionCoreStore() core.Store {
+	wrapped := subagentWakeStore{Store: s.CoreStore, service: s}
+	if reads, ok := s.CoreStore.(sizedRolloutReads); ok {
+		return sizedSubagentWakeStore{subagentWakeStore: wrapped, sizedRolloutReads: reads}
+	}
+	return wrapped
+}
+
 func (s subagentWakeStore) Commit(ctx context.Context, id string, commit core.Commit) (core.Receipt, error) {
 	receipt, err := s.Store.Commit(ctx, id, commit)
 	if err == nil {

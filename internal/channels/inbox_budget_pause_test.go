@@ -112,10 +112,11 @@ func TestInboxCompactionBudgetPauseRetainsQueueAcrossRestartAndRecoversAfterMode
 		state, err := p.CoreStore.LoadState(p.Context, b.SessionID)
 		return err == nil && state.PendingInputs[core.InputContext] == 0
 	})
-	session, err := p.Harness.Core(p.Context, b.SessionID)
+	session, releaseCore, err := p.Harness.Core(p.Context, b.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	page, err := session.History().Scan(p.Context, core.Query{Kind: core.EntryContext, Limit: 1000, MaxBytes: 8 << 20})
 	if err != nil {
 		t.Fatal(err)

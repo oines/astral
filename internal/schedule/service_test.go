@@ -66,6 +66,49 @@ func mustCreate(t *testing.T, s *Service, input Input) domain.Schedule {
 	return plan
 }
 
+func TestInterruptedClaimKeepsOriginalPromptAcrossPlanEdit(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var delivered, recovered Occurrence
+	s, now := fixture(t, func(_ context.Context, occurrence Occurrence) error {
+		delivered = occurrence
+		cancel() // Delivery may have committed, but the schedule cannot finalize.
+		return nil
+	})
+	s.accepted = func(_ context.Context, occurrence Occurrence) (bool, error) {
+		recovered = occurrence
+		return true, nil
+	}
+	at := now.Add(time.Minute)
+	input := once(at)
+	created := mustCreate(t, s, input)
+	if err := s.Step(ctx, at); !errors.Is(err, context.Canceled) {
+		t.Fatalf("dispatch did not leave an interrupted claim: %v", err)
+	}
+	var pending record
+	if err := s.store.Get(t.Context(), Kind, created.ID, &pending); err != nil || pending.Pending == nil || *pending.Pending != delivered || delivered.Prompt != input.Prompt {
+		t.Fatalf("persisted claim differs from delivered occurrence: %+v, %+v, %v", pending, delivered, err)
+	}
+	input.Enabled, input.Prompt = pending.Enabled, "Check another project"
+	if _, err := s.Update(t.Context(), "a", created.ID, input, pending.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Step(t.Context(), at); err != nil {
+		t.Fatal(err)
+	}
+	if recovered != delivered {
+		t.Fatalf("recovery changed the occurrence: %+v versus %+v", recovered, delivered)
+	}
+	plan, err := s.Get(t.Context(), "a", created.ID)
+	if err != nil || plan.LastStatus != "delivered" || plan.Prompt != input.Prompt {
+		t.Fatalf("recovery discarded plan edit: %+v, %v", plan, err)
+	}
+	var historical record
+	if err = s.store.Version(t.Context(), Kind, plan.ID, pending.Revision, &historical); !domain.IsMissing(err) {
+		t.Fatalf("schedule claim retained a history revision: %v", err)
+	}
+}
+
 func TestOnceDeliveryIsConsumedOnceAndBroadcastToAllSubscribers(t *testing.T) {
 	var deliveries []Occurrence
 	s, now := fixture(t, func(_ context.Context, occurrence Occurrence) error {
@@ -342,8 +385,10 @@ func TestWorkerDispatchesLaterTickWhileAnotherPlanIsDelivering(t *testing.T) {
 		}
 	}
 	clock.Store(slow.NextRunAt.UnixNano())
+	setZone(t, s.store, "UTC") // Wake the timer worker after advancing the fake clock.
 	awaitDelivery(slowStarted, slow)
 	clock.Store(fast.NextRunAt.UnixNano())
+	setZone(t, s.store, "UTC")
 	awaitDelivery(fastStarted, fast)
 
 	closeCtx, cancelClose := context.WithCancel(ctx)
@@ -367,6 +412,31 @@ func TestWorkerDispatchesLaterTickWhileAnotherPlanIsDelivering(t *testing.T) {
 	unblock()
 	if err := s.Close(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWorkerArmsNewDeadlineWhileIdle(t *testing.T) {
+	delivery := make(chan Occurrence, 1)
+	s, _ := fixture(t, func(_ context.Context, occurrence Occurrence) error {
+		delivery <- occurrence
+		return nil
+	})
+	s.now = time.Now
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close(context.Background()) }()
+	deadline := time.Now().Add(400 * time.Millisecond).UTC()
+	plan := mustCreate(t, s, once(deadline))
+	select {
+	case occurrence := <-delivery:
+		if occurrence.ScheduleID != plan.ID || !occurrence.ScheduledAt.Equal(deadline) || time.Now().Before(deadline) {
+			t.Fatalf("worker delivered at the wrong deadline: %+v", occurrence)
+		}
+	case <-ctx.Done():
+		t.Fatal("worker did not arm the new plan's deadline")
 	}
 }
 

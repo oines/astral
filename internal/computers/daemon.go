@@ -56,6 +56,7 @@ type Daemon struct {
 	apiTokens      map[string]*daemonProcess
 	outputBudget   *processOutputBudget
 	fileWriteSlots chan struct{}
+	fileVersions   fileVersions
 	skills         *managedSkills
 	closed         bool
 }
@@ -250,6 +251,7 @@ func (d *Daemon) cleanupConnection(generation *daemonConnection) error {
 		generation.closing = true
 		if d.connection == generation {
 			d.peer = nil
+			clear(d.gateways)
 		}
 		processes := make(map[string]*daemonProcess)
 		for id, p := range d.processes {
@@ -431,12 +433,16 @@ func rejectLocalAPI(w http.ResponseWriter) {
 	http.Error(w, "a live command API credential is required", http.StatusUnauthorized)
 }
 
-func (d *Daemon) ensureGateway(b domain.ExecutionBinding) (domain.ExecutionBinding, error) {
+func (d *Daemon) ensureGateway(generation *daemonConnection, b domain.ExecutionBinding) (domain.ExecutionBinding, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.closed {
-		return b, domain.Offline("daemon is closed")
+	if !d.connectedLocked(generation) {
+		return b, domain.Offline("daemon connection is no longer active")
 	}
+	return d.ensureGatewayLocked(b)
+}
+
+func (d *Daemon) ensureGatewayLocked(b domain.ExecutionBinding) (domain.ExecutionBinding, error) {
 	if err := d.startLocalAPILocked(); err != nil {
 		return b, err
 	}
@@ -521,7 +527,7 @@ func (d *Daemon) handle(ctx context.Context, generation *daemonConnection, reque
 		if err != nil {
 			return err
 		}
-		if b, err = d.ensureGateway(b); err != nil {
+		if b, err = d.ensureGateway(generation, b); err != nil {
 			return err
 		}
 		return out.JSON(b)
@@ -587,11 +593,9 @@ func (d *Daemon) handle(ctx context.Context, generation *daemonConnection, reque
 		}
 		info := FileInfo{Path: path.Path, Name: stat.Name(), Size: stat.Size(), ModTime: stat.ModTime(), MediaType: fileMediaType(path.Path)}
 		if call.Version != "" {
-			hash := sha256.New()
-			if _, err = copyContext(ctx, hash, file); err != nil {
+			if info.Version, err = d.fileVersions.version(ctx, file, stat); err != nil {
 				return err
 			}
-			info.Version = hex.EncodeToString(hash.Sum(nil))
 			if info.Version != call.Version {
 				return domain.Conflict("source file version changed")
 			}
@@ -614,7 +618,7 @@ func (d *Daemon) handle(ctx context.Context, generation *daemonConnection, reque
 		}
 		_, err = copyContext(ctx, out, input)
 		after, statErr := file.Stat()
-		if statErr != nil || after.Size() != stat.Size() || !after.ModTime().Equal(stat.ModTime()) {
+		if statErr != nil || !sameFileVersion(stat, after) {
 			return domain.Conflict("source file changed during transfer")
 		}
 		return err

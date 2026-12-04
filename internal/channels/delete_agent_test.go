@@ -54,6 +54,13 @@ func TestDeleteAgentDrainsOwnIMWorkersAndErasesChannelStore(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.connectionAccessToken(c, "fixture-own"); err != nil {
+		t.Fatal(err)
+	}
+	otherAccess, err := s.connectionAccessToken(otherConnection, "fixture-other")
+	if err != nil {
+		t.Fatal(err)
+	}
 	event := domain.Observation{ID: "owned-archive", ConnectionID: c.ID, ConversationID: binding.ConversationID, ExternalEventID: "owned", Text: "private platform message"}
 	if _, err := p.Store.Archive(p.Context, event); err != nil {
 		t.Fatal(err)
@@ -131,6 +138,16 @@ func TestDeleteAgentDrainsOwnIMWorkersAndErasesChannelStore(t *testing.T) {
 		}
 	case <-p.Context.Done():
 		t.Fatal(p.Context.Err())
+	}
+	s.tokens.mu.Lock()
+	_, ownCached := s.tokens.entries[c.ID]
+	remaining := s.tokens.entries[otherConnection.ID]
+	s.tokens.mu.Unlock()
+	if ownCached || remaining.token != otherAccess {
+		t.Fatal("Bot deletion kept its OAuth token or removed another Bot's token")
+	}
+	if _, err := s.connectionAccessToken(c, "fixture-own"); !domain.IsMissing(err) {
+		t.Fatal("a stale adapter recreated a deleted Bot's token cache")
 	}
 	for _, kind := range []string{"connections", "conversations", "bindings", "outbox", "channel_cursors", "inbox_cursors", "probe_cursors", "channel_commands"} {
 		records, err := p.Store.Retained(p.Context, kind)

@@ -162,7 +162,8 @@ func TestDaemonWaitReportsSpoolFailureAfterProcessExit(t *testing.T) {
 	}
 	process.output.mu.Lock()
 	var spool string
-	for _, segment := range process.output.segments {
+	for i := range process.output.segmentCount {
+		segment := process.output.segmentLockedAt(i)
 		if segment.path != "" {
 			spool = segment.path
 			break

@@ -103,12 +103,42 @@ func newManagedSkills(root string) *managedSkills {
 }
 
 type managedSkillMetadata struct{ name, description string }
+type discoveredSkillMetadata struct{ name, description, digest string }
 
 type managedSkillCache struct {
 	mu      sync.Mutex
 	entries map[string]managedSkillMetadata
 	keys    [managedSkillCacheEntries]string
 	next    int
+	// Discovery gates this stat-keyed cache on settled file timestamps.
+	files    map[fileVersionKey]discoveredSkillMetadata
+	fileKeys [managedSkillCacheEntries]fileVersionKey
+	nextFile int
+}
+
+func (c *managedSkillCache) cachedFile(key fileVersionKey) (discoveredSkillMetadata, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	metadata, ok := c.files[key]
+	return metadata, ok
+}
+
+func (c *managedSkillCache) rememberFile(key fileVersionKey, metadata discoveredSkillMetadata) {
+	if len(metadata.name)+len(metadata.description) > managedSkillCacheEntryBytes {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.files[key]; exists {
+		return
+	}
+	if c.files == nil {
+		c.files = make(map[fileVersionKey]discoveredSkillMetadata)
+	}
+	delete(c.files, c.fileKeys[c.nextFile])
+	c.files[key] = metadata
+	c.fileKeys[c.nextFile] = key
+	c.nextFile = (c.nextFile + 1) % len(c.fileKeys)
 }
 
 func (c *managedSkillCache) frontmatter(digest string, data []byte) (string, string, error) {

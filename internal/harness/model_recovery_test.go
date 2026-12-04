@@ -97,10 +97,11 @@ func TestUnavailableModelDoesNotBlockColdSessionInspectionOrRepair(t *testing.T)
 			if err != nil || inspected.Selection.ID != before.Selection.ID {
 				t.Fatalf("context inspection lost unavailable model snapshot: %v", err)
 			}
-			session, err := f.service.Core(f.ctx, f.session.ID)
+			session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer releaseCore()
 			attempts, err := session.Attempts().Scan(f.ctx, core.AttemptQuery{Purpose: "generation", Limit: 20})
 			if err != nil || len(attempts.Attempts) != 1 {
 				t.Fatalf("unavailable model blocked attempt history: %v", err)
@@ -296,10 +297,11 @@ func TestColdInspectionDoesNotAdvanceModelRevision(t *testing.T) {
 	if err != nil || !jsonEqual(view.Selection, before.Selection) {
 		t.Fatalf("fresh execution changed the persistent choice: %+v %v", view, err)
 	}
-	session, err := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	attempts, err := session.Attempts().Scan(f.ctx, core.AttemptQuery{Purpose: "generation", Limit: 20})
 	if err != nil || len(attempts.Attempts) != 1 || attempts.Attempts[0].Input.Model.ID == oldRef {
 		t.Fatalf("execution did not freeze the latest model revision: %+v %v", attempts, err)

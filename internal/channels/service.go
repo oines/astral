@@ -34,6 +34,7 @@ type Service struct {
 	reconcileWake  chan struct{}
 	sending        map[string]string // conversation bucket to ConnectionID
 	statuses       map[string]Status
+	tokens         channelTokenCache
 	weixinLogins   map[string]*weixinLogin
 	probeQuiet     time.Duration
 	probeMaxWait   time.Duration
@@ -77,7 +78,9 @@ func decodeRecords[T any](records []persistence.Record) ([]T, error) {
 	}
 	return result, nil
 }
-func list[T any](ctx context.Context, store *persistence.Store, kind string) ([]T, error) {
+func list[T any](ctx context.Context, store interface {
+	List(context.Context, string) ([]persistence.Record, error)
+}, kind string) ([]T, error) {
 	records, err := store.List(ctx, kind)
 	if err != nil {
 		return nil, err
@@ -95,6 +98,15 @@ func (s *Service) adapter(ctx context.Context, connection domain.Connection) (Ad
 	}
 	adapter, err := factory(connection, token, s.Client)
 	if err == nil {
+		switch a := adapter.(type) {
+		case *feishu:
+			a.access, err = s.connectionAccessToken(connection, token)
+		case *qqbot:
+			a.access, err = s.connectionAccessToken(connection, token)
+		}
+		if err != nil {
+			return nil, err
+		}
 		// A protocol may need durable per-chat tokens. They stay in the
 		// adapter's private records rather than Core or model-visible fields.
 		if persistent, ok := adapter.(interface{ setStore(*persistence.Store) }); ok {
@@ -103,10 +115,26 @@ func (s *Service) adapter(ctx context.Context, connection domain.Connection) (Ad
 	}
 	return adapter, err
 }
+
+func (s *Service) connectionAccessToken(connection domain.Connection, secret string) (*channelAccessToken, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.deletingAgents[connection.AgentID] {
+		return nil, domain.Missing("Bot", connection.AgentID)
+	}
+	return s.tokens.get(connection, secret, s.Client), nil
+}
+
 func (s *Service) Capabilities(ctx context.Context, id string) (Capabilities, error) {
 	var c domain.Connection
 	if err := s.Store.Get(ctx, "connections", id, &c); err != nil {
 		return Capabilities{}, err
+	}
+	if s.Registry[c.Adapter] == nil {
+		return Capabilities{}, domain.Invalid("this channel adapter is not supported")
+	}
+	if definition, ok := builtInAdapters[c.Adapter]; ok {
+		return definition.capabilities(), nil
 	}
 	adapter, err := s.adapter(ctx, c)
 	if err != nil {
@@ -185,7 +213,7 @@ func (s *Service) saveConnection(ctx context.Context, c *domain.Connection, toke
 	c.Cursor = "" // Poll offsets are operational records, not editable configuration.
 	s.gate.Lock()
 	defer s.gate.Unlock()
-	return s.Store.Update(ctx, func(tx *persistence.Tx) error {
+	err = s.Store.Update(ctx, func(tx *persistence.Tx) error {
 		if err := tx.RequireActiveAgent(ctx, c.AgentID); err != nil {
 			return err
 		}
@@ -210,11 +238,15 @@ func (s *Service) saveConnection(ctx context.Context, c *domain.Connection, toke
 		}
 		return tx.Save(ctx, "connections", &c.Meta, c)
 	})
+	if err == nil && (token != nil || !bytes.Equal(prior.Config, c.Config)) {
+		s.tokens.invalidate(prior)
+	}
+	return err
 }
 func (s *Service) DeleteConnection(ctx context.Context, id string, revision int64) error {
 	s.gate.Lock()
 	defer s.gate.Unlock()
-	return s.Store.Update(ctx, func(tx *persistence.Tx) error {
+	err := s.Store.Update(ctx, func(tx *persistence.Tx) error {
 		records, err := tx.List(ctx, "conversations")
 		if err != nil {
 			return err
@@ -230,6 +262,10 @@ func (s *Service) DeleteConnection(ctx context.Context, id string, revision int6
 		}
 		return tx.Delete(ctx, "connections", id, revision)
 	})
+	if err == nil {
+		s.tokens.remove(id)
+	}
+	return err
 }
 func (s *Service) ResolveConversation(ctx context.Context, id, external, topic string) (domain.Conversation, error) {
 	var c domain.Connection
@@ -248,28 +284,53 @@ func (s *Service) ResolveConversation(ctx context.Context, id, external, topic s
 	return conversation, err
 }
 func (s *Service) saveConversation(ctx context.Context, c *domain.Conversation) error {
-	return s.Store.Update(ctx, func(tx *persistence.Tx) error {
+	var candidate domain.Conversation
+	load := func(reader interface {
+		persistence.SessionAccessReader
+		RequireActiveAgent(context.Context, string) error
+	}) (bool, error) {
+		candidate = *c
 		var connection domain.Connection
-		if err := tx.Get(ctx, "connections", c.ConnectionID, &connection); err != nil {
-			return err
+		if err := reader.Get(ctx, "connections", candidate.ConnectionID, &connection); err != nil {
+			return false, err
 		}
-		if err := tx.RequireActiveAgent(ctx, connection.AgentID); err != nil {
-			return err
+		if err := reader.RequireActiveAgent(ctx, connection.AgentID); err != nil {
+			return false, err
 		}
 		var prior domain.Conversation
-		err := tx.Get(ctx, "conversations", c.ID, &prior)
+		err := reader.Get(ctx, "conversations", candidate.ID, &prior)
 		if err != nil && !domain.IsMissing(err) {
-			return err
+			return false, err
 		}
 		if err == nil {
-			c.Meta = prior.Meta
-			c.ProactiveEnabled = prior.ProactiveEnabled
-			c.ObservationContextDisabled = prior.ObservationContextDisabled
-			if c.Title == prior.Title && c.Kind == prior.Kind {
-				return nil
-			}
+			candidate.Meta = prior.Meta
+			candidate.ProactiveEnabled = prior.ProactiveEnabled
+			candidate.ObservationContextDisabled = prior.ObservationContextDisabled
+			return candidate.Title == prior.Title && candidate.Kind == prior.Kind, nil
 		}
-		if err = tx.Save(ctx, "conversations", &c.Meta, c); err != nil {
+		return false, nil
+	}
+	// Consult one read snapshot for repeated inbound events. Writes recheck the
+	// account and revision inside the transaction that updates the title.
+	var unchanged bool
+	err := s.Store.View(ctx, func(tx *persistence.ReadTx) error {
+		var err error
+		unchanged, err = load(tx)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if unchanged {
+		*c = candidate
+		return nil
+	}
+	err = s.Store.Update(ctx, func(tx *persistence.Tx) error {
+		unchanged, err := load(tx)
+		if err != nil || unchanged {
+			return err
+		}
+		if err := tx.Save(ctx, "conversations", &candidate.Meta, &candidate); err != nil {
 			return err
 		}
 		records, err := tx.List(ctx, "sessions")
@@ -281,8 +342,8 @@ func (s *Service) saveConversation(ctx context.Context, c *domain.Conversation) 
 			return err
 		}
 		for _, session := range sessions {
-			if session.ConversationID == c.ID && session.BindingID != "" {
-				session.Title = c.Title
+			if session.ConversationID == candidate.ID && session.BindingID != "" {
+				session.Title = candidate.Title
 				if err = tx.Save(ctx, "sessions", &session.Meta, &session); err != nil {
 					return err
 				}
@@ -290,6 +351,10 @@ func (s *Service) saveConversation(ctx context.Context, c *domain.Conversation) 
 		}
 		return nil
 	})
+	if err == nil {
+		*c = candidate
+	}
+	return err
 }
 
 func (s *Service) Start(ctx context.Context) error {
@@ -313,7 +378,7 @@ func (s *Service) Start(ctx context.Context) error {
 			continue
 		}
 		record.Status, record.Error = "unknown", "Server stopped before a platform receipt was committed"
-		if err = s.Store.Save(ctx, "outbox", &record.Meta, &record); err != nil {
+		if err = s.Store.SaveCurrent(ctx, "outbox", &record.Meta, &record); err != nil {
 			return err
 		}
 	}
@@ -557,7 +622,7 @@ func (s *Service) poll(ctx context.Context, c domain.Connection) {
 			if pollErr == nil && batch.NextCursor != offset.Value {
 				next := offset
 				next.Value = batch.NextCursor
-				pollErr = s.Store.Save(ctx, "channel_cursors", &next.Meta, &next)
+				pollErr = s.Store.SaveCurrent(ctx, "channel_cursors", &next.Meta, &next)
 				if pollErr == nil {
 					offset = next
 				}

@@ -30,6 +30,7 @@ type Service struct {
 	closed     bool
 	rollouts   keylock.Locks
 	indexSlots chan struct{}
+	snapshots  sync.Mutex // Serializes publication with erasure of Recall snapshots.
 }
 
 func New(store *persistence.Store, history core.Store) *Service {
@@ -65,6 +66,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
  request BLOB NOT NULL, expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS snapshot_expiry ON snapshots(expires_at);
+CREATE INDEX IF NOT EXISTS snapshot_agent ON snapshots(agent_id);
 CREATE TABLE IF NOT EXISTS catalog_heads (
  rollout_id TEXT NOT NULL, head_id TEXT NOT NULL, activity_at INTEGER NOT NULL,
  PRIMARY KEY(rollout_id,head_id)
@@ -75,6 +77,8 @@ CREATE TABLE IF NOT EXISTS snapshot_sessions (
  activity_at INTEGER NOT NULL, data BLOB NOT NULL,
  PRIMARY KEY(snapshot_id,session_id)
 );
+CREATE INDEX IF NOT EXISTS snapshot_session ON snapshot_sessions(session_id);
+CREATE INDEX IF NOT EXISTS snapshot_rollout ON snapshot_sessions(rollout_id);
 PRAGMA user_version=1;
 `
 
@@ -116,7 +120,7 @@ func (s *Service) database(ctx context.Context) (*sql.DB, error) {
 	uri := url.URL{Scheme: "file", Path: uriPath}
 	options := url.Values{}
 	options.Set("_txlock", "immediate")
-	for _, pragma := range []string{"journal_mode(WAL)", "synchronous(NORMAL)", "busy_timeout(5000)", "foreign_keys(ON)"} {
+	for _, pragma := range []string{"journal_mode(WAL)", "synchronous(NORMAL)", "busy_timeout(5000)", "foreign_keys(ON)", "cache_size(-2048)"} {
 		options.Add("_pragma", pragma)
 	}
 	db, err := sql.Open("sqlite", uri.String()+"?"+options.Encode())
@@ -124,7 +128,8 @@ func (s *Service) database(ctx context.Context) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(4)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxIdleTime(3 * time.Minute)
 	fail := func(err error) (*sql.DB, error) { _ = db.Close(); return nil, err }
 	var version int
 	if err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
@@ -238,16 +243,17 @@ func (s *Service) authorizeSession(ctx context.Context, agentID, id string) (dom
 	if err := s.store.Get(ctx, "sessions", id, &session); err != nil {
 		return session, err
 	}
+	return session, authorizeRecord(ctx, agentID, session, s.store)
+}
+
+func authorizeRecord(ctx context.Context, agentID string, session domain.Session, ancestry persistence.SessionAccessReader) error {
 	if session.Deletion != nil {
-		return domain.Session{}, domain.Missing("Session", id)
+		return domain.Missing("Session", session.ID)
 	}
 	if agentID == "" || session.AgentID != agentID {
-		return domain.Session{}, domain.Forbidden("Session is outside the current Agent view")
+		return domain.Forbidden("Session is outside the current Agent view")
 	}
-	if err := persistence.CheckSessionAccess(ctx, session, s.store); err != nil {
-		return domain.Session{}, err
-	}
-	return session, nil
+	return persistence.CheckSessionAccess(ctx, session, ancestry)
 }
 
 func summary(record domain.Session, head string, activity int64) Session {

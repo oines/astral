@@ -85,10 +85,11 @@ func TestWaitingFallbackRemainsBusyForIMAndProbeFollowsActiveModel(t *testing.T)
 	if err != nil || view.Status != "running" || view.Error != "" || view.CanContinue {
 		t.Fatalf("waiting task exposed terminal failure: %+v %v", view, err)
 	}
-	session, err := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	canProbe, err := f.service.IMCanProbe(f.ctx, f.session.ID, session)
 	if err != nil || canProbe {
 		t.Fatalf("waiting task became idle for Probe: %v %v", canProbe, err)

@@ -203,10 +203,11 @@ func (s *Service) SelectModel(ctx context.Context, id, profileID string, reasoni
 }
 
 func (s *Service) SelectComputer(ctx context.Context, id, computerID, cwd string) error {
-	r, err := s.openRunnable(ctx, id)
+	r, err := s.openRunnableAcquired(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer r.releaseRuntime()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	snapshot, err := r.snapshot()
@@ -282,10 +283,11 @@ func (r *runtime) continueLocked(ctx context.Context) error {
 }
 
 func (s *Service) StopACPRun(ctx context.Context, id, runID string) error {
-	r, err := s.open(ctx, id)
+	r, err := s.openAcquired(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer r.releaseRuntime()
 	if run := r.acpRun.Load(); run != nil && run.ID() == runID {
 		run.Cancel()
 	}
@@ -293,10 +295,11 @@ func (s *Service) StopACPRun(ctx context.Context, id, runID string) error {
 }
 
 func (s *Service) Continue(ctx context.Context, id string) error {
-	r, err := s.openRunnable(ctx, id)
+	r, err := s.openRunnableAcquired(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer r.releaseRuntime()
 	r.mu.Lock()
 	err = r.continueLocked(ctx)
 	r.mu.Unlock()
@@ -306,10 +309,11 @@ func (s *Service) Continue(ctx context.Context, id string) error {
 	return err
 }
 func (s *Service) Stop(ctx context.Context, id string) error {
-	r, err := s.open(ctx, id)
+	r, err := s.openAcquired(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer r.releaseRuntime()
 	// Cancel before waiting for admission: an in-flight maintenance operation
 	// can need this cancellation to release r.mu. Recheck after locking so a
 	// fallback successor admitted in that gap is stopped as well.
@@ -333,10 +337,11 @@ func (s *Service) Stop(ctx context.Context, id string) error {
 	return errors.Join(wakeErr, err)
 }
 func (s *Service) Compact(ctx context.Context, id, instructions string) error {
-	r, err := s.openRunnable(ctx, id)
+	r, err := s.openRunnableAcquired(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer r.releaseRuntime()
 	r.mu.Lock()
 	err = r.requireRunnable(ctx)
 	if err == nil {
@@ -356,10 +361,11 @@ func (s *Service) Compact(ctx context.Context, id, instructions string) error {
 	return err
 }
 func (s *Service) ClearPending(ctx context.Context, id, kind string) error {
-	r, err := s.openRunnable(ctx, id)
+	r, err := s.openRunnableAcquired(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer r.releaseRuntime()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.requireRunnable(ctx); err != nil {
@@ -379,10 +385,11 @@ func (s *Service) ClearPending(ctx context.Context, id, kind string) error {
 	return err
 }
 func (s *Service) DecideApproval(ctx context.Context, id, approvalID string, decision core.ApprovalDecision) error {
-	r, err := s.openRunnable(ctx, id)
+	r, err := s.openRunnableAcquired(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer r.releaseRuntime()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.requireRunnable(ctx); err != nil {
@@ -408,10 +415,11 @@ func (s *Service) Fork(ctx context.Context, id, head, title, newID string) (doma
 		return domain.Session{}, err
 	}
 	defer release()
-	parent, err := s.open(ctx, id)
+	parent, err := s.openAcquired(ctx, id)
 	if err != nil {
 		return domain.Session{}, err
 	}
+	defer parent.releaseRuntime()
 	parent.mu.Lock()
 	defer parent.mu.Unlock()
 	var record domain.Session
@@ -508,10 +516,11 @@ func (s *Service) saveSessionPresentation(ctx context.Context, agentID, id strin
 			return domain.Forbidden("subagents are managed through agent_control")
 		}
 	}
-	r, err := s.openRunnable(ctx, id)
+	r, err := s.openRunnableAcquired(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer r.releaseRuntime()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var record domain.Session

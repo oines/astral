@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/oines/astral/internal/domain"
 )
 
 func TestConfigurationSubscriptionIgnoresEventAndLimitStatusFlood(t *testing.T) {
@@ -76,6 +78,15 @@ func TestConfigurationSubscriptionObservesExternalStoreChanges(t *testing.T) {
 	}
 	configuration, unsubscribe := f.s.SubscribeConfiguration()
 	defer unsubscribe()
+	other := domain.Session{Meta: domain.Meta{ID: "unrelated"}, AgentID: f.agent.ID}
+	if err := f.store.Save(f.ctx, "sessions", &other.Meta, &other); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-configuration:
+		t.Fatal("an unrelated Session write woke the endpoint directory")
+	case <-time.After(50 * time.Millisecond):
+	}
 	// Save while the worker is in its delivery cycle so the invalidation must
 	// survive until the worker returns to waiting for Store changes.
 	e.Notes = "/opt/example/changed-externally.py"

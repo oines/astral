@@ -27,6 +27,8 @@ import (
 	"github.com/oines/astral/internal/persistence"
 )
 
+const feishuAuthTimeout = 20 * time.Second
+
 // FeishuConfig is for a tenant's self-built application Bot, with event delivery
 // configured as a long connection. The App Secret remains in the credential store.
 type FeishuConfig struct {
@@ -39,9 +41,7 @@ type feishu struct {
 	config     FeishuConfig
 	secret     string
 	client     *http.Client
-	tokenMu    sync.Mutex
-	token      string
-	tokenUntil time.Time
+	access     *channelAccessToken
 	pollMu     sync.Mutex
 	stream     *feishuStream
 	chatMu     sync.Mutex
@@ -80,7 +80,7 @@ func NewFeishu(connection domain.Connection, secret string, client *http.Client)
 	}
 	owned := *client
 	owned.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &feishu{connection: connection, config: config, secret: secret, client: &owned, chatNames: map[string]string{}}, nil
+	return &feishu{connection: connection, config: config, secret: secret, client: &owned, chatNames: map[string]string{}, access: &channelAccessToken{}}, nil
 }
 
 func feishuID(value string) bool {
@@ -132,6 +132,9 @@ func (f *feishu) request(ctx context.Context, method, path, token, contentType s
 		return nil, domain.Offline("Feishu request could not be completed")
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusUnauthorized {
+		f.access.reject(token)
+	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, (8<<20)+1))
 	if err != nil || len(raw) > 8<<20 {
 		return nil, domain.Offline("Feishu response was interrupted or exceeded the size limit")
@@ -144,11 +147,15 @@ func (f *feishu) request(ctx context.Context, method, path, token, contentType s
 		return nil, domain.Offline(fmt.Sprintf("Feishu returned an invalid response (HTTP %d)", response.StatusCode))
 	}
 	if *envelope.Code != 0 {
-		text := f.redact(envelope.Msg)
+		switch *envelope.Code {
+		case 99991661, 99991663, 99991664:
+			f.access.reject(token)
+		}
+		text := envelope.Msg
 		if token != "" {
 			text = strings.ReplaceAll(text, token, "[redacted]")
 		}
-		return nil, &feishuAPIError{Code: *envelope.Code, Text: text}
+		return nil, &feishuAPIError{Code: *envelope.Code, Text: f.redact(text)}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, domain.Offline("Feishu returned inconsistent success status")
@@ -157,11 +164,13 @@ func (f *feishu) request(ctx context.Context, method, path, token, contentType s
 }
 
 func (f *feishu) accessToken(ctx context.Context) (string, error) {
-	f.tokenMu.Lock()
-	defer f.tokenMu.Unlock()
-	if f.token != "" && time.Now().Before(f.tokenUntil) {
-		return f.token, nil
+	f.access.Lock()
+	defer f.access.Unlock()
+	if f.access.value != "" && time.Now().Before(f.access.until) {
+		return f.access.value, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, feishuAuthTimeout)
+	defer cancel()
 	raw, err := f.request(ctx, http.MethodPost, "/open-apis/auth/v3/tenant_access_token/internal", "", "application/json",
 		bytes.NewReader(encoded(map[string]string{"app_id": f.config.AppID, "app_secret": f.secret})))
 	if err != nil {
@@ -174,9 +183,11 @@ func (f *feishu) accessToken(ctx context.Context) (string, error) {
 	if json.Unmarshal(raw, &result) != nil || result.Token == "" || result.Expire <= 0 {
 		return "", domain.Invalid("Feishu returned an invalid tenant access token")
 	}
-	f.token = result.Token
-	f.tokenUntil = time.Now().Add(time.Duration(result.Expire)*time.Second - 30*time.Second)
-	return f.token, nil
+	if len(result.Token) <= maxCachedAccessTokenBytes {
+		f.access.value = result.Token
+		f.access.until = time.Now().Add(time.Duration(result.Expire)*time.Second - 30*time.Second)
+	}
+	return result.Token, nil
 }
 
 func (f *feishu) call(ctx context.Context, method, path string, body, result any) error {
@@ -651,6 +662,9 @@ func (f *feishu) Download(ctx context.Context, attachment domain.Attachment) (Do
 		return Download{}, domain.Offline("Feishu attachment download could not start")
 	}
 	if response.StatusCode != http.StatusOK {
+		if response.StatusCode == http.StatusUnauthorized {
+			f.access.reject(token)
+		}
 		response.Body.Close()
 		return Download{}, domain.Offline(fmt.Sprintf("Feishu attachment download returned HTTP %d", response.StatusCode))
 	}

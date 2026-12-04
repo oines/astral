@@ -52,10 +52,11 @@ func TestInboxRecoveryYieldsAfterOnePageForNewDelivery(t *testing.T) {
 	})
 	s := New(p.Store, p.Harness)
 	binding := activeDeliveryChat(t, p, s, false, false)
-	session, err := p.Harness.Core(p.Context, binding.SessionID)
+	session, releaseCore, err := p.Harness.Core(p.Context, binding.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	// Model a restart after Core accepted direct drivers, but before the Host
 	// committed its recovery scan position. Replaying them must not create a
 	// second driver or drain multiple archive pages in one inbox iteration.
@@ -138,10 +139,11 @@ func TestInboxRecoveryBusyRetainsProcessedPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	activeDeliveryWait(t, p.Context, entered, "frozen request before new observations")
-	session, err := p.Harness.Core(p.Context, binding.SessionID)
+	session, releaseCore, err := p.Harness.Core(p.Context, binding.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	covered, _ := inboxRecoveryArchive(t, p, binding, "already-accepted-direct-driver", "mention", false)
 	if _, err := session.Steer(p.Context, core.Input{ID: covered.ID + ":trigger", Message: messages.Trigger(covered)}); err != nil {
 		t.Fatal(err)

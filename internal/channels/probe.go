@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
@@ -174,7 +175,7 @@ func (s *Service) coverProbe(ctx context.Context, b domain.ConversationBinding, 
 		return err
 	}
 	position.Sequence = through
-	return s.Store.Save(ctx, "probe_cursors", &position.Meta, &position)
+	return s.Store.SaveCurrent(ctx, "probe_cursors", &position.Meta, &position)
 }
 
 func (s *Service) SetProactive(ctx context.Context, id string, revision int64, enabled bool) (domain.Conversation, error) {
@@ -233,7 +234,7 @@ func (s *Service) updateGroupSettings(ctx context.Context, id string, revision i
 			return err
 		}
 		position.Sequence = head
-		return tx.Save(ctx, "probe_cursors", &position.Meta, &position)
+		return tx.SaveCurrent(ctx, "probe_cursors", &position.Meta, &position)
 	})
 	return conversation, err
 }
@@ -414,24 +415,45 @@ func (s *Service) shouldParticipate(ctx context.Context, b domain.ConversationBi
 	if spec.MaxInputTokens > 0 {
 		limit = min(limit, spec.MaxInputTokens-1024)
 	}
-	for {
-		tokens, err := modelbridge.EstimateTokens(ctx, model, request)
-		if err != nil {
-			return false, err
-		}
-		if tokens <= limit {
-			break
-		}
-		if len(request.Messages) <= 2 {
-			return false, &core.BudgetError{Input: tokens, Window: limit}
-		}
-		request.Messages = request.Messages[1:]
+	request, err = fitProbeRequest(ctx, model, request, limit)
+	if err != nil {
+		return false, err
 	}
 	reply, err := model.Stream(ctx, request, func(core.ModelEvent) {})
 	if err != nil {
 		return false, err
 	}
 	return probeDecision(reply.Message)
+}
+
+func fitProbeRequest(ctx context.Context, model core.Model, request core.Request, limit int) (core.Request, error) {
+	tokens, err := modelbridge.EstimateTokens(ctx, model, request)
+	if err != nil || tokens <= limit {
+		return request, err
+	}
+	// Probe messages are independent user messages, including tool summaries.
+	// The configured estimator adds each message's positive token cost.
+	history := request.Messages
+	best := -1
+	for low, high := 1, len(history)-2; low <= high; {
+		mid := low + (high-low)/2
+		request.Messages = history[mid:]
+		tokens, err = modelbridge.EstimateTokens(ctx, model, request)
+		if err != nil {
+			return request, err
+		}
+		if tokens > limit {
+			low = mid + 1
+		} else {
+			best = mid
+			high = mid - 1
+		}
+	}
+	if best < 0 {
+		return request, &core.BudgetError{Input: tokens, Window: limit}
+	}
+	request.Messages = history[best:]
+	return request, nil
 }
 
 func probeDecision(message core.Message) (bool, error) {
@@ -493,11 +515,33 @@ func probeMessages(history []core.Message, images bool) []core.Message {
 }
 
 func probeExcerpt(value string) string {
-	runes := []rune(value)
-	if len(runes) <= 1024 {
+	if len(value) <= 1024 {
 		return value
 	}
-	return string(runes[:500]) + "\n…\n" + string(runes[len(runes)-500:])
+	prefix, offset := 0, 0
+	for count := 1; count <= 1024; count++ {
+		_, size := utf8.DecodeRuneInString(value[offset:])
+		offset += size
+		if count == 500 {
+			prefix = offset
+		}
+		if offset == len(value) {
+			return value
+		}
+	}
+	suffix := len(value)
+	for count := 0; count < 500; count++ {
+		_, size := utf8.DecodeLastRuneInString(value[:suffix])
+		suffix -= size
+	}
+	first, last := value[:prefix], value[suffix:]
+	if !utf8.ValidString(first) {
+		first = string([]rune(first))
+	}
+	if !utf8.ValidString(last) {
+		last = string([]rune(last))
+	}
+	return first + "\n…\n" + last
 }
 
 // finishProbe is also used by receipt reconciliation and tests. A busy positive
@@ -551,7 +595,7 @@ func (s *Service) completeProbe(ctx context.Context, b domain.ConversationBindin
 		}
 		if len(unseen) == 0 {
 			position.Sequence = result.through
-			return s.Store.Save(ctx, "probe_cursors", &position.Meta, &position)
+			return s.Store.SaveCurrent(ctx, "probe_cursors", &position.Meta, &position)
 		}
 		if len(result.inputs) != 0 && len(unseen) != len(inputs) {
 			// The old decision referred partly to messages now owned by the main
@@ -595,7 +639,7 @@ func (s *Service) completeProbe(ctx context.Context, b domain.ConversationBindin
 			return err
 		}
 		position.Sequence = result.through
-		return s.Store.Save(ctx, "probe_cursors", &position.Meta, &position)
+		return s.Store.SaveCurrent(ctx, "probe_cursors", &position.Meta, &position)
 	})
 	if err != nil {
 		return true, errors.Join(err, s.coverProbe(ctx, b, result.through))

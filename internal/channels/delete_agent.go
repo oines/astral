@@ -32,6 +32,7 @@ func (s *Service) agentWorkersLocked(id string) *agentWorkers {
 func (s *Service) DeleteAgentData(ctx context.Context, id string) error {
 	s.mu.Lock()
 	s.deletingAgents[id] = true
+	s.tokens.removeAgent(id)
 	group := s.agentWorkers[id]
 	if group != nil {
 		group.cancel()

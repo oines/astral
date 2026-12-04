@@ -123,6 +123,12 @@ func listDirectory(ctx context.Context, fs standardtools.FileSystem, call Call) 
 			if err := ctx.Err(); err != nil {
 				return page, err
 			}
+			item := DirectoryEntry{Name: entry.Name(), IsDir: entry.IsDir()}
+			isLink := entry.Type()&os.ModeSymlink != 0
+			if !isLink && (after != nil && directoryEntryCompare(item, *after) <= 0 ||
+				next.Len() == limit+1 && directoryEntryCompare(item, next[0]) >= 0) {
+				continue
+			}
 			entryPath := filepath.Join(page.Path, entry.Name())
 			info, statErr := entry.Info()
 			if errors.Is(statErr, os.ErrNotExist) {
@@ -136,7 +142,7 @@ func listDirectory(ctx context.Context, fs standardtools.FileSystem, call Call) 
 					info = target
 				}
 			}
-			item := DirectoryEntry{Name: entry.Name(), Path: entryPath, IsDir: info.IsDir(), Size: info.Size(), ModifiedAt: info.ModTime()}
+			item.Path, item.IsDir, item.Size, item.ModifiedAt = entryPath, info.IsDir(), info.Size(), info.ModTime()
 			if after != nil && directoryEntryCompare(item, *after) <= 0 {
 				continue
 			}

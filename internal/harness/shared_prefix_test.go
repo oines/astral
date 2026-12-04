@@ -74,10 +74,11 @@ func TestSharedPrefixPersonaRefreshesDuringChildRunWithoutChangingFrozenRequest(
 	case <-f.ctx.Done():
 		t.Fatal(f.ctx.Err())
 	}
-	childCore, err := f.service.Core(f.ctx, child.SessionID)
+	childCore, releaseCore, err := f.service.Core(f.ctx, child.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	page, err := childCore.Attempts().Scan(f.ctx, core.AttemptQuery{Purpose: "generation", Reverse: true, Limit: 1})
 	if err != nil || len(page.Attempts) != 1 {
 		t.Fatalf("missing frozen child request: %v", err)

@@ -2,8 +2,8 @@ package harness
 
 import (
 	"context"
-	"encoding/json"
 	"io"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -71,6 +71,8 @@ type processObserver struct {
 
 	mu           sync.Mutex
 	buf          []byte
+	head         int
+	length       int
 	baseOffset   int64
 	truncated    bool
 	async        bool
@@ -79,6 +81,7 @@ type processObserver struct {
 	exitErr      string
 	outputClosed bool
 	closedCh     chan struct{}
+	finalizing   bool
 	persisted    bool
 	endedAt      time.Time
 	subs         map[chan struct{}]struct{}
@@ -94,36 +97,82 @@ func newProcessObserver(r *runtime, executionID string) *processObserver {
 	}
 }
 
-func trimUTF8Tail(data []byte, limit int) ([]byte, bool) {
-	if len(data) <= limit {
-		return data, false
-	}
-	cut := len(data) - limit
-	for cut < len(data) && !utf8.RuneStart(data[cut]) {
-		cut++
-	}
-	return data[cut:], true
-}
-
 func (o *processObserver) append(chunk []byte) {
 	if len(chunk) == 0 {
 		return
 	}
 	o.mu.Lock()
-	o.buf = append(o.buf, chunk...)
-	if len(o.buf) > processMemoryBufferBytes {
-		cut := len(o.buf) - processMemoryBufferBytes
-		for cut < len(o.buf) && !utf8.RuneStart(o.buf[cut]) {
-			cut++
-		}
-		o.baseOffset += int64(cut)
-		next := make([]byte, len(o.buf)-cut)
-		copy(next, o.buf[cut:])
-		o.buf = next
+	defer o.mu.Unlock()
+	size := len(o.buf)
+	needed := min(processMemoryBufferBytes, o.length+len(chunk))
+	if needed > size {
+		size = min(processMemoryBufferBytes, max(4096, 2*size, needed))
+		buffer := make([]byte, size)
+		copy(buffer, o.buf)
+		o.buf = buffer
+	}
+	drop := max(0, o.length+len(chunk)-size)
+	if drop > 0 {
+		old := min(drop, o.length)
+		o.head = (o.head + old) % size
+		o.length -= old
+		chunk = chunk[drop-old:]
+		o.baseOffset += int64(drop)
 		o.truncated = true
 	}
+	tail := (o.head + o.length) % size
+	copied := copy(o.buf[tail:], chunk)
+	copy(o.buf, chunk[copied:])
+	o.length += len(chunk)
+	if drop > 0 {
+		cut := o.runeStartLocked(0, o.length)
+		o.head = (o.head + cut) % size
+		o.length -= cut
+		o.baseOffset += int64(cut)
+	}
 	o.notifySubscribersLocked()
-	o.mu.Unlock()
+}
+
+func (o *processObserver) runeStartLocked(start, end int) int {
+	for start < end && !utf8.RuneStart(o.buf[(o.head+start)%len(o.buf)]) {
+		start++
+	}
+	return start
+}
+
+// Leave an incomplete UTF-8 sequence at the write position for the next read.
+func (o *processObserver) outputEndLocked() int {
+	for i := o.length - 1; i >= max(0, o.length-utf8.UTFMax); i-- {
+		b := o.buf[(o.head+i)%len(o.buf)]
+		if utf8.RuneStart(b) {
+			var suffix [utf8.UTFMax]byte
+			for j := i; j < o.length; j++ {
+				suffix[j-i] = o.buf[(o.head+j)%len(o.buf)]
+			}
+			if !utf8.FullRune(suffix[:o.length-i]) {
+				return i
+			}
+			break
+		}
+	}
+	return o.length
+}
+
+func (o *processObserver) outputLocked(start, end int) string {
+	start = o.runeStartLocked(start, end)
+	if start == end {
+		return ""
+	}
+	at := (o.head + start) % len(o.buf)
+	count := end - start
+	if at+count <= len(o.buf) {
+		return string(o.buf[at : at+count])
+	}
+	var out strings.Builder
+	out.Grow(count)
+	out.Write(o.buf[at:])
+	out.Write(o.buf[:count-(len(o.buf)-at)])
+	return out.String()
 }
 
 func (o *processObserver) closeOutput() {
@@ -156,7 +205,7 @@ func (o *processObserver) statusLocked() ProcessStatus {
 		Running:     !o.exited,
 		ExitCode:    code,
 		Error:       o.exitErr,
-		HasOutput:   len(o.buf) > 0,
+		HasOutput:   o.outputEndLocked() > 0,
 		Truncated:   o.truncated,
 	}
 }
@@ -167,14 +216,15 @@ func (o *processObserver) snapshotLocked() (ProcessOutputSnapshot, int64) {
 		v := *o.exitCode
 		code = &v
 	}
+	end := o.outputEndLocked()
 	return ProcessOutputSnapshot{
 		ExecutionID: o.executionID,
 		Running:     !o.exited,
 		ExitCode:    code,
 		Error:       o.exitErr,
-		Output:      string(o.buf),
+		Output:      o.outputLocked(0, end),
 		Truncated:   o.truncated,
-	}, o.baseOffset + int64(len(o.buf))
+	}, o.baseOffset + int64(end)
 }
 
 func (o *processObserver) markAsync() {
@@ -232,15 +282,16 @@ func (o *processObserver) finalizeAsync() {
 	}
 
 	o.mu.Lock()
-	if o.persisted {
+	if o.finalizing {
 		o.mu.Unlock()
 		return
 	}
-	o.persisted = true
+	o.finalizing = true
 	status := o.statusLocked()
-	tail, tailTrimmed := trimUTF8Tail(o.buf, processPersistedOutputBytes)
-	output := string(tail)
-	truncated := o.truncated || tailTrimmed
+	end := o.outputEndLocked()
+	start := max(0, end-processPersistedOutputBytes)
+	output := o.outputLocked(start, end)
+	truncated := o.truncated || start > 0
 	status.Truncated = truncated
 	var code *int
 	if o.exitCode != nil {
@@ -252,7 +303,6 @@ func (o *processObserver) finalizeAsync() {
 	o.mu.Unlock()
 
 	o.runtime.service.publishProcessStatus(o.sessionID, status)
-	o.runtime.pruneEndedObservers()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -266,7 +316,13 @@ func (o *processObserver) finalizeAsync() {
 		Output:      output,
 		Truncated:   truncated,
 	}
-	_ = o.runtime.service.Store.Save(ctx, processOutputKind, &record.Meta, &record)
+	if err := o.runtime.service.Store.SaveCurrent(ctx, processOutputKind, &record.Meta, &record); err != nil {
+		return
+	}
+	o.mu.Lock()
+	o.persisted = true
+	o.mu.Unlock()
+	o.runtime.pruneEndedObservers()
 }
 
 // ProcessOutputSubscription streams incremental output from a live observer.
@@ -311,23 +367,24 @@ func (s *ProcessOutputSubscription) readPending() (ProcessOutputUpdate, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	endOffset := o.baseOffset + int64(len(o.buf))
+	end := o.outputEndLocked()
+	endOffset := o.baseOffset + int64(end)
 	var update ProcessOutputUpdate
 	hasChange := false
 	if s.offset < o.baseOffset {
 		update.Reset = true
-		update.Output = string(o.buf)
+		update.Output = o.outputLocked(0, end)
 		update.Truncated = o.truncated
 		s.offset = endOffset
 		hasChange = true
 	} else if endOffset > s.offset {
 		start := int(s.offset - o.baseOffset)
-		update.Chunk = string(o.buf[start:])
+		update.Chunk = o.outputLocked(start, end)
 		update.Truncated = o.truncated
 		s.offset = endOffset
 		hasChange = true
 	}
-	if o.exited && (o.outputClosed || o.persisted) {
+	if o.exited && (o.outputClosed || o.finalizing) {
 		update.Done = true
 		if o.exitCode != nil {
 			v := *o.exitCode
@@ -350,6 +407,8 @@ func (s *ProcessOutputSubscription) Close() {
 		delete(o.subs, s.ch)
 		close(s.ch)
 		o.mu.Unlock()
+		o.runtime.pruneEndedObservers()
+		o.runtime.releaseRuntime()
 	})
 }
 
@@ -402,13 +461,30 @@ func (r *runtime) dropSyncObserver(executionID string, target *processObserver) 
 	r.processMu.Unlock()
 }
 
+func (r *runtime) hasActiveProcessObservers() bool {
+	r.processMu.Lock()
+	defer r.processMu.Unlock()
+	if len(r.processes) != 0 {
+		return true
+	}
+	for _, obs := range r.processObservers {
+		obs.mu.Lock()
+		active := !obs.exited || (obs.async && !obs.persisted) || len(obs.subs) != 0
+		obs.mu.Unlock()
+		if active {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *runtime) pruneEndedObservers() {
 	r.processMu.Lock()
 	defer r.processMu.Unlock()
 	var ended []*processObserver
 	for _, obs := range r.processObservers {
 		obs.mu.Lock()
-		isEnded := obs.async && obs.exited && len(obs.subs) == 0
+		isEnded := obs.async && obs.exited && obs.persisted && len(obs.subs) == 0
 		obs.mu.Unlock()
 		if isEnded {
 			ended = append(ended, obs)
@@ -512,15 +588,11 @@ func (s *Service) SessionProcesses(ctx context.Context, sessionID string) ([]Pro
 		}
 	}
 
-	rows, err := s.Store.List(ctx, processOutputKind)
+	rows, err := s.Store.ProcessOutputSummaries(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	for _, row := range rows {
-		var rec processOutputRecord
-		if json.Unmarshal(row.Data, &rec) != nil || rec.SessionID != sessionID {
-			continue
-		}
+	for _, rec := range rows {
 		if _, exists := byID[rec.ExecutionID]; exists {
 			continue
 		}
@@ -529,7 +601,7 @@ func (s *Service) SessionProcesses(ctx context.Context, sessionID string) ([]Pro
 			Running:     false,
 			ExitCode:    rec.ExitCode,
 			Error:       rec.Error,
-			HasOutput:   len(rec.Output) > 0,
+			HasOutput:   rec.HasOutput,
 			Truncated:   rec.Truncated,
 		}
 	}
@@ -553,13 +625,9 @@ func (s *Service) ObserveProcessOutput(ctx context.Context, sessionID, execution
 		return ProcessOutputSnapshot{}, nil, domain.Missing("Session", sessionID)
 	}
 
-	s.mu.Lock()
-	r := s.runtimes[sessionID]
-	s.mu.Unlock()
-	if r != nil {
+	if r := s.acquireCachedRuntime(sessionID); r != nil {
 		r.processMu.Lock()
 		obs := r.processObservers[executionID]
-		r.processMu.Unlock()
 		if obs != nil {
 			obs.mu.Lock()
 			snap, offset := obs.snapshotLocked()
@@ -567,11 +635,16 @@ func (s *Service) ObserveProcessOutput(ctx context.Context, sessionID, execution
 			if !obs.exited || !obs.outputClosed {
 				ch := make(chan struct{}, 1)
 				obs.subs[ch] = struct{}{}
+				r.runtimeUsers.Add(1)
 				sub = &ProcessOutputSubscription{observer: obs, ch: ch, offset: offset}
 			}
 			obs.mu.Unlock()
+			r.processMu.Unlock()
+			r.releaseRuntime()
 			return snap, sub, nil
 		}
+		r.processMu.Unlock()
+		r.releaseRuntime()
 	}
 
 	var stored processOutputRecord
@@ -592,31 +665,5 @@ func (s *Service) ObserveProcessOutput(ctx context.Context, sessionID, execution
 }
 
 func purgeSessionProcessOutputs(ctx context.Context, tx *persistence.Tx, sessionID string) error {
-	rows, err := tx.List(ctx, processOutputKind)
-	if err != nil {
-		return err
-	}
-	for _, row := range rows {
-		var rec processOutputRecord
-		if json.Unmarshal(row.Data, &rec) != nil || rec.SessionID != sessionID {
-			continue
-		}
-		if err := tx.Purge(ctx, processOutputKind, rec.ID, rec.Revision); err != nil && !domain.IsMissing(err) {
-			return err
-		}
-	}
-	handleRows, err := tx.List(ctx, "process_handles")
-	if err != nil {
-		return err
-	}
-	for _, row := range handleRows {
-		var handle processHandle
-		if json.Unmarshal(row.Data, &handle) != nil || handle.SessionID != sessionID {
-			continue
-		}
-		if err := tx.Purge(ctx, "process_handles", handle.ID, handle.Revision); err != nil && !domain.IsMissing(err) {
-			return err
-		}
-	}
-	return nil
+	return tx.PurgeSessionProcesses(ctx, sessionID)
 }

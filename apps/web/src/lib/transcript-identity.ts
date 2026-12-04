@@ -1,7 +1,7 @@
 import { toRaw } from 'vue'
 import type { ProcessItem, SessionState, TranscriptBlock, TranscriptGroup } from './session-state'
 
-interface Presentation { groups: TranscriptGroup[]; inputs: TranscriptGroup[]; serial: number }
+interface Presentation { groups: TranscriptGroup[]; inputs: TranscriptGroup[]; positions: Map<string, number>; serial: number }
 const presentations = new WeakMap<SessionState, Presentation>()
 
 export function carryTranscriptIdentity(previous: SessionState, next: SessionState) {
@@ -71,7 +71,7 @@ function reconcileBlocks(group: TranscriptGroup, previous: TranscriptGroup | und
 // groups, so this presentation bookkeeping has the same lifetime as the state.
 export function reconcileTranscriptGroups(state: SessionState, groups: TranscriptGroup[]) {
   const raw = toRaw(state)
-  const presentation = presentations.get(raw) ?? { groups: [], inputs: [], serial: 0 }
+  const presentation = presentations.get(raw) ?? { groups: [], inputs: [], positions: new Map<string, number>(), serial: 0 }
   const inputs = groups
   let prefix = 0
   while (prefix < groups.length && groups[prefix] === presentation.inputs[prefix]) prefix++
@@ -97,12 +97,14 @@ export function reconcileTranscriptGroups(state: SessionState, groups: Transcrip
     if (available.length === 1 && pending.length === 1) { matches.set(group, available[0]!); used.add(available[0]!) }
   }
   const keys = new Set([...matches.values()].map(group => group.key))
+  for (const old of previous) if ((presentation.positions.get(old.key) ?? -1) >= prefix) presentation.positions.delete(old.key)
   const newKey = (base: string) => `${base}:${++presentation.serial}`
-  const stable = groups.map(candidate => {
+  const stable = groups.map((candidate, index) => {
     const old = matches.get(candidate)
     let key = old?.key ?? candidate.key
-    if (!old && keys.has(key)) key = newKey(key)
+    if (!old && (keys.has(key) || presentation.positions.has(key))) key = newKey(key)
     keys.add(key)
+    presentation.positions.set(key, prefix + index)
     const group = key === candidate.key ? candidate : { ...candidate, key }
     const blocks = reconcileBlocks(group, old, newKey)
     if (old && sameArray(group.entries, old.entries) && sameArray(blocks, old.blocks) && group.active === old.active && group.status === old.status && sameParams(group.statusParams, old.statusParams)) return old

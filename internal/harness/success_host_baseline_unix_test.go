@@ -106,10 +106,11 @@ func TestHostSuccessBaseline(t *testing.T) {
 		}
 	}
 	f.service.Models.HTTPClient.Transport = receiver
-	session, err := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	if mode == "compact" {
 		receiver.start = time.Now()
 		for i := range 2 {

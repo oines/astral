@@ -37,10 +37,11 @@ func (s *Service) deliverWake(ctx context.Context, batch wake.Batch) (wake.Deliv
 	if batch.ID == "" || batch.Digest == "" {
 		return wake.DeliveryResult{}, domain.Invalid("external event batch needs a stable identity")
 	}
-	r, err := s.open(ctx, batch.SessionID)
+	r, err := s.openAcquired(ctx, batch.SessionID)
 	if err != nil {
 		return wake.DeliveryResult{}, err
 	}
+	defer r.releaseRuntime()
 	// Maintenance can hold admission while doing model work. Its completion
 	// notifies this worker; do not block delivery to other target Sessions.
 	if !r.mu.TryLock() {

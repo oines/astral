@@ -163,11 +163,12 @@ func (s *Service) PrepareACPMount(ctx context.Context, sessionID, connectionID s
 	}
 	setup := &ACPMountSetup{service: s, ctx: ctx, connectionID: connectionID}
 	if sessionID != "" {
-		root, err := s.openRunnable(ctx, sessionID)
+		root, err := s.openRunnableAcquired(ctx, sessionID)
 		if err != nil {
 			return nil, err
 		}
 		if root.subagent != nil {
+			root.releaseRuntime()
 			return nil, domain.Forbidden("MCP mounts belong to a root Session")
 		}
 		setup.root = root
@@ -175,11 +176,13 @@ func (s *Service) PrepareACPMount(ctx context.Context, sessionID, connectionID s
 		current := s.mcpMounts[sessionID]
 		s.mcpMu.Unlock()
 		if len(specs) != 0 && current != nil && current.owner != "" && current.owner != connectionID {
+			setup.Discard()
 			return nil, domain.Conflict("another ACP connection owns this Session's MCP mount")
 		}
 	}
 	next, err := s.prepareMCPMount(ctx, connectionID, specs)
 	if err != nil {
+		setup.Discard()
 		return nil, err
 	}
 	setup.next = next
@@ -190,10 +193,11 @@ func (m *ACPMountSetup) Apply(sessionID string) error {
 	root := m.root
 	if root == nil {
 		var err error
-		root, err = m.service.openRunnable(m.ctx, sessionID)
+		root, err = m.service.openRunnableAcquired(m.ctx, sessionID)
 		if err != nil {
 			return err
 		}
+		defer root.releaseRuntime()
 	}
 	if root.id != sessionID || root.subagent != nil {
 		return domain.Forbidden("MCP mounts belong to a root Session")
@@ -204,6 +208,10 @@ func (m *ACPMountSetup) Apply(sessionID string) error {
 }
 
 func (m *ACPMountSetup) Discard() {
+	if m.root != nil {
+		m.root.releaseRuntime()
+		m.root = nil
+	}
 	if m.next != nil {
 		closeMCPClients(m.next.clients)
 		m.next = nil
@@ -356,8 +364,9 @@ func (s *Service) releaseACPMountLocked(id string, mount *mcpMount) {
 		}
 		s.setMCPMountLocked(id, nil)
 		s.mcpMu.Unlock()
-		r, err := s.openRunnable(s.ctx, id)
+		r, err := s.openRunnableAcquired(s.ctx, id)
 		if err == nil {
+			defer r.releaseRuntime()
 			r.mcpDirty.Store(true)
 			r.applyIdleMCP()
 		}
@@ -556,10 +565,11 @@ func projectMCPResult(value mcpclient.Result) core.ToolExecution {
 }
 
 func (s *Service) MCPTools(ctx context.Context, sessionID string) ([]core.ToolDefinition, error) {
-	r, err := s.openRunnable(ctx, sessionID)
+	r, err := s.openRunnableAcquired(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
+	defer r.releaseRuntime()
 	tools := make([]core.ToolDefinition, 0)
 	s.mcpMu.Lock()
 	defer s.mcpMu.Unlock()
@@ -572,10 +582,11 @@ func (s *Service) MCPTools(ctx context.Context, sessionID string) ([]core.ToolDe
 }
 
 func (s *Service) CallMCPTool(ctx context.Context, sessionID, name string, args json.RawMessage) (mcpclient.Result, error) {
-	r, err := s.openRunnable(ctx, sessionID)
+	r, err := s.openRunnableAcquired(ctx, sessionID)
 	if err != nil {
 		return mcpclient.Result{}, err
 	}
+	defer r.releaseRuntime()
 	return s.callMCP(ctx, r.prefixSourceID(), "", name, args)
 }
 

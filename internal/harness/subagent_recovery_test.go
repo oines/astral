@@ -416,10 +416,11 @@ func TestSubagentSharedForkRecoveryRestoresSavedModelBeforeInitialRun(t *testing
 	f.restart(t)
 	subagentRecoveryReceipt(t, f, child.SessionID, "subagent_initial_"+child.SessionID)
 	recovered := subagentTestFinished(t, f, child.SessionID)
-	session, err := f.service.Core(f.ctx, child.SessionID)
+	session, releaseCore, err := f.service.Core(f.ctx, child.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	if session.Configuration().Selection.ID != override.ID || actualModel.Load().(string) != override.ModelID || childCalls.Load() != 1 {
 		t.Fatalf("recovery lost explicit child model: selection=%+v wire_model=%v calls=%d", session.Configuration().Selection, actualModel.Load(), childCalls.Load())
 	}

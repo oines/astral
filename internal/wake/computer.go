@@ -124,6 +124,20 @@ func (s *Service) WithComputerDeletion(ctx context.Context, computerID string,
 	coreLookup func(context.Context, string, string, string) (bool, error),
 	deleteTx func(*persistence.Tx) error,
 ) error {
+	s.flowGate.Lock()
+	err := s.deleteComputerState(ctx, computerID, coreLookup, deleteTx)
+	s.flowGate.Unlock()
+	if err == nil {
+		s.configurationChanged()
+		s.signal()
+	}
+	return err
+}
+
+func (s *Service) deleteComputerState(ctx context.Context, computerID string,
+	coreLookup func(context.Context, string, string, string) (bool, error),
+	deleteTx func(*persistence.Tx) error,
+) error {
 	s.mu.Lock()
 	endpoints, existing, err := s.computerDeletionState(ctx, computerID)
 	if err != nil {
@@ -225,9 +239,5 @@ func (s *Service) WithComputerDeletion(ctx context.Context, computerID string,
 		}
 	}
 	s.mu.Unlock()
-	if err == nil {
-		s.configurationChanged()
-		s.signal()
-	}
 	return err
 }

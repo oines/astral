@@ -22,10 +22,11 @@ func (s *Service) WithStoppedSessions(ctx context.Context, ids []string, change 
 		if err := s.cancelModelFallback(ctx, id); err != nil {
 			return err
 		}
-		r, err := s.open(ctx, id)
+		r, err := s.openAcquired(ctx, id)
 		if err != nil {
 			return err
 		}
+		defer r.releaseRuntime()
 		runtimes = append(runtimes, r)
 	}
 	for {
@@ -88,10 +89,11 @@ func (s *Service) WithStoppedSessions(ctx context.Context, ids []string, change 
 // WithSession serializes a Host-side IM decision with Web/IM admission and
 // binding changes, while allowing the active Core run to reach its boundary.
 func (s *Service) WithSession(ctx context.Context, id string, apply func(*core.Session) error) error {
-	r, err := s.openRunnable(ctx, id)
+	r, err := s.openRunnableAcquired(ctx, id)
 	if err != nil {
 		return err
 	}
+	defer r.releaseRuntime()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.requireRunnable(ctx); err != nil {

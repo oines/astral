@@ -73,8 +73,6 @@ func (s *Service) CreateToken(ctx context.Context, botID, name string) (CreatedT
 	token := id + "." + base64.RawURLEncoding.EncodeToString(secret[:])
 	hash := sha256.Sum256([]byte(token))
 	record := tokenRecord{Meta: domain.Meta{ID: id}, BotID: botID, Name: name, Hash: hex.EncodeToString(hash[:])}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	err := s.harness.Store.Update(ctx, func(tx *persistence.Tx) error {
 		if err := availableBot(ctx, tx, botID); err != nil {
 			return err
@@ -110,8 +108,6 @@ func (s *Service) ListTokens(ctx context.Context, botID string) ([]TokenInfo, er
 }
 
 func (s *Service) RevokeToken(ctx context.Context, botID, tokenID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	err := s.harness.Store.Update(ctx, func(tx *persistence.Tx) error {
 		var record tokenRecord
 		if err := tx.Get(ctx, tokenKind, tokenID, &record); err != nil {
@@ -125,11 +121,18 @@ func (s *Service) RevokeToken(ctx context.Context, botID, tokenID string) error 
 	if err != nil {
 		return err
 	}
+	var mounts []string
+	s.mu.Lock()
+	s.revocation++
 	for conn := range s.connections {
 		if conn.tokenID == tokenID {
 			conn.cancel()
-			s.harness.ReleaseACPMounts(conn.id)
+			mounts = append(mounts, conn.id)
 		}
+	}
+	s.mu.Unlock()
+	for _, id := range mounts {
+		s.harness.ReleaseACPMounts(id)
 	}
 	return nil
 }

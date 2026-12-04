@@ -53,7 +53,7 @@ func maintenance(ctx context.Context, reader interface {
 }
 
 func (s *Store) PendingMaintenance(ctx context.Context, kind string) ([]json.RawMessage, error) {
-	rows, err := s.readDB.QueryContext(ctx, "SELECT data FROM operations WHERE kind=? AND state<>'complete'", kind)
+	rows, err := s.readDB.QueryContext(ctx, "SELECT data FROM operations WHERE id>=? AND id<? AND kind=? AND state<>'complete'", kind+":", kind+";", kind)
 	if err != nil {
 		return nil, err
 	}
@@ -77,4 +77,14 @@ func (tx *Tx) DeleteMaintenance(ctx context.Context, kind, id string) error {
 
 func (s *Store) DeleteMaintenance(ctx context.Context, kind, id string) error {
 	return s.Update(ctx, func(tx *Tx) error { return tx.DeleteMaintenance(ctx, kind, id) })
+}
+
+func (tx *Tx) purgeSessionOperations(ctx context.Context, id string, kinds ...string) error {
+	for _, kind := range kinds {
+		if _, err := tx.exec(ctx, `DELETE FROM operations WHERE id>=? AND id<? AND kind=?
+			AND json_extract(data,'$.session_id')=?`, kind+":", kind+";", kind, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

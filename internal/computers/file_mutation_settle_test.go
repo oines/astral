@@ -15,6 +15,7 @@ import (
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral-core/standardtools"
+	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/transport"
 )
 
@@ -341,6 +342,10 @@ func TestDaemonReconnectWaitsForDisconnectedFileMutation(t *testing.T) {
 			t.Fatal("reconnection did not proceed after settlement")
 		case <-time.After(time.Millisecond):
 		}
+	}
+	binding.GrantID = domain.ID("grant")
+	if err := active.peer.JSON(ctx, "environment", Call{Binding: binding}, &binding); err != nil {
+		t.Fatal(err)
 	}
 	_, stream, err := active.peer.Call(ctx, "file.write", Call{Binding: binding, Path: path}, strings.NewReader("FINAL\n"))
 	if err != nil {

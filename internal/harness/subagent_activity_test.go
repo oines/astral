@@ -51,10 +51,11 @@ func TestSubagentActivityUsesOnlyPublicOpaqueRunCursors(t *testing.T) {
 	subagentWorkerCheckpoint(t, f, child.SessionID, state)
 	f.idle(t, parent.id)
 	subagentRecoveryStopWorker(f)
-	session, err := f.service.Core(f.ctx, child.SessionID)
+	session, releaseCore, err := f.service.Core(f.ctx, child.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	// More than 64 lifecycle facts force a public continuation token. The
 	// runtime's configuration Store remains untouched by this read adapter.
 	for i := range 32 {

@@ -136,7 +136,7 @@ describe('reconciling live previews with durable history', () => {
     expect(state.tools).toEqual({})
     applyEvent(state, event(2, { type: 'tool_execution_start', execution_id: 'exec' }))
     applyEvent(state, event(3, { type: 'tool_execution_update', execution_id: 'exec', progress: { text: 'real output\n' } }))
-    expect(state.tools.exec).toEqual({ name: '', text: 'real output\n', started: true, ended: false })
+    expect(state.tools.exec).toEqual({ name: '', text: 'real output\n', outputEnd: 12, started: true, ended: false })
     applyEvent(state, event(4, { type: 'tool_execution_end', execution_id: 'exec' }))
     expect(state.tools.exec?.ended).toBe(true)
   })
@@ -331,6 +331,38 @@ describe('ordered transcript process', () => {
     expect(blocks.map(block => block.kind === 'text' ? block.text : block.kind === 'process' ? block.items.map(item => item.kind === 'reasoning' ? item.text : item.entry.id) : block.activity.id)).toEqual([
       ['First thought'], 'Checking now.', ['result', 'Next thought', 'result-2'], 'Done.',
     ])
+  })
+
+  it('retains the prior durable turns when the current tool completes', () => {
+    const state = emptyState()
+    addEntry(state, entry('first-question', 1, { message: { role: 'user', content: [{ type: 'text', text: 'First question' }] } }))
+    addEntry(state, entry('first-answer', 2, { run_id: 'prior', message: { role: 'assistant', content: [{ type: 'text', text: 'First answer' }] } }))
+    addEntry(state, entry('next-question', 3, { message: { role: 'user', content: [{ type: 'text', text: 'Next question' }] } }))
+    addEntry(state, entry('next-answer', 4, { run_id: 'run', message: { role: 'assistant', content: [
+      { type: 'tool_call', tool_call: { id: 'reused-call-id', name: 'exec_command', arguments: {} } },
+    ] } }))
+    addEntry(state, toolEntry('start', 5, 'next-answer', 'exec', 'tool_started'))
+    const before = durableTranscriptGroups(state)
+    addEntry(state, toolEntry('result', 6, 'next-answer', 'exec'))
+    const after = durableTranscriptGroups(state)
+    expect(after[0]).toBe(before[0])
+    expect(after[1]).toBe(before[1])
+    expect(after.at(-1)?.blocks[0]).toMatchObject({ items: [{ entry: { id: 'result' } }] })
+  })
+
+  it('updates a tool in an earlier turn when its result arrives after the next user message', () => {
+    const state = emptyState()
+    addEntry(state, entry('first-question', 1, { message: { role: 'user', content: [{ type: 'text', text: 'First question' }] } }))
+    addEntry(state, entry('first-answer', 2, { run_id: 'run', message: { role: 'assistant', content: [
+      { type: 'tool_call', tool_call: { id: 'reused-call-id', name: 'exec_command', arguments: {} } },
+    ] } }))
+    addEntry(state, toolEntry('start', 3, 'first-answer', 'exec', 'tool_started'))
+    addEntry(state, entry('next-question', 4, { message: { role: 'user', content: [{ type: 'text', text: 'Next question' }] } }))
+    durableTranscriptGroups(state)
+    addEntry(state, toolEntry('result', 5, 'first-answer', 'exec'))
+    const after = durableTranscriptGroups(state)
+    expect(after).toHaveLength(3)
+    expect(after[1]?.blocks[0]).toMatchObject({ items: [{ entry: { id: 'result' } }] })
   })
 
   it('discards failed attempts and hides opaque reasoning while preserving streaming content order', () => {

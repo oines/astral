@@ -10,8 +10,10 @@ import (
 	goruntime "runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
@@ -23,6 +25,84 @@ const (
 	fallbackCompactFailed  = "FAILED_SUMMARY_MUST_NOT_ENTER_CONTEXT_2671"
 	fallbackCompactSummary = "Recovered summary preserves the original public historical observations."
 )
+
+func TestModelFallbackObserverSettlesWhenMaintenanceEnds(t *testing.T) {
+	maintenanceStarted := make(chan struct{})
+	allowSummary := make(chan struct{})
+	finishSummary := sync.OnceFunc(func() { close(allowSummary) })
+	f := newFixture(t, 0, func(ctx context.Context, index int, _ map[string]any) any {
+		if index == 3 {
+			close(maintenanceStarted)
+			select {
+			case <-allowSummary:
+			case <-ctx.Done():
+				return nil
+			}
+		}
+		return fallbackCompactText(fallbackCompactSummary)
+	})
+	defer finishSummary()
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	defer cancel()
+	r, err := f.service.open(ctx, f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := r.core.Load()
+	var last *core.Run
+	for i, input := range []string{strings.Repeat("Record an observation before compaction. ", 2500), "Complete another turn."} {
+		result, err := observed.Prompt(ctx, core.Input{ID: fmt.Sprintf("maintenance-run-%d", i), Message: core.User(input)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = result.Run
+		if result, err := last.Wait(ctx); err != nil || result.Status != "completed" {
+			t.Fatalf("seed Run: %+v, %v", result, err)
+		}
+	}
+	if err := r.prepareModelFallback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	compacted := make(chan error, 1)
+	go func() {
+		_, err := observed.Compact(ctx, "Summarize earlier observations.")
+		compacted <- err
+	}()
+	select {
+	case <-maintenanceStarted:
+	case err := <-compacted:
+		t.Fatalf("maintenance ended before the observer started: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	r.acpRun.Store(last)
+	r.observeModelFallbackRun(last)
+	eventually(t, ctx, func() bool { return r.acpRun.Load() == nil })
+	// Keep maintenance open across the observer's post-Wait check. There is no
+	// successor Run to produce a second RunEnd after the summary is released.
+	time.Sleep(50 * time.Millisecond)
+	if r.runtimeUsers.Load() == 0 || !observed.Snapshot().Maintenance {
+		t.Fatal("waiting observer did not hold its runtime during maintenance")
+	}
+	finishSummary()
+	select {
+	case err := <-compacted:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	eventually(t, ctx, func() bool { return r.runtimeUsers.Load() == 0 })
+	var state modelFallbackState
+	if err := f.store.Maintenance(ctx, modelFallbackKind, r.id, &state); err != nil || state.Phase != "complete" || state.ObservedRunID != last.ID() {
+		t.Fatalf("maintenance completion did not settle the original Run: %+v, %v", state, err)
+	}
+	f.service.evictIdleRuntimes(time.Now().Add(2 * idleRuntimeTTL))
+	if _, err := r.snapshot(); err != core.ErrClosed {
+		t.Fatalf("observer kept the idle runtime: %v", err)
+	}
+}
 
 // Omit synthetic usage so both the initial request and its successor exercise
 // the real SDK estimator instead of trusting the small fixture usage anchor.
@@ -79,10 +159,11 @@ func fallbackCompactFixture(t *testing.T, largeBackup bool) (*fixture, domain.Mo
 	if seedToolCalls.Load() != 2 {
 		t.Fatalf("seed did not complete exactly one tool: model calls=%d", seedToolCalls.Load())
 	}
-	session, err := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	view, err := session.InspectContext(f.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -132,10 +213,11 @@ func TestModelFallbackAutomaticCompactionFailureSkipsSummaryForLargerModel(t *te
 func testModelFallbackAutomaticCompaction(t *testing.T, largeBackup bool) {
 	t.Helper()
 	f, backup, before := fallbackCompactFixture(t, largeBackup)
-	session, err := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	original, err := session.History().Get(f.ctx, before.Branch.HeadID)
 	if err != nil {
 		t.Fatal(err)
@@ -351,10 +433,11 @@ func TestModelFallbackRepeatedPerformance(t *testing.T) {
 			sample(step)
 		}
 	}
-	session, err := f.service.Core(f.ctx, f.session.ID)
+	session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	seen := make(map[string]bool, steps)
 	for cursor := ""; ; {
 		tools, err := session.History().Scan(f.ctx, core.Query{Kind: core.EntryToolStarted, Cursor: cursor, Limit: 100, MaxBytes: 1 << 20})

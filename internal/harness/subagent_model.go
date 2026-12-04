@@ -62,12 +62,11 @@ func (s *Service) selectDirectSubagentModel(ctx context.Context, parent, id stri
 	}
 	s.notify(id)
 	s.wakeSubagents(id)
-	s.mu.Lock()
-	child := s.runtimes[id]
-	s.mu.Unlock()
+	child := s.acquireCachedRuntime(id)
 	if child == nil {
 		return nil
 	}
+	defer child.releaseRuntime()
 	select {
 	case <-child.ready:
 		if child.openErr != nil {
@@ -137,10 +136,11 @@ func (s *Service) applySubagentModelSelectionLocked(ctx context.Context, id stri
 		}
 	}
 	change := subagentModelChange{RootID: id, Selection: selection, SessionIDs: append([]string{id}, childIDs...)}
-	r, err := s.open(ctx, id)
+	r, err := s.openAcquired(ctx, id)
 	if err != nil {
 		return false, err
 	}
+	defer r.releaseRuntime()
 	changed, err := s.commitSubagentModelSelection(ctx, r, root.AgentID, &change, keepModel)
 	if err != nil {
 		s.wakeSubagents(id) // Uncertain Core writes retain their recovery intent.
@@ -151,18 +151,18 @@ func (s *Service) applySubagentModelSelectionLocked(ctx context.Context, id stri
 		return false, err
 	}
 	for _, childID := range change.SessionIDs[1:] {
-		s.mu.Lock()
-		child := s.runtimes[childID]
-		s.mu.Unlock()
+		child := s.acquireCachedRuntime(childID)
 		if child == nil {
 			continue // An unopened child uses its updated saved configuration.
 		}
 		select {
 		case <-child.ready:
 			if child.openErr != nil {
+				child.releaseRuntime()
 				continue
 			}
 		default:
+			child.releaseRuntime()
 			continue
 		}
 		child.mu.Lock()
@@ -171,6 +171,7 @@ func (s *Service) applySubagentModelSelectionLocked(ctx context.Context, id stri
 			err = child.syncSubagentModel(ctx)
 		}
 		child.mu.Unlock()
+		child.releaseRuntime()
 		if persistence.IsSessionArchived(err) || domain.IsMissing(err) {
 			continue
 		}

@@ -52,6 +52,7 @@ watch(() => view.value?.id === id.value ? view.value?.agent_id : app.sessions.fi
   if (agentID) app.activeAgentID = agentID
 }, { immediate: true })
 const compact = ref(false)
+const resizingSurface = ref(false)
 const instructions = ref('')
 const sidebarToggle = ref<InstanceType<typeof Button>>()
 let restoreSidebarFocus = false
@@ -166,7 +167,10 @@ watch(id, value => {
         :inert="!app.sidebar"
       />
     </Transition>
-    <div class="chat-workspace">
+    <div
+      class="chat-workspace"
+      :class="{ 'resizing-surface': resizingSurface }"
+    >
       <main class="chat-main">
         <KeepAlive>
           <SchedulesPage v-if="route.path === '/schedules'" />
@@ -288,7 +292,10 @@ watch(id, value => {
           :reconnecting="live.connection.value === 'reconnecting'"
         />
       </main>
-      <ContextSurface :activities="live.state.value.subagentActivity" />
+      <ContextSurface
+        :activities="live.state.value.subagentActivity"
+        @resizing="resizingSurface = $event"
+      />
     </div>
     <Modal
       v-model:open="compact"

@@ -22,10 +22,11 @@ func TestUnknownReactionActorsStayInContextWithoutIndependentlyProbing(t *testin
 	if _, err := s.SetProactive(p.Context, chat.ID, chat.Revision, true); err != nil {
 		t.Fatal(err)
 	}
-	session, err := p.Harness.Core(p.Context, binding.SessionID)
+	session, releaseCore, err := p.Harness.Core(p.Context, binding.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	deliver := func(actor, sender string, self bool, kind string) domain.Observation {
 		t.Helper()
 		id := domain.ID("reaction")

@@ -202,12 +202,11 @@ func (s *Service) closeDeletedRuntime(ctx context.Context, id string) error {
 	if err := s.cancelModelFallback(ctx, id); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	r := s.runtimes[id]
-	s.mu.Unlock()
+	r := s.acquireCachedRuntime(id)
 	if r == nil {
 		return nil
 	}
+	defer r.releaseRuntime()
 	select {
 	case <-r.ready:
 	case <-ctx.Done():
@@ -237,6 +236,9 @@ func (s *Service) closeDeletedRuntime(ctx context.Context, id string) error {
 }
 
 func (s *Service) removeDeletedRuntime(id string) {
+	if s.Hub != nil {
+		s.Hub.ForgetSessionGrants(id)
+	}
 	if s.WakeEndpoints != nil {
 		s.WakeEndpoints.ForgetSession(id)
 	}
@@ -246,10 +248,14 @@ func (s *Service) removeDeletedRuntime(id string) {
 func (s *Service) removeRuntime(id string) {
 	s.mu.Lock()
 	delete(s.runtimes, id)
+	s.clearColdMemosLocked(id)
+	s.mu.Unlock()
+}
+
+func (s *Service) clearColdMemosLocked(id string) {
 	delete(s.headTimes, id)
 	delete(s.selections, id)
 	delete(s.childSettings, id)
-	s.mu.Unlock()
 }
 
 // ResumeSessionDeletions runs before serving requests or starting IM workers.

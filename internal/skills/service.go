@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/oines/astral/internal/domain"
@@ -22,7 +23,8 @@ import (
 )
 
 const (
-	publicationKindPrefix = "bot-skill-publication/"
+	publicationKind       = "bot-skill-publication"
+	publicationKindPrefix = publicationKind + "/"
 	receiptKind           = "bot-skill-publish-receipt"
 )
 
@@ -105,22 +107,29 @@ func sharedManifest(ctx context.Context, db interface {
 	}
 	manifest := SharedManifest{Shared: make([]Version, 0, len(rows))}
 	for _, row := range rows {
-		var record publication
-		if err = json.Unmarshal(row.Data, &record); err != nil {
+		if err := addPublication(&manifest, row.Data); err != nil {
 			return SharedManifest{}, err
-		}
-		if record.Digest == "" {
-			manifest.Removed = append(manifest.Removed, record.version())
-		} else {
-			manifest.Shared = append(manifest.Shared, record.version())
 		}
 	}
 	return manifest, nil
 }
 
+func addPublication(manifest *SharedManifest, raw json.RawMessage) error {
+	var record publication
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return err
+	}
+	if record.Digest == "" {
+		manifest.Removed = append(manifest.Removed, record.version())
+	} else {
+		manifest.Shared = append(manifest.Shared, record.version())
+	}
+	return nil
+}
+
 func (s *Service) SyncManifest(ctx context.Context, computerID string) (SyncManifest, error) {
 	manifest := SyncManifest{Builtin: s.builtin, Bots: make(map[string]SharedManifest)}
-	err := s.store.Update(ctx, func(tx *persistence.Tx) error {
+	err := s.store.View(ctx, func(tx *persistence.ReadTx) error {
 		if err := checkSyncComputer(ctx, tx, computerID); err != nil {
 			return err
 		}
@@ -133,21 +142,34 @@ func (s *Service) SyncManifest(ctx context.Context, computerID string) (SyncMani
 			if err := json.Unmarshal(row.Data, &agent); err != nil {
 				return err
 			}
-			if !botMayUseComputer(agent, computerID) {
+			if botMayUseComputer(agent, computerID) {
+				manifest.Bots[row.ID] = SharedManifest{Shared: []Version{}}
+			}
+		}
+		if len(manifest.Bots) == 0 {
+			return nil
+		}
+		publications, err := tx.ListKindNamespace(ctx, publicationKind)
+		if err != nil {
+			return err
+		}
+		for _, row := range publications {
+			id := strings.TrimPrefix(row.Kind, publicationKindPrefix)
+			shared, allowed := manifest.Bots[id]
+			if !allowed {
 				continue
 			}
-			shared, err := sharedManifest(ctx, tx, row.ID)
-			if err != nil {
+			if err := addPublication(&shared, row.Data); err != nil {
 				return err
 			}
-			manifest.Bots[row.ID] = shared
+			manifest.Bots[id] = shared
 		}
 		return nil
 	})
 	return manifest, err
 }
 
-func checkSyncComputer(ctx context.Context, tx *persistence.Tx, computerID string) error {
+func checkSyncComputer(ctx context.Context, tx reader, computerID string) error {
 	var computer domain.Computer
 	if err := tx.Get(ctx, "computers", computerID, &computer); err != nil {
 		return err
@@ -180,7 +202,7 @@ func (s *Service) Download(ctx context.Context, computerID string, sel Selector)
 			return Version{}, nil, domain.Invalid("Shared download requires a Bot, skill name, and positive revision")
 		}
 		var record publication
-		err := s.store.Update(ctx, func(tx *persistence.Tx) error {
+		err := s.store.View(ctx, func(tx *persistence.ReadTx) error {
 			if err := checkSyncComputer(ctx, tx, computerID); err != nil {
 				return err
 			}
@@ -220,7 +242,7 @@ func (s *Service) Download(ctx context.Context, computerID string, sel Selector)
 	}
 }
 
-func checkPublishAccess(ctx context.Context, tx *persistence.Tx, b domain.ExecutionBinding) error {
+func checkPublishAccess(ctx context.Context, tx reader, b domain.ExecutionBinding) error {
 	var agent domain.Agent
 	if err := tx.Get(ctx, "agents", b.AgentID, &agent); err != nil {
 		return err
@@ -257,7 +279,7 @@ func validateRequest(name, id string) error {
 	return nil
 }
 
-func getReceipt(ctx context.Context, tx *persistence.Tx, b domain.ExecutionBinding, name, id string, deleting bool) (Version, bool, error) {
+func getReceipt(ctx context.Context, tx reader, b domain.ExecutionBinding, name, id string, deleting bool) (Version, bool, error) {
 	var receipt publishReceipt
 	err := tx.Get(ctx, receiptKind, receiptID(b, id), &receipt)
 	if domain.IsMissing(err) {
@@ -279,7 +301,7 @@ func receiptID(b domain.ExecutionBinding, requestID string) string {
 func (s *Service) publishReceipt(ctx context.Context, b domain.ExecutionBinding, name, id string) (Version, bool, error) {
 	var version Version
 	var found bool
-	err := s.store.Update(ctx, func(tx *persistence.Tx) error {
+	err := s.store.View(ctx, func(tx *persistence.ReadTx) error {
 		if err := checkPublishAccess(ctx, tx, b); err != nil {
 			return err
 		}

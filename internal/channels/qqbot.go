@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -30,21 +29,20 @@ type QQBotConfig struct {
 }
 
 type qqbot struct {
-	connection domain.Connection
-	config     QQBotConfig
-	secret     string
-	client     *http.Client
-	store      *persistence.Store
-	tokenMu    sync.Mutex
-	token      string
-	tokenUntil time.Time
-	socket     *websocket.Conn
-	socketCtx  context.Context
-	stopSocket context.CancelFunc
-	sequence   atomic.Int64
-	acked      atomic.Bool
-	state      qqGatewayCursor
-	pending    *Batch
+	connection  domain.Connection
+	config      QQBotConfig
+	secret      string
+	client      *http.Client
+	store       *persistence.Store
+	access      *channelAccessToken
+	socket      *websocket.Conn
+	socketToken string
+	socketCtx   context.Context
+	stopSocket  context.CancelFunc
+	sequence    atomic.Int64
+	acked       atomic.Bool
+	state       qqGatewayCursor
+	pending     *Batch
 }
 
 type qqGatewayCursor struct {
@@ -92,7 +90,7 @@ func NewQQBot(connection domain.Connection, token string, client *http.Client) (
 		return nil, domain.Invalid("QQ Bot App Secret is required")
 	}
 	config.BaseURL = strings.TrimRight(config.BaseURL, "/")
-	return &qqbot{connection: connection, config: config, secret: token, client: qqHTTPClient(client)}, nil
+	return &qqbot{connection: connection, config: config, secret: token, client: qqHTTPClient(client), access: &channelAccessToken{}}, nil
 }
 
 func (q *qqbot) setStore(store *persistence.Store) { q.store = store }
@@ -104,10 +102,10 @@ func (q *qqbot) Capabilities() Capabilities {
 }
 
 func (q *qqbot) accessToken(ctx context.Context) (string, error) {
-	q.tokenMu.Lock()
-	defer q.tokenMu.Unlock()
-	if q.token != "" && time.Now().Before(q.tokenUntil) {
-		return q.token, nil
+	q.access.Lock()
+	defer q.access.Unlock()
+	if q.access.value != "" && time.Now().Before(q.access.until) {
+		return q.access.value, nil
 	}
 	var response struct {
 		Token   string  `json:"access_token"`
@@ -121,8 +119,10 @@ func (q *qqbot) accessToken(ctx context.Context) (string, error) {
 	if response.Token == "" || strings.ContainsAny(response.Token, "\r\n") || seconds <= 0 {
 		return "", domain.Invalid("QQ token endpoint returned invalid credentials")
 	}
-	q.token, q.tokenUntil = response.Token, time.Now().Add(time.Duration(max(1, seconds-60))*time.Second)
-	return q.token, nil
+	if len(response.Token) <= maxCachedAccessTokenBytes {
+		q.access.value, q.access.until = response.Token, time.Now().Add(time.Duration(max(1, seconds-60))*time.Second)
+	}
+	return response.Token, nil
 }
 
 func (q *qqbot) request(ctx context.Context, method, endpoint, token string, body, result any) error {
@@ -155,6 +155,9 @@ func (q *qqbot) request(ctx context.Context, method, endpoint, token string, bod
 		return domain.Offline("QQ Bot request could not be completed")
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusUnauthorized {
+		q.access.reject(token)
+	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, (8<<20)+1))
 	if err != nil || len(raw) > 8<<20 {
 		return domain.Offline("QQ Bot response was interrupted or exceeded the size limit")
@@ -210,6 +213,7 @@ func (q *qqbot) Validate(ctx context.Context) (Identity, error) {
 }
 
 func (q *qqbot) dropSocket() {
+	q.socketToken = ""
 	if q.stopSocket != nil {
 		q.stopSocket()
 		q.stopSocket = nil
@@ -273,15 +277,13 @@ func (q *qqbot) Poll(ctx context.Context, cursor string) (Batch, error) {
 		}
 		if err := wsjson.Read(ctx, q.socket, &frame); err != nil {
 			code := websocket.CloseStatus(err)
+			if code == 4004 {
+				q.access.reject(q.socketToken)
+			}
 			q.dropSocket()
 			if code == 4006 || code == 4007 || code == 4009 {
 				q.state = qqGatewayCursor{}
 				return Batch{NextCursor: string(encoded(q.state))}, nil
-			}
-			if code == 4004 {
-				q.tokenMu.Lock()
-				q.token = ""
-				q.tokenMu.Unlock()
 			}
 			if ctx.Err() != nil {
 				return Batch{}, ctx.Err()
@@ -314,6 +316,7 @@ func (q *qqbot) Poll(ctx context.Context, cursor string) (Batch, error) {
 				q.dropSocket()
 				return Batch{}, domain.Offline("QQ gateway authentication could not be sent")
 			}
+			q.socketToken = token
 			q.startHeartbeat(q.socketCtx, q.socket, time.Duration(hello.Interval)*time.Millisecond)
 		case 11:
 			q.acked.Store(true)
@@ -490,21 +493,7 @@ func (q *qqbot) replyMessage(ctx context.Context, send Send) (string, error) {
 		return send.ReplyTo, nil
 	}
 	id := stableID("conversation", q.connection.ID, send.Target.ExternalID, "")
-	head, err := q.store.ObservationHead(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	observations, err := q.store.Observations(ctx, id, max(0, head-500), 500)
-	if err != nil {
-		return "", err
-	}
-	for i := len(observations) - 1; i >= 0; i-- {
-		event := observations[i].Observation
-		if !event.Self && event.Kind == "message.created" && event.MessageID != "" {
-			return event.MessageID, nil
-		}
-	}
-	return "", nil
+	return q.store.RecentInboundMessage(ctx, id)
 }
 
 func (q *qqbot) Send(ctx context.Context, send Send) (Receipt, error) {

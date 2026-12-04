@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/keylock"
 	"github.com/oines/astral/internal/persistence"
 )
 
@@ -68,6 +69,8 @@ type Service struct {
 	store       *persistence.Store
 	deliver     Deliver
 	changed     func()
+	flowGate    sync.RWMutex
+	flowLocks   keylock.Locks
 	mu          sync.Mutex
 	cache       map[string]domain.WakeEndpoint
 	states      map[string]endpointState
@@ -101,6 +104,20 @@ func (s *Service) signal() {
 	case s.wake <- struct{}{}:
 	default:
 	}
+}
+
+// Flow mutations serialize per Session. Archive invalidation and Computer
+// deletion take the exclusive gate to update several flows together.
+func (s *Service) lockFlow(ctx context.Context, id string) (func(), error) {
+	unlock, err := s.flowLocks.Lock(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	s.flowGate.RLock()
+	return func() {
+		s.flowGate.RUnlock()
+		unlock()
+	}, nil
 }
 func (s *Service) WakeSession(id string) {
 	s.mu.Lock()
@@ -404,8 +421,19 @@ func (s *Service) Update(ctx context.Context, agentID, id string, p Patch) (doma
 	return e, err
 }
 func (s *Service) Delete(ctx context.Context, agentID, id string, revision int64) error {
+	if err := requireController(ctx, s.store); err != nil {
+		return err
+	}
+	var endpoint domain.WakeEndpoint
+	if err := s.store.Get(ctx, Kind, id, &endpoint); err != nil {
+		return err
+	}
+	unlock, err := s.lockFlow(ctx, endpoint.SessionID)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
-	err := s.store.Update(ctx, func(tx *persistence.Tx) error {
+	err = s.store.Update(ctx, func(tx *persistence.Tx) error {
 		if err := requireController(ctx, tx); err != nil {
 			return err
 		}
@@ -415,6 +443,9 @@ func (s *Service) Delete(ctx context.Context, agentID, id string, revision int64
 		}
 		if agentID != "" && e.AgentID != agentID {
 			return domain.Missing("Wake endpoint", id)
+		}
+		if e.SessionID != endpoint.SessionID {
+			return domain.Conflict("event endpoint changed; retry")
 		}
 		if err := authorize(ctx, tx, e); err != nil {
 			return err
@@ -429,6 +460,7 @@ func (s *Service) Delete(ctx context.Context, agentID, id string, revision int64
 		delete(s.states, id)
 	}
 	s.mu.Unlock()
+	unlock()
 	if err == nil {
 		s.configurationChanged()
 	}
@@ -502,8 +534,12 @@ func (s *Service) Accept(ctx context.Context, computerID, id string, event Event
 	if err := s.Start(context.Background()); err != nil {
 		return Receipt{}, err
 	}
-	if _, err := s.Check(ctx, computerID, id); err != nil {
+	var endpoint domain.WakeEndpoint
+	if err := s.store.Get(ctx, Kind, id, &endpoint); err != nil {
 		return Receipt{}, err
+	}
+	if endpoint.ComputerID != computerID {
+		return Receipt{}, domain.Forbidden("this endpoint belongs to another Computer")
 	}
 	if strings.TrimSpace(event.EventID) == "" || len(event.EventID) > 200 || !utf8.ValidString(event.EventID) {
 		return Receipt{}, domain.Invalid("event_id of at most 200 bytes is required")
@@ -533,83 +569,82 @@ func (s *Service) Accept(ctx context.Context, computerID, id string, event Event
 		body += "data: " + string(event.Data)
 	}
 	body, truncated := clip(body, MaxEventBytes)
-	s.mu.Lock()
-	e, err := s.checkLocked(ctx, computerID, id)
+	unlock, err := s.lockFlow(ctx, endpoint.SessionID)
 	if err != nil {
-		s.mu.Unlock()
 		return Receipt{}, err
 	}
-	key, digest := eventKey(id, event.EventID), hash(event)
-	var prior eventReceipt
-	err = s.store.Maintenance(ctx, receiptKind, key, &prior)
-	if err == nil && prior.ExpiresAt > s.now().Unix() {
-		s.mu.Unlock()
-		if prior.Digest != digest {
-			return Receipt{}, domain.Conflict("event_id was used for different content")
-		}
-		return prior.Receipt, nil
-	}
-	if err != nil && !domain.IsMissing(err) {
-		s.mu.Unlock()
-		return Receipt{}, err
-	}
+	defer unlock()
+	s.mu.Lock()
 	now := s.now().UTC()
-	f := s.flows[e.SessionID]
+	f := s.flows[endpoint.SessionID]
 	if f == nil {
 		s.generation++
-		f = &flow{AgentID: e.AgentID, SessionID: e.SessionID, Generation: s.generation}
+		f = &flow{AgentID: endpoint.AgentID, SessionID: endpoint.SessionID, Generation: s.generation}
 	}
+	s.mu.Unlock()
+
+	checksum := sha256.Sum256(raw)
+	key, digest := eventKey(id, event.EventID), hex.EncodeToString(checksum[:])
 	next := *f
-	next.Buffer = append([]BatchEvent(nil), f.Buffer...)
-	// The complete accepted buffer, including each event, is bounded before disk writes.
-	configurationBytes := len(e.Title) + len(e.Prompt) + len(e.Notes)
-	for _, buffered := range next.Buffer {
-		if buffered.EndpointID == e.ID {
-			configurationBytes = 0
-			break
-		}
-	}
-	remaining := MaxBatchBytes - next.Bytes - configurationBytes
-	if remaining <= 0 || len(next.Buffer) >= MaxBatchEvents {
-		s.mu.Unlock()
-		return Receipt{}, &LimitError{RetryAfter: 1}
-	}
-	batchFull := len(body) > remaining
-	if batchFull {
-		body, _ = clip(body, remaining)
-		truncated = true
-	}
-	var c domain.Computer
-	receipt := Receipt{EventID: event.EventID, ReceiptID: key, SessionID: e.SessionID, Status: "accepted", Truncated: truncated}
-	state := s.states[id]
-	state.AgentID, state.SessionID, state.EndpointID = e.AgentID, e.SessionID, id
-	state.LastReceivedAt = now
-	state.LastStatus = "accepted"
-	state.LastError = ""
+	var receipt Receipt
+	var state endpointState
+	var accepted bool
 	err = s.store.Update(ctx, func(tx *persistence.Tx) error {
-		var current domain.WakeEndpoint
-		if err := tx.Get(ctx, Kind, id, &current); err != nil {
+		var e domain.WakeEndpoint
+		if err := tx.Get(ctx, Kind, id, &e); err != nil {
 			return err
 		}
-		if current.Revision != e.Revision || !current.Enabled {
+		var session domain.Session
+		if err := tx.Get(ctx, "sessions", e.SessionID, &session); err != nil {
+			return err
+		}
+		if session.AgentID != e.AgentID {
+			return domain.Missing("Session", e.SessionID)
+		}
+		if err := persistence.CheckSessionRunnable(ctx, session); err != nil {
+			return err
+		}
+		if !e.Enabled {
+			return domain.Conflict("event endpoint is paused")
+		}
+		if e.Revision != endpoint.Revision || e.SessionID != endpoint.SessionID || e.ComputerID != computerID {
 			return domain.Conflict("event endpoint changed; retry")
 		}
-		if err := tx.RequireActiveAgent(ctx, e.AgentID); err != nil {
+		if err := tx.Maintenance(ctx, stateKind, id, &state); err != nil && !domain.IsMissing(err) {
 			return err
 		}
-		if err := target(ctx, tx, e.AgentID, e.SessionID); err != nil {
-			return err
+		if state.BlockedUntil.After(now) {
+			return &LimitError{RetryAfter: max(1, int(state.BlockedUntil.Sub(now).Seconds()+.999))}
 		}
-		if err := runnableTarget(ctx, tx, e.AgentID, e.SessionID); err != nil {
+		var prior eventReceipt
+		if err := tx.Maintenance(ctx, receiptKind, key, &prior); err == nil {
+			if prior.ExpiresAt > now.Unix() {
+				if prior.Digest != digest {
+					return domain.Conflict("event_id was used for different content")
+				}
+				receipt = prior.Receipt
+				return nil
+			}
+		} else if !domain.IsMissing(err) {
 			return err
 		}
 		var a domain.Agent
 		if err := tx.Get(ctx, "agents", e.AgentID, &a); err != nil {
 			return err
 		}
+		if a.Deletion {
+			return domain.Missing("Bot", e.AgentID)
+		}
+		if session.SubagentParentID != "" {
+			return domain.Forbidden("event endpoints cannot target subagent Sessions")
+		}
+		if err := persistence.CheckSessionAccess(ctx, session); err != nil {
+			return err
+		}
 		if !slices.Contains(a.AllowedComputers, computerID) {
 			return domain.Forbidden("Computer is no longer allowed for this Bot")
 		}
+		var c domain.Computer
 		if err := tx.Get(ctx, "computers", computerID, &c); err != nil {
 			return err
 		}
@@ -622,6 +657,27 @@ func (s *Service) Accept(ctx context.Context, computerID, id string, event Event
 		if c.ComputerAPIDisabled {
 			return &domain.Error{Status: 403, Code: "computer_api_disabled", Message: "Computer API is disabled for this Computer"}
 		}
+		configurationBytes := len(e.Title) + len(e.Prompt) + len(e.Notes)
+		for _, buffered := range next.Buffer {
+			if buffered.EndpointID == e.ID {
+				configurationBytes = 0
+				break
+			}
+		}
+		remaining := MaxBatchBytes - next.Bytes - configurationBytes
+		if remaining <= 0 || len(next.Buffer) >= MaxBatchEvents {
+			return &LimitError{RetryAfter: 1}
+		}
+		batchFull := len(body) > remaining
+		if batchFull {
+			body, _ = clip(body, remaining)
+			truncated = true
+		}
+		receipt = Receipt{EventID: event.EventID, ReceiptID: key, SessionID: e.SessionID, Status: "accepted", Truncated: truncated}
+		state.AgentID, state.SessionID, state.EndpointID = e.AgentID, e.SessionID, id
+		state.LastReceivedAt, state.LastStatus, state.LastError = now, "accepted", ""
+		next.Buffer = make([]BatchEvent, len(f.Buffer), len(f.Buffer)+1)
+		copy(next.Buffer, f.Buffer)
 		next.Buffer = append(next.Buffer, BatchEvent{EndpointID: id, ComputerID: computerID, ComputerName: c.Name, EventID: event.EventID, Title: e.Title, Prompt: e.Prompt, Notes: e.Notes, Text: body, ReceivedAt: now, Truncated: truncated})
 		next.Bytes += len(body) + configurationBytes
 		if next.Due.IsZero() {
@@ -640,24 +696,25 @@ func (s *Service) Accept(ctx context.Context, computerID, id string, event Event
 		if err := tx.SaveMaintenance(ctx, stateKind, id, "active", state); err != nil {
 			return err
 		}
+		accepted = true
 		return tx.SaveMaintenance(ctx, flowKind, e.SessionID, "pending", next)
 	})
-	if err == nil {
-		s.flows[e.SessionID] = &next
-		s.states[id] = state
+	if err != nil || !accepted {
+		return receipt, err
 	}
-	notify := err == nil && (!s.notifyAt.After(now) || next.Flood)
+	s.mu.Lock()
+	s.flows[endpoint.SessionID] = &next
+	s.states[id] = state
+	notify := !s.notifyAt.After(now) || next.Flood
 	if notify {
 		s.notifyAt = now.Add(time.Second)
 	}
 	s.mu.Unlock()
-	if err == nil {
-		s.WakeSession(e.SessionID)
-		if notify {
-			s.broadcast()
-		}
+	s.WakeSession(endpoint.SessionID)
+	if notify {
+		s.broadcast()
 	}
-	return receipt, err
+	return receipt, nil
 }
 
 // BatchActive is called under Harness admission. This service never holds mu
@@ -669,31 +726,36 @@ func (s *Service) BatchActive(b Batch) bool {
 	return f != nil && f.Generation == b.Generation
 }
 func (s *Service) StopSession(ctx context.Context, id string) error {
+	unlock, err := s.lockFlow(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	f := s.flows[id]
 	if f == nil {
+		s.mu.Unlock()
 		return nil
 	}
 	s.generation++
 	next := flow{AgentID: f.AgentID, SessionID: id, Generation: s.generation}
+	s.mu.Unlock()
 	if err := s.store.SaveMaintenance(ctx, flowKind, id, "complete", next); err != nil {
 		return err
 	}
-	s.flows[id] = &next
-	delete(s.retry, id)
-	delete(s.dirty, id)
+	s.mu.Lock()
+	s.discardFlowLocked(id)
+	s.mu.Unlock()
 	return nil
 }
 
 // ForgetSession is the in-memory half of permanent Session deletion. Database
 // cleanup belongs to the deletion transaction; callbacks cannot recreate it.
 func (s *Service) ForgetSession(id string) {
+	unlock, _ := s.lockFlow(context.Background(), id)
+	defer unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.flows, id)
-	delete(s.retry, id)
-	delete(s.dirty, id)
+	s.discardFlowLocked(id)
 	for key, e := range s.cache {
 		if e.SessionID == id {
 			delete(s.cache, key)
@@ -704,6 +766,8 @@ func (s *Service) ForgetSession(id string) {
 			delete(s.states, key)
 		}
 	}
+	s.mu.Unlock()
+	s.broadcastSubscribers(true)
 }
 
 func (s *Service) Start(ctx context.Context) error {
@@ -758,7 +822,7 @@ func (s *Service) worker() {
 	defer pending.Wait()
 	active := make(map[string]bool, wakeDispatchLimit)
 	completed := make(chan string, wakeDispatchLimit)
-	watcher := s.store.Watch(persistence.ChangeKey{Kind: Kind}, persistence.ChangeKey{Kind: "sessions"}, persistence.ChangeKey{Kind: "agents"}, persistence.ChangeKey{Kind: "computers"})
+	watcher := s.store.Watch(persistence.ChangeKey{Kind: Kind}, persistence.ChangeKey{Kind: "agents"}, persistence.ChangeKey{Kind: "computers"})
 	defer watcher.Close()
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
@@ -856,33 +920,42 @@ func (s *Service) dispatchDue(ctx context.Context, active map[string]bool, limit
 	return delay
 }
 func (s *Service) dispatch(ctx context.Context, id string) {
+	unlock, err := s.lockFlow(ctx, id)
+	if err != nil {
+		return
+	}
 	s.mu.Lock()
 	f := s.flows[id]
 	if f == nil {
 		s.mu.Unlock()
+		unlock()
 		return
 	}
 	if f.Inflight == nil && len(f.Buffer) > 0 && !f.Due.After(s.now()) {
 		next := *f
 		b := Batch{ID: domain.ID("wake_batch"), AgentID: f.AgentID, SessionID: id, Events: f.Buffer, Flood: f.Flood, Time: s.now().UTC(), Generation: f.Generation}
+		s.mu.Unlock()
 		b.Digest = hash(b)
 		next.Inflight = &b
 		next.Buffer = nil
 		next.Bytes = 0
 		next.Due = time.Time{}
 		next.Flood = false
-		if err := s.store.Update(ctx, func(tx *persistence.Tx) error {
+		err := s.store.Update(ctx, func(tx *persistence.Tx) error {
 			if err := activeFlow(ctx, tx, f); err != nil {
 				return err
 			}
 			return tx.SaveMaintenance(ctx, flowKind, id, "pending", next)
-		}); err != nil {
+		})
+		s.mu.Lock()
+		if err != nil {
 			if errors.Is(err, errInactiveFlow) {
 				s.discardFlowLocked(id)
 			} else {
 				s.retry[id] = s.now().Add(time.Second)
 			}
 			s.mu.Unlock()
+			unlock()
 			return
 		}
 		s.flows[id] = &next
@@ -891,11 +964,18 @@ func (s *Service) dispatch(ctx context.Context, id string) {
 	if f.Inflight == nil || s.deliver == nil {
 		delete(s.retry, id)
 		s.mu.Unlock()
+		unlock()
 		return
 	}
 	batch := *f.Inflight
 	s.mu.Unlock()
+	unlock()
 	result, err := s.deliver(ctx, batch)
+	unlock, lockErr := s.lockFlow(ctx, id)
+	if lockErr != nil {
+		return
+	}
+	defer unlock()
 	s.mu.Lock()
 	f = s.flows[id]
 	if f == nil || f.Generation != batch.Generation || f.Inflight == nil || f.Inflight.ID != batch.ID {
@@ -950,6 +1030,7 @@ func (s *Service) dispatch(ctx context.Context, id string) {
 			}
 			statusUpdates[event.EndpointID] = status
 		}
+		s.mu.Unlock()
 		saveErr := s.store.Update(ctx, func(tx *persistence.Tx) error {
 			if err := activeFlow(ctx, tx, f); err != nil {
 				return err
@@ -970,6 +1051,7 @@ func (s *Service) dispatch(ctx context.Context, id string) {
 			}
 			return nil
 		})
+		s.mu.Lock()
 		if saveErr == nil {
 			saved = true
 			s.flows[id] = &next
@@ -977,9 +1059,7 @@ func (s *Service) dispatch(ctx context.Context, id string) {
 				s.states[endpoint] = status
 			}
 			if state == "complete" {
-				delete(s.flows, id)
-				delete(s.retry, id)
-				delete(s.dirty, id)
+				s.discardFlowLocked(id)
 			}
 		} else if errors.Is(saveErr, errInactiveFlow) {
 			s.discardFlowLocked(id)

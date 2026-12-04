@@ -1,6 +1,7 @@
 package computers
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -174,6 +175,10 @@ func (s *environmentScanner) read(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.readFile(path, info)
+}
+
+func (s *environmentScanner) readFile(path string, info os.FileInfo) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("discovery only reads regular files")
 	}
@@ -208,31 +213,41 @@ func (s *environmentScanner) walk(path, scope string, depth int, ancestors map[s
 		return
 	}
 	s.entries++
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		s.issue(path, "path_unreadable", err.Error())
-		return
-	}
 	managed := scope == builtinSkillScope || scope == sharedSkillScope
-	if !managed && s.managed != nil {
-		if relative, err := filepath.Rel(s.managed.canonicalRoot, real); err == nil && filepath.IsLocal(relative) {
-			return // Managed generations are only discovered through their selected roots.
+	if managed {
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() {
+			if err != nil {
+				s.issue(path, "path_unreadable", err.Error())
+			}
+			return
 		}
+	} else {
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			s.issue(path, "path_unreadable", err.Error())
+			return
+		}
+		if s.managed != nil {
+			if relative, err := filepath.Rel(s.managed.canonicalRoot, real); err == nil && filepath.IsLocal(relative) {
+				return // Managed generations are only discovered through their selected roots.
+			}
+		}
+		if ancestors[real] {
+			s.issue(path, "symlink_cycle", "Skipped a cyclic skill directory link.")
+			return
+		}
+		info, err := os.Stat(real)
+		if err != nil {
+			s.issue(path, "path_unreadable", err.Error())
+			return
+		}
+		if !info.IsDir() {
+			return
+		}
+		ancestors[real] = true
+		defer delete(ancestors, real)
 	}
-	if ancestors[real] {
-		s.issue(path, "symlink_cycle", "Skipped a cyclic skill directory link.")
-		return
-	}
-	info, err := os.Stat(real)
-	if err != nil {
-		s.issue(path, "path_unreadable", err.Error())
-		return
-	}
-	if !info.IsDir() {
-		return
-	}
-	ancestors[real] = true
-	defer delete(ancestors, real)
 	dir, err := os.Open(path)
 	if err != nil {
 		s.issue(path, "directory_unreadable", err.Error())
@@ -259,23 +274,12 @@ func (s *environmentScanner) walk(path, scope string, depth int, ancestors map[s
 			s.issue(skillPath, "skill_invalid", "Managed skill entry points must be ordinary files.")
 			return
 		}
-		data, err := s.read(skillPath)
+		skill, code, err := s.readSkill(skillPath, scope)
 		if err != nil {
-			s.issue(skillPath, "skill_unreadable", err.Error())
+			s.issue(skillPath, code, err.Error())
 			return
 		}
-		digest := fileDigest(data)
-		var name, description string
-		if managed && s.managed != nil {
-			name, description, err = s.managed.metadata.frontmatter(digest, data)
-		} else {
-			name, description, err = skillFrontmatter(data)
-		}
-		if err != nil {
-			s.issue(skillPath, "skill_invalid", err.Error())
-			return
-		}
-		s.result.Skills = append(s.result.Skills, DiscoveredSkill{Name: name, Description: description, Path: skillPath, Scope: scope, SHA256: digest})
+		s.result.Skills = append(s.result.Skills, skill)
 		// A skill directory is a package. Its examples/assets are not other skills.
 		return
 	}
@@ -293,26 +297,68 @@ func (s *environmentScanner) walk(path, scope string, depth int, ancestors map[s
 	}
 }
 
-func skillFrontmatter(data []byte) (string, string, error) {
-	lines := strings.Split(strings.ReplaceAll(strings.TrimPrefix(string(data), "\ufeff"), "\r\n", "\n"), "\n")
-	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "---" {
-		return "", "", errors.New("SKILL.md needs YAML frontmatter with name and description")
+func (s *environmentScanner) readSkill(path, scope string) (DiscoveredSkill, string, error) {
+	skill := DiscoveredSkill{Path: path, Scope: scope}
+	info, err := os.Stat(path)
+	if err != nil {
+		return skill, "skill_unreadable", err
 	}
-	end := 0
-	for i := 1; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) == "---" || strings.TrimSpace(lines[i]) == "..." {
-			end = i
-			break
+	key, cacheable := cacheableFileVersion(info)
+	if cacheable && s.managed != nil {
+		if cached, ok := s.managed.metadata.cachedFile(key); ok {
+			s.bytes += int(info.Size())
+			if s.bytes > maxDiscoveryReadBytes {
+				return skill, "skill_unreadable", errors.New("discovery read limit exceeded")
+			}
+			skill.Name, skill.Description, skill.SHA256 = cached.name, cached.description, cached.digest
+			return skill, "", nil
 		}
 	}
-	if end == 0 {
-		return "", "", errors.New("SKILL.md frontmatter is not closed")
+	data, err := s.readFile(path, info)
+	if err != nil {
+		return skill, "skill_unreadable", err
+	}
+	skill.SHA256 = fileDigest(data)
+	if s.managed == nil {
+		skill.Name, skill.Description, err = skillFrontmatter(data)
+	} else {
+		skill.Name, skill.Description, err = s.managed.metadata.frontmatter(skill.SHA256, data)
+	}
+	if err != nil {
+		return skill, "skill_invalid", err
+	}
+	if cacheable && s.managed != nil {
+		if after, statErr := os.Stat(path); statErr == nil && sameFileVersion(info, after) {
+			s.managed.metadata.rememberFile(key, discoveredSkillMetadata{skill.Name, skill.Description, skill.SHA256})
+		}
+	}
+	return skill, "", nil
+}
+
+func skillFrontmatter(data []byte) (string, string, error) {
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	first, rest, found := bytes.Cut(data, []byte{'\n'})
+	if !found || !bytes.Equal(bytes.TrimSpace(first), []byte("---")) {
+		return "", "", errors.New("SKILL.md needs YAML frontmatter with name and description")
+	}
+	body := rest
+	for {
+		line, next, found := bytes.Cut(rest, []byte{'\n'})
+		marker := bytes.TrimSpace(line)
+		if bytes.Equal(marker, []byte("---")) || bytes.Equal(marker, []byte("...")) {
+			body = body[:len(body)-len(rest)]
+			break
+		}
+		if !found {
+			return "", "", errors.New("SKILL.md frontmatter is not closed")
+		}
+		rest = next
 	}
 	var metadata struct {
 		Name        string `yaml:"name"`
 		Description string `yaml:"description"`
 	}
-	if err := yaml.Unmarshal([]byte(strings.Join(lines[1:end], "\n")), &metadata); err != nil {
+	if err := yaml.Unmarshal(body, &metadata); err != nil {
 		return "", "", fmt.Errorf("invalid skill frontmatter: %w", err)
 	}
 	name, description := strings.TrimSpace(metadata.Name), strings.TrimSpace(metadata.Description)

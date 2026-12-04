@@ -29,10 +29,11 @@ func TestMessageToolBindingChangePreservesHistoryAndReplacesSchema(t *testing.T)
 		t.Fatal(err)
 	}
 	p.Idle(t, p.Session.ID)
-	before, err := p.Harness.Core(p.Context, p.Session.ID)
+	before, releaseCore, err := p.Harness.Core(p.Context, p.Session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	head := before.Head()
 	chat, err := s.ResolveConversation(p.Context, account.ID, "-100", "")
 	if err != nil {
@@ -44,10 +45,11 @@ func TestMessageToolBindingChangePreservesHistoryAndReplacesSchema(t *testing.T)
 	}
 	assertSchema := func(want, absent string) {
 		t.Helper()
-		current, err := p.Harness.Core(p.Context, p.Session.ID)
+		current, releaseCore2, err := p.Harness.Core(p.Context, p.Session.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer releaseCore2()
 		if _, err := current.History().Get(p.Context, head); err != nil {
 			t.Fatal("binding change lost committed history:", err)
 		}
@@ -162,10 +164,11 @@ func TestTelegramRichMessageAndFileFreezeOneReceipt(t *testing.T) {
 	if _, err = s.Enqueue(p.Context, p.Agent.ID, b.SessionID, request); err == nil {
 		t.Fatal("same intent changed format")
 	}
-	view, err := p.Harness.Core(p.Context, b.SessionID)
+	view, releaseCore, err := p.Harness.Core(p.Context, b.SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseCore()
 	found := false
 	for _, tool := range view.Configuration().Tools {
 		if tool.Name == "send_message" {

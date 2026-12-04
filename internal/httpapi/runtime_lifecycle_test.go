@@ -38,8 +38,10 @@ func TestSnapshotAndEventStreamRejectRetiredHandleDuringBindingReload(t *testing
 	p := testkit.New(t, 0, func(context.Context, int, map[string]any) any {
 		return testkit.Text("No generation is needed for reload.")
 	})
-	if _, err := p.Harness.Core(p.Context, p.Session.ID); err != nil {
+	if _, releaseCore, err := p.Harness.Core(p.Context, p.Session.ID); err != nil {
 		t.Fatal(err)
+	} else {
+		releaseCore()
 	}
 	_, server := apiFixture(t, p)
 	// A binding changes the compaction policy even with the default message

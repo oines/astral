@@ -46,11 +46,14 @@ const display = computed(() => {
   }
   const latest = props.active ? props.items.at(-1) : runningTools.value.at(-1)
   if ((props.active || runningTools.value.length) && latest?.kind === 'tool') {
-    const info = toolPresentation(latest.entry, app.computers)
+    const info = toolPresentation(latest.entry, latest.entry.tool?.invocation.call.name === 'switch_computer' ? app.computers : undefined)
     return { key: latest.key, label: info.label ? t(info.label) : info.name, target: info.target }
   }
   if (props.active && latest?.kind === 'reasoning') {
-    const line = latest.text.trim().split('\n').filter(line => line.trim()).at(-1) ?? ''
+    let end = latest.text.length
+    while (end && /\s/.test(latest.text[end - 1]!)) end--
+    const start = end ? latest.text.lastIndexOf('\n', end - 1) + 1 : 0
+    const line = end ? latest.text.slice(Math.max(start, latest.text.search(/\S/)), end) : ''
     return { key: latest.key, label: line.replace(/^\s*(?:#{1,6}\s+|[-*]\s+)/, '').replace(/[*`]/g, ''), target: '' }
   }
   if (!props.items.length) return { key: 'waiting', label: '', target: '' }
