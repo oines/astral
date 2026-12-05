@@ -316,7 +316,7 @@ async function navigate(event: KeyboardEvent, row: Extract<FileTreeRow, { kind: 
 .file-explorer-computer { margin: 0; padding: 16px 12px 0; overflow-wrap: anywhere; flex-shrink: 0; }
 .file-explorer-toolbar { display: flex; align-items: center; gap: 2px; padding: 8px 8px; flex-shrink: 0; }
 .file-explorer-path { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
-.file-explorer-tree { position: relative; overflow: auto; scrollbar-width: thin; flex: 1; min-height: 0; padding: 0 8px 16px; }
+.file-explorer-tree { position: relative; overflow: auto; flex: 1; min-height: 0; padding: 0 8px 16px; }
 .file-explorer-row { display: flex; align-items: center; min-height: 36px; margin: 2px 0; border-radius: 6px; min-width: 0; transition: background-color var(--motion-fast) ease; }
 .file-explorer-row:hover, .file-explorer-row:focus-within { background: var(--hover); }
 .file-explorer-row.selected { background: var(--selected); }

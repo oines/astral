@@ -192,11 +192,11 @@ const native = useFileReveal(() => ({ computerID: props.file.computer_id, sessio
   </section>
 </template>
 <style scoped>
-.file-preview { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; padding: 12px 20px 24px; overflow: auto; scrollbar-width: thin; height: 100%; }
+.file-preview { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; padding: 12px 20px 24px; overflow: auto; height: 100%; }
 .file-preview-toolbar { position: sticky; top: -12px; z-index: 1; background: var(--bg); display: flex; align-items: center; justify-content: space-between; min-height: 34px; gap: 12px; }
 .file-preview-toolbar .row { gap: 2px; }
 .file-preview-source { min-width: 0; overflow-wrap: anywhere; }
-.file-preview-path { min-width: 0; flex-shrink: 0; white-space: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; margin: 0; }
+.file-preview-path { min-width: 0; flex-shrink: 0; white-space: nowrap; overflow-x: auto; overflow-y: hidden; margin: 0; }
 .file-preview-error { display: flex; align-items: flex-start; gap: 12px; }
 .file-preview-error p { flex: 1; min-width: 0; }
 .file-preview-loading { display: grid; place-items: center; min-height: 80px; }

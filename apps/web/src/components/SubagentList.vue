@@ -79,7 +79,7 @@ const groups = computed(() => [
   </section>
 </template>
 <style scoped>
-.workspace-agent-list { padding: 8px 8px 16px; overflow: auto; scrollbar-width: thin; }
+.workspace-agent-list { padding: 8px 8px 16px; overflow: auto; }
 .workspace-agent-group + .workspace-agent-group { margin-top: 20px; }
 .workspace-agent-group > h3 { margin: 8px 12px 4px; color: var(--muted); font-size: 12px; font-weight: 500; line-height: 20px; }
 .workspace-agent-row { position: relative; width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px; min-height: 60px; border: 0; border-radius: var(--radius-control); background: transparent; text-align: left; }
