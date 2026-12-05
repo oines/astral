@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { desktopUpdateFeeds } from './desktop-update-feeds.mjs'
 import { imageRepository, platforms, recipeHash } from './computer-image-contract.mjs'
-import { daemonNames, desktopNames, digest, distributionNames, executableNames, macSigningReportName } from './release-assets.mjs'
+import { buildReleaseChanges, daemonNames, desktopNames, digest, distributionNames, executableNames, macSigningReportName } from './release-assets.mjs'
 import { isDirectInvocation, repositoryRoot, validateTag, validateVersion } from './release-version.mjs'
 
 // Kilobyte fixtures only: no dependencies, network, build, real Astral execution,
@@ -188,10 +188,32 @@ export async function checkReleaseTools() {
       assert.equal(await digest(path.join(temporary, 'public-output', name)), expected)
     }
     const publicNotes = await readFile(path.join(temporary, 'public-output', 'RELEASE_NOTES.md'), 'utf8')
-    for (const text of ['macOS:', 'Windows:', 'Linux Desktop:', 'Linux VPS:', 'Apple notarization is accepted', 'Windows packages are not code-signed', 'Linux packages are not code-signed', 'Desktop checks for new versions without downloading packages', 'Versioned migrations are bundled', 'without downloading intermediate releases', `<!-- astral-release:${sourceSHA} -->`]) assert(publicNotes.includes(text), `Missing public release note: ${text}`)
-    for (const text of ['Linux Server installation', 'install-server.sh --uninstall', 'registered installations', 'Hostname restrictions', 'insufficient permissions', 'two-layer Composer', 'multiple images use two columns', 'only after 300ms', 'reuses the original input identity', 'HTTPS GitHub release proxy', 'bilingual documentation is rewritten']) assert(publicNotes.includes(text), `Missing current release behavior: ${text}`)
+    for (const text of ["## What's changed", '## Install & update', '## Data & migrations', '## Verification', 'macOS:', 'Windows:', 'Linux Desktop:', 'Linux VPS:', 'Apple notarization is accepted', 'Windows packages are not code-signed', 'Linux packages are not code-signed', 'Desktop checks for new versions without downloading packages', 'Versioned migrations are bundled', 'without downloading intermediate releases', `<!-- astral-release:${sourceSHA} -->`]) assert(publicNotes.includes(text), `Missing public release note: ${text}`)
     for (const text of ['review-only', 'Draft Release', 'not approved for public distribution', 'public-release gate remains pending', 'Do not publish']) assert(!publicNotes.includes(text), `Draft-only language in public release notes: ${text}`)
     rejects('release-assets.mjs', [...publicArgs, '--output', 'public-output'], 'must be empty')
+
+    // Verify per-release changelog generation from a real git history and prior semver tag.
+    const gitFixture = path.join(temporary, 'git-changelog-fixture')
+    await mkdir(gitFixture, { recursive: true })
+    const git = (...args) => execFileSync('git', args, { cwd: gitFixture, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000 }).trim()
+    git('init')
+    git('config', 'user.email', 'release-check@example.invalid')
+    git('config', 'user.name', 'Release Check')
+    await writeFile(path.join(gitFixture, 'a.txt'), 'one\n')
+    git('add', 'a.txt')
+    git('commit', '-m', 'Initial baseline release (#1)')
+    git('tag', 'v0.1.0')
+    await writeFile(path.join(gitFixture, 'a.txt'), 'two\n')
+    git('add', 'a.txt')
+    git('commit', '-m', 'Refine scrollbars and reconnect state (#42)\n\n- Unify thin scrollbars across panels.\n- Keep composer height stable while reconnecting.\n\nCo-authored-by: Tester <tester@example.invalid>')
+    const nextSHA = git('rev-parse', 'HEAD')
+    const generatedChanges = buildReleaseChanges({ root: gitFixture, sourceSHA: nextSHA, tag: 'v0.1.1', repository: 'oines/astral' })
+    assert(generatedChanges?.includes('Refine scrollbars and reconnect state ([#42](https://github.com/oines/astral/pull/42))'), 'Missing PR-linked headline in generated changelog')
+    assert(generatedChanges?.includes('  - Unify thin scrollbars across panels.'), 'Missing bullet highlight in generated changelog')
+    assert(generatedChanges?.includes('  - Keep composer height stable while reconnecting.'), 'Missing second bullet highlight in generated changelog')
+    assert(!generatedChanges?.includes('Co-authored-by'), 'Commit trailers must not leak into release notes')
+    assert(!generatedChanges?.includes('Initial baseline release'), 'Commits at or before the previous tag must not repeat')
+    assert(generatedChanges?.includes('Full changelog: [`v0.1.0...v0.1.1`](https://github.com/oines/astral/compare/v0.1.0...v0.1.1)'), 'Missing compare link in generated changelog')
 
     // A real forward Host target must survive collection with a truthful
     // migration notice; a baseline-only fixture must not mask that contract.

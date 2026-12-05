@@ -83,7 +83,15 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .sidebar-agent.select-trigger[data-state='open'] { background: var(--selected); }
 .sidebar-agent.select-trigger:focus-visible { background: var(--hover); outline: 1px solid var(--focus-ring); outline-offset: -1px; }
 .sidebar-agent.select-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-list { flex: 1; overflow: auto; margin: 14px -2px 0; padding: 0 2px; scrollbar-width: thin; }
+.session-list { flex: 1; overflow-y: auto; overflow-x: hidden; margin: 14px -2px 0; padding: 0 2px; }
+@supports selector(::-webkit-scrollbar) {
+  @media (hover: hover) and (pointer: fine) {
+    .session-list { margin-right: -10px; scrollbar-gutter: stable; }
+  }
+  @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+    .session-list:not(:hover):not(:focus-within)::-webkit-scrollbar-thumb { background-color: transparent; }
+  }
+}
 .session-list section { margin-bottom: 20px; }
 .sidebar-section { font-size: 12px; font-weight: 500; color: var(--muted); margin: 0 12px 8px; }
 .session-link { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 8px 12px; color: var(--ink); border-radius: 8px; font-size: 13px; line-height: 20px; margin: 2px 0; }
@@ -96,7 +104,7 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .session-automations { position: absolute; right: 34px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; gap: 4px; width: var(--session-automation-width); height: 26px; padding: 4px; color: var(--muted); pointer-events: none; }
 .session-automations svg { width: 16px; height: 16px; flex-shrink: 0; }
 .session-automation-title { min-width: 0; max-width: min(260px, calc(100vw - 80px)); overflow: hidden; text-overflow: ellipsis; }
-.session-menu .session-automation-separator { margin: 4px 9px; border-color: var(--panel-line); }
+.session-menu .session-automation-separator { width: auto; margin: 4px 9px; border-color: var(--panel-line); }
 .archived-session-notice { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; width: min(100%, 768px); margin: 0 auto; padding: 16px 24px; }
 .archived-session-notice p { margin: 0; font-size: 13px; }
 .session-row:hover .session-link { background: var(--hover); }
@@ -143,10 +151,10 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .session-menu .menu-item[data-highlighted] { outline: none; background: var(--hover); }
 .chat-error { margin: 14px auto 0; width: min(752px, calc(100% - 80px)); }
 .transcript-viewport { min-height: 0; flex: 1; position: relative; display: flex; flex-direction: column; }
-.chat-main > .transcript-viewport::before { content: ''; position: absolute; inset: 0 0 auto; height: 48px; z-index: 2; pointer-events: none; background: linear-gradient(to bottom, var(--bg), color-mix(in srgb, var(--bg) 70%, transparent) 32%, transparent); }
+.chat-main > .transcript-viewport::before { content: ''; position: absolute; inset: 0 8px auto 0; height: 48px; z-index: 2; pointer-events: none; background: linear-gradient(to bottom, var(--bg), color-mix(in srgb, var(--bg) 70%, transparent) 32%, transparent); }
 /* Feather only the message edge; the composer and jump control stay crisp. */
-.transcript-viewport::after { content: ''; position: absolute; inset: auto 0 0; height: var(--chat-edge-fade); z-index: 1; pointer-events: none; background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--bg) 16%, transparent) 28%, color-mix(in srgb, var(--bg) 70%, transparent) 72%, var(--bg)); }
-.transcript-scroll { min-height: 0; flex: 1; overflow-y: auto; overflow-x: hidden; position: relative; overscroll-behavior: contain; overflow-anchor: auto; scrollbar-gutter: stable; scrollbar-color: color-mix(in srgb, var(--muted) 32%, transparent) transparent; scrollbar-width: thin; }
+.transcript-viewport::after { content: ''; position: absolute; inset: auto 8px 0 0; height: var(--chat-edge-fade); z-index: 1; pointer-events: none; background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--bg) 16%, transparent) 28%, color-mix(in srgb, var(--bg) 70%, transparent) 72%, var(--bg)); }
+.transcript-scroll { min-height: 0; flex: 1; overflow-y: auto; overflow-x: hidden; position: relative; overscroll-behavior: contain; overflow-anchor: auto; scrollbar-gutter: stable; }
 .transcript-scroll:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: -6px; border-radius: 8px; }
 @media (forced-colors: active) { .transcript-viewport::after, .chat-main > .transcript-viewport::before { display: none; } }
 /* A turn owns its process, response and actions; only the turn sets outer spacing. */
@@ -168,6 +176,8 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .chat-skeleton-add, .chat-skeleton-send { width: 32px; height: 32px; border-radius: 10px; flex-shrink: 0; }
 .chat-skeleton-prompt { width: 34%; margin-left: 2px; }
 .chat-skeleton-send { margin-left: auto; }
+.chat-loading .composer-connection { margin-left: auto; }
+.chat-loading .composer-connection + .chat-skeleton-send { margin-left: 0; }
 .chat-skeleton-computer { width: 112px; height: 10px; margin-left: 6px; }
 .chat-skeleton-model { width: 164px; height: 10px; margin-left: auto; margin-right: 6px; }
 .chat-loading-welcome { justify-content: center; gap: 24px; padding-bottom: 7vh; }
@@ -361,10 +371,10 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .model-choice-value { flex: 1; min-width: 0; color: var(--muted); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-choice-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-options-menu { display: flex; flex-direction: column; width: 300px; max-height: min(420px, var(--reka-dropdown-menu-content-available-height)); overflow: hidden; }
-.model-choice-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.model-choice-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .model-choice-reasoning { flex-shrink: 0; padding-top: 5px; }
 .model-choice-reasoning > .model-choice-row { width: 100%; }
-.reasoning-options-menu { width: 220px; max-height: var(--reka-dropdown-menu-content-available-height); overflow-y: auto; scrollbar-width: thin; }
+.reasoning-options-menu { width: 220px; max-height: var(--reka-dropdown-menu-content-available-height); overflow-y: auto; }
 .reasoning-budget-input { display: grid; gap: 8px; padding: 8px 10px; }
 .reasoning-budget-input label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
 .reasoning-budget-input input { width: 100%; min-width: 0; }
@@ -393,7 +403,10 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .computer-fact-value { overflow-wrap: anywhere; text-align: right; }
 .context-meter { height: 4px; border-radius: 5px; background: var(--hover); overflow: hidden; }
 .context-meter span { display: block; height: 100%; background: var(--ink); border-radius: inherit; }
-.composer-connection { display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 12px; color: var(--muted); }
+.composer-connection { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 4px; font-size: 12px; line-height: 18px; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
+.composer-connection .spinner { width: 12px; height: 12px; }
+.composer-send-connecting { display: none; }
+.composer-send-icon { display: inline-flex; align-items: center; justify-content: center; }
 .attachment-tray { display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 12px 2px; }
 .attachment-chip { display: flex; align-items: center; gap: 8px; max-width: 260px; padding: 9px 10px; background: var(--surface); border-radius: 10px; font-size: 12px; }
 .attachment-chip > span:not(.spinner) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -443,6 +456,11 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .subagent-surface-error > p { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .subagent-surface-loading { display: grid; place-items: center; flex: 1; min-height: 160px; }
 .subagent-surface-body .transcript-scroll { padding: 12px 20px 32px; }
+@supports selector(::-webkit-scrollbar) {
+  @media (hover: hover) and (pointer: fine) {
+    .subagent-surface-body .transcript-scroll { padding-right: 12px; }
+  }
+}
 .subagent-surface-body .transcript { padding: 0; }
 .subagent-surface-body .transcript-viewport::after { display: none; }
 .file-preview-image { max-width: 100%; max-height: 70vh; object-fit: contain; border-radius: 10px; }
@@ -643,7 +661,7 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .composer-area .composer-agent svg { width: 14px; height: 14px; }
 @container chat (max-width: 600px) {
   .composer-area { padding: 8px 12px 12px; }
-  .composer-form { --composer-action-size: var(--control-icon-size); display: grid; grid-template-columns: var(--composer-action-size) fit-content(32%) minmax(0, 1fr) var(--composer-action-size); grid-template-areas: 'editing editing editing editing' 'files files files files' 'input input input input' 'add computer model send'; grid-template-rows: auto auto minmax(56px, auto) var(--composer-action-size); gap: 0 4px; padding: 8px; background: var(--raised); border: 1px solid var(--field-line); border-radius: 16px; box-shadow: var(--composer-shadow); transition: border-color .18s ease, box-shadow .18s ease; }
+  .composer-form { position: relative; --composer-action-size: var(--control-icon-size); display: grid; grid-template-columns: var(--composer-action-size) fit-content(32%) minmax(0, 1fr) var(--composer-action-size); grid-template-areas: 'editing editing editing editing' 'files files files files' 'input input input input' 'add computer model send'; grid-template-rows: auto auto minmax(56px, auto) var(--composer-action-size); gap: 0 4px; padding: 8px; background: var(--raised); border: 1px solid var(--field-line); border-radius: 16px; box-shadow: var(--composer-shadow); transition: border-color .18s ease, box-shadow .18s ease; }
   .composer-form:hover { border-color: color-mix(in srgb, var(--ink) 18%, transparent); }
   .composer-form:focus-within { border-color: color-mix(in srgb, var(--ink) 28%, transparent); box-shadow: var(--composer-focus-shadow); }
   .composer-form.file-drag { border-color: var(--ink); background: var(--surface); }
@@ -668,6 +686,13 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
   .queue-action, .queue-steer { min-height: 32px; }
   .queue-action { width: 32px; }
   .composer-form .chat-skeleton-prompt { grid-area: input; align-self: start; margin: 8px 6px; }
+  .composer-form:has(.composer-connection) textarea:placeholder-shown::placeholder { color: transparent; }
+  .composer-form:has(.composer-connection) .chat-skeleton-prompt { visibility: hidden; }
+  .composer-form .composer-connection { grid-area: input; justify-self: start; align-self: start; z-index: 1; min-height: 24px; margin: 0; padding: 4px 6px; gap: 7px; font-size: 15px; line-height: 24px; color: var(--subtle); pointer-events: none; }
+  .composer-form .composer-connection .spinner { width: 14px; height: 14px; }
+  .composer-form:has(textarea:not(:placeholder-shown)) .composer-connection { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); padding: 0; }
+  .composer-form:has(textarea:not(:placeholder-shown)) .composer-send-connecting { display: inline-flex; align-items: center; justify-content: center; }
+  .composer-form:has(textarea:not(:placeholder-shown)) .composer-send:has(.composer-send-connecting) .composer-send-icon { display: none; }
   .composer-form :is(.chat-skeleton-add, .chat-skeleton-send) { align-self: center; justify-self: center; margin: 0; }
   .composer-form :is(.chat-skeleton-computer, .chat-skeleton-model) { width: 80%; align-self: center; margin: 0 4px; }
   @media (pointer: coarse) { .composer-form { --composer-action-size: 40px; } }

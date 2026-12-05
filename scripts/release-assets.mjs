@@ -1,9 +1,10 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream, readFileSync } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { desktopArtifactName, desktopUpdateFeeds, writeDesktopUpdateFeeds, validateDesktopUpdateFeeds } from './desktop-update-feeds.mjs'
-import { validateStorageMigrations, isDirectInvocation, readReleaseVersion, validateTag } from './release-version.mjs'
+import { validateStorageMigrations, isDirectInvocation, readReleaseVersion, repositoryRoot, validateTag } from './release-version.mjs'
 import { recipeHash, recipePath, validateLock } from './computer-image-contract.mjs'
 import { validateBuildMetadata } from './rolling-release-version.mjs'
 
@@ -86,7 +87,86 @@ async function walk(directory) {
   return files
 }
 
-export async function collectCandidate({ input, output, sourceSHA, repository, runURL, ciRunURL, tag, buildMetadata, macSigned = false, publicRelease = false, environment = process.env }) {
+const semverTagPattern = /^v(\d+)\.(\d+)\.(\d+)$/
+const trailerLinePattern = /^(?:Signed-off-by|Co-authored-by|Reviewed-by|Acked-by|Tested-by):/i
+
+function parseSemverTag(value) {
+  const match = semverTagPattern.exec(value)
+  if (!match) return undefined
+  return [Number(match[1]), Number(match[2]), Number(match[3])]
+}
+
+function compareSemverTag(a, b) {
+  const left = parseSemverTag(a)
+  const right = parseSemverTag(b)
+  for (let index = 0; index < 3; index++) {
+    if (left[index] !== right[index]) return left[index] - right[index]
+  }
+  return 0
+}
+
+function runGit(args, cwd) {
+  try {
+    return execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  } catch {
+    return undefined
+  }
+}
+
+function formatSubject(subject, repository) {
+  return subject.replace(/\(#(\d+)\)/g, `([#$1](https://github.com/${repository}/pull/$1))`)
+}
+
+function extractCommitHighlights(body) {
+  const lines = []
+  for (const raw of (body || '').split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line || trailerLinePattern.test(line)) continue
+    const bullet = /^[-*]\s+(.+)$/.exec(line)
+    if (bullet) lines.push(bullet[1].trim())
+    if (lines.length >= 8) break
+  }
+  return lines
+}
+
+export function buildReleaseChanges({ root = repositoryRoot, sourceSHA, tag, repository }) {
+  if (!runGit(['rev-parse', '--verify', `${sourceSHA}^{commit}`], root)) return undefined
+  const merged = runGit(['tag', '--merged', sourceSHA, '--list', 'v*'], root)
+  const currentSemver = parseSemverTag(tag)
+  const candidates = (merged ? merged.split(/\r?\n/) : [])
+    .filter(name => parseSemverTag(name) && name !== tag && (!currentSemver || compareSemverTag(name, tag) < 0))
+    .sort(compareSemverTag)
+    .reverse()
+  let previousTag
+  for (const candidate of candidates) {
+    const candidateSHA = runGit(['rev-list', '-n', '1', candidate], root)
+    if (candidateSHA && candidateSHA !== sourceSHA) {
+      previousTag = candidate
+      break
+    }
+  }
+  const range = previousTag ? `${previousTag}..${sourceSHA}` : `${sourceSHA}^..${sourceSHA}`
+  const rawLog = runGit(['log', '--first-parent', '--max-count=30', '--format=%H%x1f%h%x1f%s%x1f%b%x1e', range], root)
+    ?? runGit(['show', '-s', '--format=%H%x1f%h%x1f%s%x1f%b%x1e', sourceSHA], root)
+  if (!rawLog) return undefined
+  const items = rawLog
+    .split('\x1e')
+    .map(record => record.trim())
+    .filter(Boolean)
+    .map(record => {
+      const [hash, shortHash, subject = '', body = ''] = record.split('\x1f')
+      const headline = `- ${formatSubject(subject.trim(), repository)} ([\`${shortHash}\`](https://github.com/${repository}/commit/${hash}))`
+      const highlights = extractCommitHighlights(body)
+      return highlights.length ? `${headline}\n${highlights.map(item => `  - ${item}`).join('\n')}` : headline
+    })
+  if (!items.length) return undefined
+  const footer = previousTag
+    ? `\n\nFull changelog: [\`${previousTag}...${tag}\`](https://github.com/${repository}/compare/${previousTag}...${tag})`
+    : ''
+  return `${items.join('\n')}${footer}`
+}
+
+export async function collectCandidate({ input, output, sourceSHA, repository, runURL, ciRunURL, tag, buildMetadata, macSigned = false, publicRelease = false, environment = process.env, gitRoot = repositoryRoot }) {
   if (publicRelease) macSigned = true
   const version = await readReleaseVersion(undefined, environment)
   validateTag(tag, version)
@@ -162,103 +242,33 @@ export async function collectCandidate({ input, output, sourceSHA, repository, r
   const label = macSigned ? 'Mac signed candidate' : 'unsigned candidate'
   const macStatus = macSigned ? (notarized ? 'verified signed and notarized' : 'verified signed; Apple notarization is pending') + '; final-byte evidence is in mac-signing-report.json' : 'not performed'
   const hostMigration = formats.host_schema >= 4 ? 'The Host 3 → 4 migration restores visibility of Sessions archived while still bound to IM. It appends an unarchived current revision while preserving every earlier revision, IM event and Core history entry; ordinary archived Sessions stay archived. Desktop keeps its existing schema-3-core-11/ data directory.' : 'The supported public data baseline is Host 3 / Core 11.'
-  const capabilities = `## What's new
+  const changes = buildReleaseChanges({ root: gitRoot, sourceSHA, tag, repository })
+    ?? `- Release build from [\`${sourceSHA.slice(0, 7)}\`](https://github.com/${repository}/commit/${sourceSHA}).`
+  const capabilities = `## What's changed
 
-- Root sessions can create more than 64 subagents per Bot. New delegation still has one level.
-- Changing reasoning or sampling settings can reuse the provider's reported token count when the model and earlier input match. Older sessions may use an estimate until their next successful response with complete usage. Manual compaction and context-overflow recovery skip a redundant scan of the history they are about to summarize.
-- Copy a regular file between authorized Computers with \`POST /v1/computers/files/copy\`. Either Computer ID defaults to the caller. The Server streams the bytes to the destination Daemon, which replaces the file when the transfer completes. Update the receiving Daemon before using this endpoint.
-- In an Assistant reply, a Markdown link to \`astral-file://<computer_id>?path=<URL-encoded-path>\` opens the file in the Web preview pane. Markdown images can display inline. Uploaded attachments and historical file-ID links remain usable.
-- Settings → Data & storage now lists chats and unbound conversations together. Search or filter by Bot, clear a chat's local archive, adjust retention, or reset its current session. Cache and old backup cleanup reports the bytes removed and preserves recovery backups and newer Desktop installers.
-- A delayed failure notification for a model request now preserves its scheduled retry time across a Server restart.
-- Installer-managed Linux Servers can use one-click updates with custom systemd drop-ins and additional service arguments. Astral still checks the installation owner, the release executable and the active service's main process.
+${changes}
 
-### Updating Computer API clients
+## Install & update
 
-Use \`GET .../content\` to stream attachments, message parts, stickers, essence media and avatars. It replaces the corresponding \`POST .../download\` routes. The bundled Python client accepts \`--output FILE --force\` to replace an existing download after the response completes. Use direct Computer path links in Web replies in place of \`POST /v1/files/reference\`.
+- **macOS:** install the DMG matching your Mac architecture. Developer ID signatures are verified. ${notarized ? 'Apple notarization is accepted.' : 'Apple notarization is pending; Gatekeeper may require manually allowing the app in System Settings → Privacy & Security.'} See \`mac-signing-report.json\` for exact final-byte evidence.
+- **Windows:** use the EXE installer for a current-user installation. Windows packages are not code-signed and may show SmartScreen warnings; ZIP builds are for manual installation.
+- **Linux Desktop:** AppImage supports in-app updating; install newer DEB packages manually. Linux packages are not code-signed.
+- **Linux VPS:** run \`install-server.sh\` for a current-user headless Server and systemd user service.
 
-Send a file and caption as ordered \`parts\` in \`POST /v1/im/messages\` in place of \`POST /v1/im/files\`. Discover and call Telegram operations through \`/v1/accounts/{id}/operations\` and \`/v1/accounts/{id}/operations/{operation}\`. The Telegram-specific operation aliases have been removed.
+Desktop checks for new versions without downloading packages. Use **Settings → About & diagnostics → Update and restart** to check Latest again, download and verify the package, then install and restart. You can keep using Astral during download; installation interrupts running tasks. Ordinary exit does not install updates. Remote Daemons can be updated from Computer settings or with the displayed update command; container updates retain the existing environment.
 
-## Additional features and upgrade information
-
-Each group chat and topic has a Use group context switch, on by default. Turn it off to archive ordinary group messages without adding them to the Bot's session. Messages addressed directly to the Bot appear in the Astral conversation, including when you reopen an existing session.
-
-Control Astral API access when adding a Computer or in its details. New remote Computers start with API access off. Turning it off revokes command API credentials and blocks new event deliveries from that Computer. Bots can still run commands and work with files on it. Existing compatible Daemons work with this setting after updating the Server.
-
-Computer details show the IP of the current Daemon connection. For connections through a trusted reverse proxy, Astral uses the forwarded client IP when available, including with Cloudflare Tunnel, nginx, and Caddy.
-
-Archiving now seals a conversation and its subagents: running work stops, driving inputs are cleared, and fixed-target schedules and event endpoints are disabled. History, export and independent forks remain available. Restore unlocks the conversation without continuing old work or re-enabling automation. Archived targets reject new schedules, event endpoints and delivery; chat binding requires an explicit restore first.
-
-The sidebar shows clock and lightning markers together. Open a conversation's three-dot menu to find its automatic tasks at the top; selecting a name opens the matching Bot and task editor. A conversation remains in Now with a blue dot while any of its subagents are working, even when the original agent is idle.
-
-Permanently deleting a Computer also removes its event endpoints and events not yet accepted into conversation context. Mixed batches retain other Computers' events, and accepted conversation context remains intact. Deletion and queue cleanup commit together; old callbacks and late UI responses cannot restore removed work. Computer work files, containers and the Daemon service are retained.
-
-Files and read-only subagent conversations now share a tabbed right-hand workspace. Chat and the workspace sit side by side with a draggable divider; the workspace overlays chat only when there is not enough room for both. Files opens directory browsing directly on the current session's computer and working directory; selecting a file follows its source computer. The preview and directory divider is adjustable too. Text and code previews support copying contents; partial previews clearly copy only the loaded excerpt, while downloads provide the complete file. Desktop can reveal verified local files in the system file manager; remote and container files stay within Astral's browsing and download controls.
-
-Probe can switch from a fixed model back to Follow the Session’s current model, including the session's current reasoning settings.
-
-Bots now support an ordered model list with separate reasoning choices. Sessions try their preferred model first, then the Bot's alternatives; main sessions and subagents use the same recovery rules. Retryable failures allow up to five total attempts per model, including the first; quota and authorization failures move directly to the next candidate. Optional automatic restoration is off by default and checks the preferred model through real Models SDK requests before returning at a safe request boundary. Checks may incur charges. If all candidates fail with restoration enabled, the task waits for recovery.
-
-Reorder model priorities with drag handles or keyboard controls, using the same model-and-reasoning picker as conversations. Apply to unarchived sessions makes this Bot's unarchived conversations and their subagents prefer the first model without restarting stopped work. Archived trees keep their saved model choices, including after restoration.
-
-The sidebar's Bot menu now includes Manage Bot, opening the selected Bot's settings. The conversation's Computer menu includes Manage Computers, opening that conversation's Bot computer permissions.
-
-Model-request recovery avoids repeatedly serializing and copying complete image-bearing requests through nested model wrappers. Compact request freezing also avoids building an all-history JSON digest index for a small unmatched request tail, using the existing bounded literal representation. Actual recovery, retry limits and request isolation are preserved; no cache or storage format is introduced.
-
-Core prepares new inline images once using the native Go VPX encoder. Ordinary read-tool images use quality 75 and a 150,000-base64-byte compression threshold; IM previews use quality 30 and a 30,000-byte threshold. Fitting small originals keep their exact bytes. Original dimensions are preserved unless the caller explicitly requests a size limit, and there is no outer loop to retry quality or resize to a fixed byte count. Final sizes vary with image content. Probe, ordinary requests, compaction and replay reuse the frozen result. Original downloads and existing recorded history are preserved.
-
-Read-tool images enter the model context and persistent tool history directly as native image data. The Host no longer uploads another copy to the Computer or creates a file reference before returning a read result. Historical image previews continue to use the recorded tool result, including after the original file or Computer is unavailable. User-uploaded attachments keep their existing file-reference and input-image handling.
-
-IM attachment and resource content endpoints support a single byte range with HTTP 206 and Content-Range when the source size is known; unsatisfiable or unsupported multi-range requests return 416. Unknown-size sources continue to return the complete content with HTTP 200. Server and the calling Computer's Daemon both need Range support. A range may be served by rereading and discarding the source prefix rather than a persistent cache or native upstream resume.
-
-Large file transfers over slow Computer connections can continue while a heartbeat reply is queued behind file traffic. Update Astral Server and the involved Computer Daemons to get this fix on both ends of each connection.
-
-New local containers created from the Server use a verified Docker host route instead of configured public access URLs. The Server checks the route from the container and verifies its pinned identity; it reports failure if no local route works. Explicit CLI connections to a remote Server keep their selected remote address. Existing containers retain their saved address until it is explicitly changed.
-
-Bots can delegate long-running or parallel work to persistent subagents, including handing off work after it has already started. Each subagent has a stable name chosen by its parent or a generated code, independent of its first task. New delegation supports one level below the original conversation: root → subagent. Only the original user-facing root can create subagents; subagents cannot delegate further. Deeper subagents created by earlier versions remain available in their original positions. Subagents report progress to their direct parent with the original event time in Astral's configured timezone. Both a normally ending round and a terminal run failure notify and trigger that parent, which can review the result or error, choose another model, retry or assign more work. Model fallback and waiting for preferred-model recovery do not send terminal notifications. These runtime events do not classify business-task success.
-
-Root instructions call for responsive coordination and independently actionable delegation; subagents are instructed to report meaningful progress and blockers. When no useful independent work remains, they are instructed to end the current round rather than poll or keep it alive waiting for outside action; normal waits for executing commands and bounded checks remain allowed.
-
-Select a subagent bubble in the conversation to inspect its full conversation and tool activity in the same right-hand workspace. For deeper subagents created by earlier versions, follow their nested bubbles and switch between conversations through tabs without losing your original draft or reading position. Subagents remain reusable after a round ends and do not appear as separate conversations in the main sidebar.
-
-Expanded tool results show image thumbnails that open in the shared viewer. Subagent-management details show the actual operation, target, input, model and reasoning selection, and returned status or error. Message-send details show the historical destination, body, attachments, reply and confirmed, failed or unconfirmed result. These views work in both the original conversation and read-only subagent panels; inspecting a historical call does not execute it again.
-
-Changing the model or reasoning settings in the original conversation updates all existing subagents, including subtasks that have not started. A parent can also change one direct child's model and reasoning for later work without changing that child's descendants. A read-only model directory lists enabled, locally available profiles and their supported reasoning choices. Requests already sent keep their original settings; later requests use the new choice. Subagents default to their parent's current computer and working directory. Inherited conversation history stays unchanged, and only the original user-facing conversation receives new messaging-platform context or can send messages to its bound chat.
-
-Permanently deleting a conversation or delegated subtask also deletes its complete subagent subtree, including independent histories. Computer working files and external platform messages remain. Subagent privacy follows the original conversation, and their storage usage is included with that conversation rather than shown as separately managed rows.
-
-Linux Server installation prepares the current user's systemd service and linger when needed, collects Web administrator credentials, and registers the astral command. The installer explains any required sudo step while continuing to run the Server as the original user. Use install-server.sh --uninstall to remove only that installation's service and program; data, identity, backups and recovery files are retained.
-
-The CLI discovers registered installations and provides administrator setup, authentication status, credential reset and hostname recovery commands without requiring users to reconstruct internal data paths.
-
-Standalone Servers allow remote Web management by default. Hostname restrictions and their allowlist are edited and saved together, with the current access hostname retained when restrictions are enabled. Desktop keeps its separate remote-management control. Account and hostname changes use explicit local actions, with failures retaining the current draft.
-
-Computer settings distinguish a missing Docker command, an unreachable engine and insufficient permissions, show the actual Server account, and provide a retry action. Feishu setup guidance links to the external permissions and event configuration required to complete a connection.
-
-Narrow chat panels use a two-layer Composer with one frame, directly accessible Computer and model selection, and a stable send/stop position. The FollowUp queue uses compact continuous rows. Message images and files appear above the separate text bubble; multiple images use two columns and file names wrap within the message. Clicking an image opens a full-page viewer with zoom, pan, multi-image navigation and download, including trackpad and phone gestures. Unavailable originals retain their historical preview and preview download. Ordinary files continue to open in the file sidebar.
-
-Slow network sends show a centered spinner in place of the button icon only after 300ms. Repeated Enter does not submit again while the request is pending. A failed send retains the draft, and an unchanged retry reuses the original input identity.
-
-Deleting a search service turns off web search for all Bots that reference it, with the affected Bots shown before confirmation. Old unavailable search references no longer block unrelated Bot settings, while newly selected search services must exist.
-
-Official Server and Computer downloads and updates consistently use the configured HTTPS GitHub release proxy. This does not redirect unrelated API traffic or the Desktop updater.
-
-The bilingual documentation is rewritten around user tasks, external preparation, platform setup and troubleshooting. It removes button-by-button instructions already expressed by the UI and separates advanced deployment and API reference material.
-
-- macOS: install the DMG matching your Mac architecture. Developer ID signatures are verified. ${notarized ? 'Apple notarization is accepted.' : 'Apple notarization is pending; Gatekeeper may require manually allowing the app in System Settings → Privacy & Security.'} See mac-signing-report.json for exact final-byte evidence.
-- Windows: use the EXE installer for a current-user installation. Windows packages are not code-signed and may show SmartScreen warnings; ZIP builds are for manual installation.
-- Linux Desktop: AppImage supports in-app updating; install newer DEB packages manually. Linux packages are not code-signed.
-- Linux VPS: run install-server.sh for a current-user headless Server and systemd user service.
-
-Desktop checks for new versions without downloading packages. Use Settings → About & diagnostics → Update and restart to check Latest again, download and verify the package, then install and restart. You can keep using Astral during download; installation interrupts running tasks. Ordinary exit does not install updates. Remote Daemons can be updated from Computer settings or with the displayed update command; container updates retain the existing environment.
+## Data & migrations
 
 Versioned migrations are bundled with the latest binary. Upgrades apply missing migrations in order without downloading intermediate releases. Before a migration, the Server snapshots its data; migration failure stops startup and restores that snapshot. The current target is Host ${formats.host_schema} / Core ${formats.core_format} / SQLite schema ${formats.core_schema}, starting from the supported Host 3 / Core 11 baseline. ${hostMigration} Older private data formats and downgrades are not supported. Desktop installation errors can be retried; a release which cannot start may require manually reinstalling a previous version after restoring its matching data backup.
+
+## Verification
 
 - Source: ${sourceSHA}
 - Required CI: ${ciRunURL}
 - Release packaging: ${runURL}
 - Native acceptance covers the runner architecture; cross-building an installer does not establish native execution on every architecture.
 
-The release includes Desktop packages, six unified Server/CLI binaries, and six lightweight Daemon binaries. checksums.txt covers all twelve executables. SHA256SUMS covers all attached files except itself. Checksums describe exact release bytes and do not independently establish publisher authenticity.
+The release includes Desktop packages, six unified Server/CLI binaries, and six lightweight Daemon binaries. \`checksums.txt\` covers all twelve executables. \`SHA256SUMS\` covers all attached files except itself. Checksums describe exact release bytes and do not independently establish publisher authenticity.
 `
   const body = publicRelease ? `# Astral ${version}
 

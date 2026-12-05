@@ -56,6 +56,10 @@ const { t } = useI18n()
             <div class="composer-input-row">
               <Skeleton class="chat-skeleton-add" />
               <Skeleton class="chat-skeleton-prompt" />
+              <span
+                v-if="reconnecting"
+                class="composer-connection"
+              ><span class="spinner" /><span>{{ t('reconnecting') }}</span></span>
               <Skeleton class="chat-skeleton-send" />
             </div>
           </div>
@@ -65,12 +69,6 @@ const { t } = useI18n()
           </div>
         </div>
       </div>
-      <p
-        v-if="reconnecting"
-        class="composer-connection"
-      >
-        {{ t('reconnecting') }}
-      </p>
     </div>
   </div>
 </template>

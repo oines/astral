@@ -97,6 +97,15 @@
   --composer-focus-shadow: 0 2px 4px #00000018, 0 4px 20px #00000024;
 }
 * { box-sizing: border-box; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; margin: 4px; }
+::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background-clip: padding-box; background-color: color-mix(in srgb, var(--muted) 20%, transparent); }
+::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--muted) 44%, transparent); }
+::-webkit-scrollbar-thumb:active { background-color: color-mix(in srgb, var(--muted) 62%, transparent); }
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 26%, transparent) transparent; }
+}
 body { margin: 0; background: var(--canvas); color: var(--ink); }
 button, input, select, textarea { font: inherit; color: inherit; }
 button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
@@ -153,14 +162,14 @@ textarea { resize: vertical; min-height: 100px; }
 .badge.bad { color: var(--danger); background: var(--danger-soft); }
 .error-box { background: var(--danger-soft); color: var(--danger); padding: 12px 15px; border-radius: 12px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .notice { padding: 15px 17px; background: var(--surface); border-radius: 12px; font-size: 13px; line-height: 1.7; }
-.separator { border: 0; border-top: 1px solid var(--line); width: 100%; margin: 4px 0; }
+.separator { border: 0; border-top: 1px solid var(--line); align-self: stretch; width: auto; margin: 4px 0; }
 .empty { padding: 44px 20px; text-align: center; color: var(--muted); line-height: 1.7; }
 .mono { font-family: 'SFMono-Regular', Consolas, monospace; overflow-wrap: anywhere; }
 .modal-overlay { position: fixed; inset: 0; background: var(--overlay); z-index: 40; backdrop-filter: blur(3px); }
 .modal-content { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(560px, calc(100vw - 32px)); max-height: 88dvh; overflow: auto; padding: 24px; background: var(--bg); border: var(--hairline) solid var(--field-line); border-radius: var(--radius-dialog); box-shadow: var(--shadow); outline: none; z-index: 41; display: flex; flex-direction: column; gap: 22px; }
 .modal-title { font-size: 19px; font-weight: 600; letter-spacing: -.3px; }
 .popover, .select-content { z-index: 50; background: var(--raised); border: var(--hairline) solid var(--field-line); border-radius: var(--radius-panel); padding: 6px; box-shadow: var(--popover-shadow); outline: none; max-width: calc(100vw - 24px); }
-.popover { width: max-content; max-height: min(520px, var(--reka-popover-content-available-height)); overflow-y: auto; }
+.popover { width: max-content; max-height: min(520px, var(--reka-popover-content-available-height)); overflow-y: auto; overflow-x: hidden; }
 .popover-label { padding: 7px 9px; color: var(--muted); font-size: 12px; font-weight: 500; }
 .menu-item { display: flex; align-items: center; gap: 9px; width: 100%; padding: 9px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--ink); font-size: 13px; text-align: left; line-height: 1.5; }
 .menu-item:hover:not(:disabled):not([data-disabled]), .menu-item:focus-visible { background: var(--hover); text-decoration: none; }
@@ -173,7 +182,7 @@ textarea { resize: vertical; min-height: 100px; }
 .select-trigger[data-state='open'] > svg { transform: rotate(180deg); }
 .select-trigger:hover:not(:disabled):not([data-disabled]) { background: var(--surface); }
 .select-trigger:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: 0; }
-.select-content { min-width: var(--reka-select-trigger-width); max-height: min(360px, var(--reka-select-content-available-height)); overflow-y: auto; }
+.select-content { min-width: var(--reka-select-trigger-width); max-height: min(360px, var(--reka-select-content-available-height)); overflow-y: auto; overflow-x: hidden; }
 .select-option { display: flex; align-items: center; gap: 18px; padding: 8px 9px; border-radius: 7px; outline: 0; font-size: 13px; cursor: pointer; }
 .select-option[data-highlighted] { background: var(--hover); }
 .select-option:focus-visible { outline: none; }

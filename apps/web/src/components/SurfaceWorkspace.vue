@@ -300,9 +300,10 @@ function escape(event: KeyboardEvent) {
   </div>
 </template>
 <style scoped>
-.surface-workspace { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.surface-workspace { display: flex; flex-direction: column; min-height: 0; flex: 1; border-radius: inherit; overflow: hidden; }
 .workspace-heading { display: flex; align-items: center; gap: 8px; padding: 0 10px; height: 58px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
 .workspace-tabs { position: relative; min-width: 0; display: flex; flex: 1; gap: 4px; align-items: stretch; align-self: stretch; overflow-x: auto; scrollbar-width: none; }
+.workspace-tabs::-webkit-scrollbar { display: none; }
 .workspace-tab { display: flex; align-items: center; gap: 4px; position: relative; flex: 0 0 auto; min-width: 0; max-width: min(200px, 100%); padding: 0 10px; color: var(--muted); font-size: 13px; }
 .workspace-tab::before { content: ''; position: absolute; top: 50%; left: 0; right: 0; height: var(--control-icon-size); transform: translateY(-50%); border-radius: var(--radius-control); pointer-events: none; transition: background-color var(--motion-fast) ease; }
 .workspace-tab.is-active { color: var(--ink); }

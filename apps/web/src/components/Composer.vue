@@ -601,6 +601,11 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
               @keydown="keyboard"
               @paste="paste"
             />
+            <span
+              v-if="showConnection"
+              class="composer-connection"
+              role="status"
+            ><span class="spinner" /><span>{{ t('reconnecting') }}</span></span>
             <div class="composer-submit-actions">
               <Button
                 v-if="editing"
@@ -629,12 +634,17 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                 type="submit"
                 variant="primary"
                 size="icon"
-                :aria-label="sendLabel"
-                :title="sendLabel"
+                :aria-label="showConnection ? t('reconnecting') : sendLabel"
+                :title="showConnection ? t('reconnecting') : sendLabel"
                 :busy="busy || queueBusy"
                 :disabled="uploading || (!editing && !modelAvailable && !continuing) || (!composerText.trim() && !attachments.length && (Boolean(editing) || !canContinue)) || !live"
               >
-                <Check v-if="editing" /><ListEnd v-else-if="running && mode === 'follow_up'" /><ArrowUp v-else />
+                <span
+                  v-if="showConnection"
+                  class="composer-send-connecting"
+                  aria-hidden="true"
+                ><span class="spinner" /></span>
+                <span class="composer-send-icon"><Check v-if="editing" /><ListEnd v-else-if="running && mode === 'follow_up'" /><ArrowUp v-else /></span>
               </Button>
             </div>
           </div>
@@ -765,13 +775,6 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
           </div>
         </div>
       </form>
-    </div>
-    <div
-      v-if="showConnection"
-      class="composer-connection"
-      role="status"
-    >
-      <span class="spinner" />{{ t('reconnecting') }}
     </div>
     <TemporaryComputerDialog
       v-if="temporaryDialogOpen && isRootSession && !view.archived"
