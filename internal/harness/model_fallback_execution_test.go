@@ -713,14 +713,21 @@ func TestIdleFallbackProbeTimeoutStillStartsAcceptedInput(t *testing.T) {
 	case <-f.ctx.Done():
 		t.Fatal(f.ctx.Err())
 	}
-	admissionAvailable := make(chan struct{})
+	admissionAvailable := make(chan error, 1)
 	go func() {
 		r.mu.Lock()
+		snapshot, err := r.snapshot()
 		r.mu.Unlock()
-		close(admissionAvailable)
+		if err == nil && (snapshot.Running || snapshot.Maintenance) {
+			err = errors.New("session started work before the probe finished")
+		}
+		admissionAvailable <- err
 	}()
 	select {
-	case <-admissionAvailable:
+	case err := <-admissionAvailable:
+		if err != nil {
+			t.Fatal(err)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("the idle probe held Session admission while waiting on the network")
 	}
