@@ -71,7 +71,7 @@ function createSSRApp(...args: Parameters<typeof createVueSSRApp>) { return crea
 function view(canContinue: boolean): SessionView {
   return { id: 'session', agent_id: 'agent', revision: 1, created_at: '', updated_at: '', title: 'Task', source: 'web', pinned: false, archived: false,
     selection: { id: 'deleted-model' }, profile_id: 'deleted-model', rollout_id: 'rollout', head_id: 'head', status: 'needs_attention', event_sequence: 0,
-    can_continue: canContinue, model_available: false, model_unavailable_reason: 'model_missing', pending: [], approvals: [], unresolved: [] }
+    can_continue: canContinue, model_available: false, model_fallback_active: false, model_unavailable_reason: 'model_missing', pending: [], approvals: [], unresolved: [] }
 }
 beforeEach(async () => {
   setActivePinia(createPinia())
@@ -486,7 +486,7 @@ describe('new-conversation model intent', () => {
     fixture.submitInput.mockRejectedValueOnce(new TypeError('The input response was lost.'))
     await fixture.send!()
     const original = fixture.submitInput.mock.calls[0]![0].body
-    expect(fixture.app.drafts['new:agent']).toMatchObject({ text: 'Complete my original task', session: { id: 'created', profile_id: 'manual-model' }, confirmedModelSelection: { sessionID: 'created', profile_id: 'manual-model', reasoning: { effort: 'high' } } })
+    expect(fixture.app.drafts['new:agent']).toMatchObject({ text: 'Complete my original task', selection: undefined, session: { id: 'created', profile_id: 'manual-model', reasoning: { effort: 'high' } } })
     // The task may already have moved to a fallback model after the lost
     // response. Remounting or retrying must not reapply the old preference.
     const draft = fixture.app.drafts['new:agent'] as { session: SessionView }
@@ -506,7 +506,7 @@ describe('new-conversation model intent', () => {
     fixture.selectModel.mockRejectedValueOnce(new Error('The model selection was rejected.'))
     await fixture.send!()
     expect(fixture.app.drafts['new:agent']).toMatchObject({ text: 'Complete my original task', session: { id: 'created', profile_id: 'manual-model' } })
-    expect(fixture.app.drafts['new:agent']).not.toHaveProperty('confirmedModelSelection', expect.anything())
+    expect(fixture.app.drafts['new:agent']).toMatchObject({ selection: { profile_id: 'manual-model', reasoning: { effort: 'high' } } })
     expect(fixture.submitInput).not.toHaveBeenCalled()
     await fixture.send!()
     expect(fixture.createSession).toHaveBeenCalledOnce()
@@ -518,21 +518,23 @@ describe('new-conversation model intent', () => {
     const initial = await prepareNewConversation(true)
     fixture.submitInput.mockRejectedValueOnce(new TypeError('The input response was lost.'))
     await fixture.send!()
-    const draft = fixture.app.drafts['new:agent'] as { selection: Partial<SessionView> }
-    draft.selection.reasoning = { effort: 'low' }
     await renderToString(createSSRApp(Composer, { live: true, view: initial }))
+    await fixture.handlers!.changeModel({ profile_id: 'manual-model', reasoning: { effort: 'low' } })
     await fixture.send!()
     expect(fixture.createSession).toHaveBeenCalledOnce()
     expect(fixture.selectModel).toHaveBeenCalledTimes(2)
     expect(fixture.selectModel).toHaveBeenLastCalledWith({ path: { id: 'created' }, body: { profile_id: 'manual-model', reasoning: { effort: 'low' } } })
   })
 
-  it('clears an older confirmation before creating a new Session', async () => {
-    await prepareNewConversation(true)
-    const draft = fixture.app.drafts['new:agent'] as { confirmedModelSelection?: { sessionID: string; profile_id: string; reasoning: { effort: string } } }
-    draft.confirmedModelSelection = { sessionID: 'created', profile_id: 'manual-model', reasoning: { effort: 'high' } }
+  it('uses the current Bot default for a second new Session after sending with a manual model', async () => {
+    const initial = await prepareNewConversation(true)
     await fixture.send!()
-    expect(fixture.createSession).toHaveBeenCalledOnce()
+    fixture.createSession.mockResolvedValueOnce({ data: { ...initial, id: 'next' } })
+    await renderToString(createSSRApp(Composer, { live: true, view: initial }))
+    fixture.handlers!.composerText = 'Another task'
+    await fixture.send!()
+    expect(fixture.createSession).toHaveBeenCalledTimes(2)
     expect(fixture.selectModel).toHaveBeenCalledOnce()
+    expect(fixture.submitInput).toHaveBeenLastCalledWith({ path: { id: 'next' }, body: expect.objectContaining({ text: 'Another task' }) })
   })
 })

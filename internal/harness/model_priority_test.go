@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -332,5 +333,128 @@ func TestModelPrioritySkipsBusySessionAndKeepsNewerExplicitChoice(t *testing.T) 
 	}
 	if selection := sessionSelection(t, f, busy.id); selection.ID != original {
 		t.Fatalf("stale bulk retry changed explicit selection: %+v", selection)
+	}
+}
+
+func TestApplyModelPriorityRejectsAnUnavailableFirstSelection(t *testing.T) {
+	f, profile, provider, _ := agentModelRecoveryFixture(t)
+	if err := f.service.Models.DeleteProvider(f.ctx, provider.ID, provider.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if updated, err := f.service.ApplyAgentModelPriority(f.ctx, f.agent.ID); err == nil || updated != 0 {
+		t.Fatalf("applying unavailable profile %s updated %d sessions: %v", profile.ID, updated, err)
+	}
+	var change agentModelPriorityChange
+	if err := f.store.Maintenance(f.ctx, agentModelPriorityChangeKind, f.agent.ID, &change); !domain.IsMissing(err) {
+		t.Fatalf("rejected priority application left a batch: %+v, %v", change, err)
+	}
+}
+
+func TestModelPriorityWorkerLeavesOwnedBatchToInitiatingPass(t *testing.T) {
+	s := &Service{}
+	const agentID = "agent"
+	release, err := s.modelPriorityRuns.Lock(t.Context(), agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	task := &subagentTask{}
+	task.addModel(agentID)
+	result := s.runSubagentTask(t.Context(), subagentTaskKey{id: agentID, agent: true}, task)
+	if len(result.modelRetry) != 0 {
+		t.Fatalf("worker scheduled retries for a batch owned by the initiating pass: %v", result.modelRetry)
+	}
+}
+
+type priorityPausedIM struct {
+	imResumeRecorder
+	paused atomic.Bool
+}
+
+func (r *priorityPausedIM) ResumeIMSession(ctx context.Context, _ string) error {
+	defer r.count.Add(1)
+	// An unrelated worker may briefly own the admission lock. If the caller
+	// itself owns it, the callback cannot acquire it before its timeout.
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for !r.runtime.mu.TryLock() {
+		select {
+		case <-ctx.Done():
+			r.locked.Store(true)
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+	r.runtime.mu.Unlock()
+	r.paused.Store(false)
+	return nil
+}
+
+func (r *priorityPausedIM) IMDeliveryError(context.Context, string) (string, error) {
+	if r.paused.Load() {
+		return "Model provider quota exhausted", nil
+	}
+	return "", nil
+}
+
+func TestApplyModelPriorityWaitsForRunningTaskAndResumesIM(t *testing.T) {
+	started, finish := make(chan struct{}), make(chan struct{})
+	var closeFinish sync.Once
+	f := newFixture(t, 0, func(ctx context.Context, _ int, request map[string]any) any {
+		if request["model"] != "fixture" {
+			t.Errorf("running task switched to %v", request["model"])
+		}
+		close(started)
+		select {
+		case <-finish:
+			return textReply("Original task completed.")
+		case <-ctx.Done():
+			return nil
+		}
+	})
+	t.Cleanup(func() { closeFinish.Do(func() { close(finish) }) })
+	r, err := f.service.open(f.ctx, f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	im := &priorityPausedIM{imResumeRecorder: imResumeRecorder{runtime: r}}
+	f.service.IM = im
+	if _, err := f.service.Submit(f.ctx, f.session.ID, InputRequest{ID: "priority-inflight", Text: "Complete the original task."}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-f.ctx.Done():
+		t.Fatal(f.ctx.Err())
+	}
+	im.paused.Store(true)
+	var before modelFallbackState
+	if err := f.store.Maintenance(f.ctx, modelFallbackKind, f.session.ID, &before); err != nil {
+		t.Fatal(err)
+	}
+	backup := anotherModel(t, f)
+	f.agent.ModelPriority = []core.ModelSelection{{ID: backup.ID}}
+	if err := f.service.SaveAgent(f.ctx, &f.agent); err != nil {
+		t.Fatal(err)
+	}
+	if updated, err := f.service.ApplyAgentModelPriority(f.ctx, f.agent.ID); err != nil || updated != 0 {
+		t.Fatalf("applying to a running Session: updated=%d err=%v", updated, err)
+	}
+	var during modelFallbackState
+	if err := f.store.Maintenance(f.ctx, modelFallbackKind, f.session.ID, &during); err != nil ||
+		during.Epoch != before.Epoch || during.Preferred.ID != before.Preferred.ID || im.count.Load() != 1 {
+		t.Fatalf("application changed an active model, task epoch, or IM state: before=%+v during=%+v resumes=%d err=%v", before, during, im.count.Load(), err)
+	}
+	closeFinish.Do(func() { close(finish) })
+	eventually(t, f.ctx, func() bool { return im.count.Load() == 2 })
+	if im.locked.Load() || im.paused.Load() {
+		t.Fatal("applying priority at the idle boundary did not resume IM outside the runtime lock")
+	}
+	if selection := sessionSelection(t, f, f.session.ID); selection.ID != backup.ID || f.count() != 1 {
+		t.Fatalf("incorrect final selection or unexpected model request: selection=%s calls=%d", selection.ID, f.count())
+	}
+	var change agentModelPriorityChange
+	if err := f.store.Maintenance(f.ctx, agentModelPriorityChangeKind, f.agent.ID, &change); !domain.IsMissing(err) {
+		t.Fatalf("Run end did not acknowledge the priority batch: %+v, %v", change, err)
 	}
 }

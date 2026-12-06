@@ -36,6 +36,7 @@ type View struct {
 	ContextUsage           *ContextUsage              `json:"context_usage,omitempty"`
 	ModelAvailable         bool                       `json:"model_available"`
 	ModelUnavailableReason string                     `json:"model_unavailable_reason,omitempty"`
+	ModelFallbackActive    bool                       `json:"model_fallback_active"`
 }
 
 // InspectContext describes persisted context without appending environment or
@@ -98,6 +99,15 @@ func (s *Service) View(ctx context.Context, id string) (View, error) {
 		return view, err
 	}
 	if err = json.Unmarshal(selection.value, &view.Selection); err != nil {
+		return view, err
+	}
+	var fallback modelFallbackState
+	if err = s.Store.Maintenance(ctx, modelFallbackKind, id, &fallback); err == nil {
+		if fallback.Active.ID != "" {
+			view.Selection = fallback.Active
+			view.ModelFallbackActive = !jsonEqual(fallback.Active, fallback.Preferred)
+		}
+	} else if !domain.IsMissing(err) {
 		return view, err
 	}
 	view.ProfileID, view.Reasoning = view.Selection.ID, view.Selection.Reasoning

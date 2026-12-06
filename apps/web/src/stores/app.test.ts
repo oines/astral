@@ -26,7 +26,7 @@ vi.mock('../i18n', async () => { const { ref } = await import('vue'); return { i
 vi.mock('@vueuse/core', async () => { const { ref } = await import('vue'); return { usePreferredDark: () => ref(false), useIntervalFn: vi.fn() } })
 
 function session(id: string, parent?: string, extra: Partial<SessionView> = {}): SessionView {
-  return { id, subagent_parent_id: parent, agent_id: 'bot', revision: 1, title: id, created_at: '', updated_at: '', archived: false, pinned: false, source: 'web', status: 'idle', rollout_id: id, head_id: '', event_sequence: 0, can_continue: false, model_available: true, selection: { id: 'model' }, approvals: [], pending: [], unresolved: [], ...extra }
+  return { id, subagent_parent_id: parent, agent_id: 'bot', revision: 1, title: id, created_at: '', updated_at: '', archived: false, pinned: false, source: 'web', status: 'idle', rollout_id: id, head_id: '', event_sequence: 0, can_continue: false, model_available: true, model_fallback_active: false, selection: { id: 'model' }, approvals: [], pending: [], unresolved: [], ...extra }
 }
 const root = session('root')
 const child = session('child', 'root')

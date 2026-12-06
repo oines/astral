@@ -73,6 +73,11 @@ func TestModelFallbackWaitsForFiveFrozenNetworkAttemptsBeforeNextCandidate(t *te
 			if err := f.service.Models.SaveProvider(f.ctx, &connection, &updatedKey, nil); err != nil {
 				t.Error(err)
 			}
+		} else {
+			var state modelFallbackState
+			if err := f.store.Maintenance(f.ctx, modelFallbackKind, f.session.ID, &state); err != nil || state.Phase != "active" || state.FailedRunID != "" {
+				t.Errorf("retry exposed a terminal fallback failure: phase=%s failed_run=%s err=%v", state.Phase, state.FailedRunID, err)
+			}
 		}
 		return nil, io.ErrUnexpectedEOF
 	})

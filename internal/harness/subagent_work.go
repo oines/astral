@@ -189,7 +189,7 @@ func (s *Service) runSubagentTask(ctx context.Context, key subagentTaskKey, task
 		if ctx.Err() != nil {
 			return result
 		}
-		if err := reconcileModel(ctx, id); err != nil {
+		if err := reconcileModel(ctx, id); err != nil && !errors.Is(err, errAgentModelPriorityPending) {
 			result.modelRetry = append(result.modelRetry, id)
 		}
 	}

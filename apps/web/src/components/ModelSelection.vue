@@ -8,7 +8,7 @@ import { useAppStore } from '../stores/app'
 import { modelReasoning, reasoningSelection, type ModelSelection } from '../lib/model-reasoning'
 import { modelUnavailableLabel } from '../lib/model-availability'
 
-const props = withDefaults(defineProps<{ modelValue: string; reasoning?: Reasoning; label?: string; emptyLabel?: string; offLabel?: string; off?: boolean; reasoningDefaultLabel?: string; allowEmpty?: boolean; busy?: boolean; disabled?: boolean; composer?: boolean; unavailableReason?: string; exclude?: string[]; closeOnSelect?: boolean; showProvider?: boolean }>(), { allowEmpty: true, reasoning: undefined, label: undefined, emptyLabel: undefined, offLabel: undefined, reasoningDefaultLabel: undefined, unavailableReason: undefined, exclude: undefined })
+const props = withDefaults(defineProps<{ modelValue: string; reasoning?: Reasoning; label?: string; emptyLabel?: string; offLabel?: string; off?: boolean; reasoningDefaultLabel?: string; allowEmpty?: boolean; allowReselect?: boolean; busy?: boolean; disabled?: boolean; composer?: boolean; unavailableReason?: string; exclude?: string[]; closeOnSelect?: boolean; showProvider?: boolean }>(), { allowEmpty: true, reasoning: undefined, label: undefined, emptyLabel: undefined, offLabel: undefined, reasoningDefaultLabel: undefined, unavailableReason: undefined, exclude: undefined })
 const emit = defineEmits<{ select: [selection: ModelSelection]; off: [] }>()
 const app = useAppStore()
 const { t } = useI18n()
@@ -33,7 +33,7 @@ function chooseModel(profile_id: string) {
   if (props.busy) return
   if (props.offLabel && profile_id === offValue.value) {
     if (!props.off) emit('off')
-  } else if (props.off || profile_id !== props.modelValue) emit('select', { profile_id, reasoning: undefined })
+  } else if (props.off || props.allowReselect || profile_id !== props.modelValue) emit('select', { profile_id, reasoning: undefined })
 }
 function chooseReasoning(value: string) {
   if (!props.busy && value !== reasoningState.value.value) emit('select', { profile_id: props.modelValue, reasoning: reasoningSelection(value, profile.value) })

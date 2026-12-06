@@ -5101,6 +5101,9 @@
           "model_available": {
             "type": "boolean"
           },
+          "model_fallback_active": {
+            "type": "boolean"
+          },
           "model_unavailable_reason": {
             "type": "string"
           },
@@ -5182,7 +5185,8 @@
           "pending",
           "approvals",
           "unresolved",
-          "model_available"
+          "model_available",
+          "model_fallback_active"
         ],
         "type": "object"
       },

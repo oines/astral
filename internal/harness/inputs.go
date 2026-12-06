@@ -562,10 +562,11 @@ func (r *runtime) wakeObservation(ctx context.Context, inputID string, trigger c
 		return "", err
 	}
 	if status == IMWakeAccepted || status == IMWakeExisting {
-		persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		err = r.continueLocked(persist)
-		cancel()
-		if errors.Is(err, core.ErrBusy) || errors.Is(err, core.ErrNotContinuable) {
+		err = r.continueRunLocked(ctx, true)
+		if errors.Is(err, core.ErrBusy) {
+			return IMWakeBusy, nil
+		}
+		if errors.Is(err, core.ErrNotContinuable) {
 			err = nil
 		}
 	}
@@ -599,9 +600,7 @@ func (r *runtime) accept(ctx context.Context, input core.Input, kind core.InputK
 	value := r.receiptView(receipt)
 	// Acceptance is durable. An already active worker will reach the next
 	// eligible boundary; a completed/idle worker is explicitly activated here.
-	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	launchErr := r.continueLocked(persist)
-	cancel()
+	launchErr := r.continueRunLocked(ctx, true)
 	if launchErr != nil && !errors.Is(launchErr, core.ErrBusy) && !errors.Is(launchErr, core.ErrNotContinuable) {
 		value.Error = launchErr.Error()
 	}

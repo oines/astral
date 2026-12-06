@@ -6,7 +6,7 @@ import { createSession, continueSession, decideApproval, disconnectTemporaryComp
 import { ArrowUp, ArrowDown, Square, Plus, X, CircleAlert, Monitor, File, ChevronDown, Check, Bot, ListEnd, CornerDownRight, Trash2, Ellipsis, Pencil, Settings2, Terminal } from '@astral/icons'
 import { Button, Popover, useDelayedPending } from '@astral/ui'
 import type { Computer, SessionView } from '../lib/types'
-import { clone, errorText, fileURL, jsonEqual, request } from '../lib/api'
+import { clone, errorText, fileURL, request } from '../lib/api'
 import { prepareInputAttempt, sameInputContent } from '../lib/input-attempt'
 import { useAppStore } from '../stores/app'
 import ModelSelection from './ModelSelection.vue'
@@ -19,7 +19,7 @@ import { useSurfaceStore } from '../stores/surface'
 import type { FileRef } from '../lib/types'
 import { revealOverflowLabel } from '../lib/overflow-label'
 import { formatDateTime } from '../lib/timezone'
-const props = defineProps<{ view: SessionView; live: boolean }>()
+const props = defineProps<{ view: SessionView; live: boolean; allowModelReselect?: boolean }>()
 const showConnection = useDelayedPending(() => !props.live)
 const emit = defineEmits<{ compact: []; started: [id: string] }>()
 const app = useAppStore()
@@ -135,24 +135,21 @@ async function ensureSession() {
   const desired = { ...view.value }
   const explicitModel = homeSelection.value.profile_id ? clone({ profile_id: homeSelection.value.profile_id, reasoning: homeSelection.value.reasoning }) : undefined
   if (!draft.session) {
-    draft.confirmedModelSelection = undefined
     const created = await request(createSession({ body: { agent_id: desired.agent_id, title: '' } }))
     draft.session = created
   }
   const session = draft.session
   if (desired.computer_id && desired.computer_id !== session.computer_id) {
     await request(selectComputer({ path: { id: session.id }, body: { computer_id: desired.computer_id } }))
-    draft.session.computer_id = desired.computer_id
+    session.computer_id = desired.computer_id
   }
-  const confirmed = draft.confirmedModelSelection
   // A matching active fallback model does not confirm the user's preference.
-  // Remember the explicit write so input retries do not reset later fallback.
-  if (explicitModel && (confirmed?.sessionID !== session.id || confirmed.profile_id !== explicitModel.profile_id || !jsonEqual(confirmed.reasoning, explicitModel.reasoning))) {
+  if (explicitModel) {
     await request(selectModel({ path: { id: session.id }, body: explicitModel }))
-    draft.session.profile_id = explicitModel.profile_id
-    draft.session.reasoning = explicitModel.reasoning
-    draft.confirmedModelSelection = { sessionID: session.id, ...explicitModel }
+    session.profile_id = explicitModel.profile_id
+    session.reasoning = explicitModel.reasoning
   }
+  draft.selection = undefined
 }
 async function changeComputer(id: string) {
   if (view.value.archived) return
@@ -202,12 +199,7 @@ async function send(overrideMode?: string) {
     attempt.value = undefined
     if (!props.view.id) {
       const id = view.value.id
-      // The next draft can reuse this Bot's permanent Computer choices only.
-      if (draft.selection?.computer_id && !agent.value?.allowed_computers.includes(draft.selection.computer_id)) {
-        delete draft.selection.computer_id
-      }
       draft.session = undefined
-      draft.confirmedModelSelection = undefined
       emit('started', id)
     }
   } catch (e) { error.value = errorText(e) }
@@ -742,6 +734,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
               :reasoning="view.reasoning"
               :unavailable-reason="view.model_unavailable_reason"
               :busy="modelBusy"
+              :allow-reselect="allowModelReselect"
               composer
               @select="changeModel"
             />

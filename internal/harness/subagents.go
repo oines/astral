@@ -738,11 +738,7 @@ func (s *Service) subagentNeedsRuntime(ctx context.Context, record domain.Sessio
 	if err != nil {
 		return false, err
 	}
-	var desired core.ModelSelection
-	if err := json.Unmarshal(settings.selection, &desired); err != nil {
-		return false, err
-	}
-	active, err := s.modelFallbackSubagentSelection(ctx, record.ID, desired)
+	active, err := s.modelFallbackSubagentSelection(ctx, record.ID)
 	if err != nil {
 		return false, err
 	}

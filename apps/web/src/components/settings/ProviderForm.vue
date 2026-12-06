@@ -31,8 +31,11 @@ function selectProtocol(value: string) {
   form.value.protocol = value
   if (value === 'anthropic-messages') form.value.dialect = 'anthropic'
   else if (value === 'google-generative-ai') form.value.dialect = 'google'
-  else if (value === 'openai-responses') form.value.dialect = 'openai'
-  else if (['anthropic', 'google'].includes(form.value.dialect)) form.value.dialect = 'compatible'
+  else if (value === 'openai-responses') form.value.dialect = props.preset?.dialect === 'deepseek' ? 'deepseek' : 'openai'
+  else {
+    const dialect = props.preset?.dialect
+    form.value.dialect = dialect && !['anthropic', 'google'].includes(dialect) ? dialect : 'compatible'
+  }
   form.value.reasoning_format = props.preset ? '' : 'protocol-default'
 }
 async function submit() {

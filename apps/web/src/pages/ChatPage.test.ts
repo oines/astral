@@ -23,9 +23,9 @@ vi.mock('@astral/ui', async importOriginal => ({ ...await importOriginal<object>
   if (state.restore) fixture.restore = state.restore
   return () => h('button', attrs, slots.default?.())
 } }) }))
-vi.mock('../components/Composer.vue', () => ({ default: defineComponent({ props: { view: { type: Object as PropType<SessionView>, required: true } }, setup(props) {
+vi.mock('../components/Composer.vue', () => ({ default: defineComponent({ props: { view: { type: Object as PropType<SessionView>, required: true }, allowModelReselect: Boolean }, setup(props) {
   fixture.views.push(props.view as SessionView)
-  return () => h('div', { 'data-composer-model': props.view.profile_id })
+  return () => h('div', { 'data-composer-model': props.view.profile_id, 'data-allow-reselect': props.allowModelReselect })
 } }) }))
 
 beforeEach(() => {
@@ -50,6 +50,12 @@ async function render(path = '/') {
 }
 
 describe('starting conversations with an ordered model policy', () => {
+  it('shows the live fallback model and allows reselecting it in the existing Session', async () => {
+    fixture.current = { id: 'active', agent_id: 'bot', profile_id: 'available', reasoning: { effort: 'low' }, model_fallback_active: true } as SessionView
+    const html = await render('/sessions/active')
+    expect(html).toContain('data-composer-model="available"')
+    expect(html).toContain('data-allow-reselect="true"')
+  })
   it('opens an archived URL as readable history with export and an explicit restore action', async () => {
     fixture.current = { id: 'sealed', agent_id: 'bot', title: 'Old session', archived: true } as SessionView
     const html = await render('/sessions/sealed')
