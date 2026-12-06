@@ -35,6 +35,7 @@ type agentModelPriorityChange struct {
 }
 
 var errAgentModelPriorityPending = errors.New("model priority is waiting for busy Sessions")
+var errAgentModelPriorityLock = errors.New("model priority is waiting for Session admission")
 
 func (change agentModelPriorityChange) pending() []string {
 	return change.SessionIDs[min(change.Cursor, len(change.SessionIDs)):]
@@ -47,7 +48,13 @@ func (s *Service) ApplyAgentModelPriority(ctx context.Context, id string) (int, 
 	if err != nil {
 		return 0, err
 	}
-	defer release()
+	retry := false
+	defer func() {
+		release()
+		if retry {
+			s.wakeSubagents()
+		}
+	}()
 	var agent domain.Agent
 	if err := s.Store.Get(ctx, "agents", id, &agent); err != nil {
 		return 0, err
@@ -58,6 +65,9 @@ func (s *Service) ApplyAgentModelPriority(ctx context.Context, id string) (int, 
 	priority := AgentModelPriority(agent)
 	if len(priority) == 0 {
 		return 0, domain.Invalid("choose a model before applying it to all Sessions")
+	}
+	if _, err := s.Models.ResolveSelection(ctx, priority[0]); err != nil {
+		return 0, err
 	}
 	rows, err := s.Store.List(ctx, "sessions")
 	if err != nil {
@@ -90,21 +100,19 @@ func (s *Service) ApplyAgentModelPriority(ctx context.Context, id string) (int, 
 		return 0, err
 	}
 	updated, err := s.applyAgentModelPriorityChange(ctx, change)
-	if err != nil {
-		s.wakeSubagents()
-	}
-	if errors.Is(err, errAgentModelPriorityPending) {
+	retry = err != nil && !errors.Is(err, errAgentModelPriorityPending)
+	if errors.Is(err, errAgentModelPriorityPending) || errors.Is(err, errAgentModelPriorityLock) {
 		err = nil
 	}
 	return updated, err
 }
 
 func (s *Service) reconcileAgentModelPriorityChange(ctx context.Context, agentID string) error {
-	// The initiating pass owns its synchronous update count. A worker that
-	// observed the newly committed intent waits for its own retry deadline.
+	// The initiating pass owns the batch and wakes the worker on errors that
+	// need a retry. Running Sessions apply the selection at their Run boundary.
 	release, locked := s.modelPriorityRuns.TryLock(agentID)
 	if !locked {
-		return errAgentModelPriorityPending
+		return nil
 	}
 	defer release()
 	var change agentModelPriorityChange
@@ -122,7 +130,7 @@ func (s *Service) reconcileAgentModelPriorityChange(ctx context.Context, agentID
 func (s *Service) applyAgentModelPriorityChange(ctx context.Context, change agentModelPriorityChange) (int, error) {
 	updated := 0
 	var failures []error
-	busy := false
+	busy, contended := false, false
 	for _, id := range change.pending() {
 		if err := ctx.Err(); err != nil {
 			return updated, err
@@ -131,6 +139,8 @@ func (s *Service) applyAgentModelPriorityChange(ctx context.Context, change agen
 		switch {
 		case errors.Is(err, core.ErrBusy):
 			busy = true
+		case errors.Is(err, errAgentModelPriorityLock):
+			contended = true
 		case err != nil:
 			failures = append(failures, err)
 		case applied:
@@ -145,6 +155,9 @@ func (s *Service) applyAgentModelPriorityChange(ctx context.Context, change agen
 	if len(failures) > 0 {
 		return updated, errors.Join(failures...)
 	}
+	if contended {
+		return updated, errAgentModelPriorityLock
+	}
 	if busy {
 		return updated, errAgentModelPriorityPending
 	}
@@ -152,6 +165,18 @@ func (s *Service) applyAgentModelPriorityChange(ctx context.Context, change agen
 }
 
 func (s *Service) applyAgentModelPrioritySession(ctx context.Context, change agentModelPriorityChange, id string) (bool, error) {
+	applied, err := s.applyAgentModelPrioritySessionLocked(ctx, change, id)
+	if applied && err == nil {
+		var paused string
+		paused, err = s.imDeliveryError(ctx, id)
+		if err == nil && paused != "" {
+			err = s.resumeIMSession(ctx, id)
+		}
+	}
+	return applied, err
+}
+
+func (s *Service) applyAgentModelPrioritySessionLocked(ctx context.Context, change agentModelPriorityChange, id string) (bool, error) {
 	acknowledge := func(tx *persistence.Tx) error {
 		return removeAgentModelPrioritySessions(ctx, tx, change.AgentID, &change.BatchID, func(candidate string) bool { return candidate == id })
 	}
@@ -164,7 +189,7 @@ func (s *Service) applyAgentModelPrioritySession(ctx context.Context, change age
 	}
 	unlock, locked := s.treeLocks.TryLock(rootID)
 	if !locked {
-		return false, core.ErrBusy
+		return false, errAgentModelPriorityLock
 	}
 	defer unlock()
 	release, err := s.LockAgent(ctx, change.AgentID)
@@ -191,6 +216,17 @@ func (s *Service) applyAgentModelPrioritySession(ctx context.Context, change age
 	return s.applyAgentModelPrioritySelectionLocked(ctx, record, change)
 }
 
+func (r *runtime) applyModelPriorityAtRunEnd(ctx context.Context) {
+	s := r.service
+	var change agentModelPriorityChange
+	if err := s.Store.Maintenance(ctx, agentModelPriorityChangeKind, r.agentID, &change); err != nil || !slices.Contains(change.pending(), r.id) {
+		return
+	}
+	if _, err := s.applyAgentModelPrioritySession(ctx, change, r.id); err != nil && !errors.Is(err, core.ErrBusy) {
+		s.wakeSubagents()
+	}
+}
+
 // Spawn inherits its own Session's pending bulk preference when Core can apply
 // it immediately. A busy parent still admits the child with its current model.
 // The caller holds the tree and Bot admission guards.
@@ -202,7 +238,7 @@ func (s *Service) applyPendingAgentModelPriorityLocked(ctx context.Context, reco
 		return err
 	}
 	_, err := s.applyAgentModelPrioritySelectionLocked(ctx, record, change)
-	if errors.Is(err, core.ErrBusy) {
+	if errors.Is(err, core.ErrBusy) || errors.Is(err, errAgentModelPriorityLock) {
 		return nil
 	}
 	return err
@@ -233,16 +269,33 @@ func (s *Service) applyAgentModelPrioritySelectionLocked(ctx context.Context, re
 				return false, r.openErr
 			}
 		default:
-			return false, core.ErrBusy
+			return false, errAgentModelPriorityLock
 		}
 	}
 	if !r.mu.TryLock() {
-		return false, core.ErrBusy
+		if snapshot, err := r.snapshot(); err == nil && (snapshot.Running || snapshot.Maintenance) {
+			return false, core.ErrBusy
+		}
+		return false, errAgentModelPriorityLock
 	}
 	defer r.mu.Unlock()
+	snapshot, err := r.snapshot()
+	if err != nil {
+		return false, err
+	}
+	if snapshot.Running || snapshot.Maintenance {
+		return false, core.ErrBusy
+	}
 	session, err := r.readableCore()
 	if err != nil {
 		return false, err
+	}
+	if record.SubagentParentID != "" {
+		if err := s.Store.Update(ctx, func(tx *persistence.Tx) error {
+			return saveSubagentModelSelection(ctx, tx, id, change.Selection)
+		}); err != nil {
+			return false, err
+		}
 	}
 	if !jsonEqual(session.Configuration().Selection, change.Selection) {
 		if err := session.SelectModel(ctx, change.Selection); err != nil {
@@ -253,11 +306,6 @@ func (s *Service) applyAgentModelPrioritySelectionLocked(ctx context.Context, re
 		return false, err
 	}
 	if err = s.Store.Update(ctx, func(tx *persistence.Tx) error {
-		if record.SubagentParentID != "" {
-			if err := saveSubagentModelSelection(ctx, tx, id, change.Selection); err != nil {
-				return err
-			}
-		}
 		return removeAgentModelPrioritySessions(ctx, tx, change.AgentID, &change.BatchID, func(candidate string) bool { return candidate == id })
 	}); err != nil {
 		return false, err

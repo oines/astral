@@ -29,15 +29,15 @@ When Astral falls back to another model, the conversation and required context a
 :::
 
 - **How fallback works:** Quota or auth errors move immediately to the next candidate; temporary network/service errors retry first, then fail over. Subagents follow the same rules.
-- **Per-session overrides:** Picking a model in a session's input bar makes it that session's preferred model while keeping the Bot's list as backups (e.g., Bot list `A → B → C` + manual choice `B` tries `B → A → C`; picking `D` tries `D → A → B → C`).
-- **Update all active sessions:** Click **Apply to unarchived sessions** to reset every unarchived session (and its subagents) to prefer the first model in the list. Astral revisits busy sessions when they can switch. A later choice in a session's input bar takes precedence for that session.
-- **Automatically restore the preferred model** (off by default): Periodically probes the session's preferred model with a real request (which may incur charges) and switches back once healthy; if all candidates fail, waits and retries every minute instead of halting immediately.
+- **Choose a preferred model for one session:** The input bar shows the model the session currently uses. To keep using a backup model, pick it again in the menu to make it that session's preferred model. Other models in the Bot's list remain available as backups. For example, choosing `B` with a Bot list of `A → B → C` gives the session the order `B → A → C`.
+- **Update all sessions:** Click **Apply to all sessions** to set the preferred model for every unarchived session and its subagents to the first model in the list. Busy sessions switch when they become idle. You can still change the choice in an individual session's input bar later.
+- **Automatically restore the preferred model** (off by default): When off, the session keeps using the backup model in later turns. When on, Astral checks the preferred model while a task uses a backup or waits for a model, and switches back once it recovers. Checks pause while the session is idle and can resume when work starts again. A check sends a real request and may incur charges.
 
 <details class="astral-doc-details">
 <summary>Retry counts, keyboard reordering, archived sessions, and group-participation model details</summary>
 
 - **Retry limit:** Transient connection errors retry up to 5 times per model (including the first attempt) before moving on. Disabled models or providers remain in the list and are skipped.
-- **Archived sessions & in-flight requests:** **Apply to unarchived sessions** leaves archived sessions untouched (even after restoration). Requests already sent finish on their original model, and manually stopped tasks stay stopped. Turning on automatic recovery later does not restart past failed tasks automatically—continue the session manually.
+- **Archived sessions and requests already sent:** **Apply to all sessions** keeps the saved choices of archived sessions. Requests already sent finish with their original model, and manually stopped tasks stay stopped. If all models fail and automatic restoration is on, the task waits and resumes when a model is available. With automatic restoration off, fix the model and continue the session manually.
 - **Group participation model:** Defaults to **Follow the current conversation model** (tracking automatic failovers and reasoning settings), or you can pin a fixed model and switch back anytime.
 - **Keyboard sorting & deleting search:** Focus a drag handle and use Up/Down or `Home`/`End` to reorder. Deleting a global web search connection disables search for every Bot using it while preserving sessions.
 

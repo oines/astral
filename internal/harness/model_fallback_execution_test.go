@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -209,7 +210,7 @@ func TestModelFallbackPendingDoesNotFinishNewTaskBeforeItsRunIsObserved(t *testi
 	// the new Run. Keep that same boundary while inspecting the prepare gap.
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	err = r.prepareModelFallback(f.ctx)
+	err = r.prepareModelFallback(f.ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,5 +450,340 @@ func TestModelFallbackProbeRejectsChangedModelRevision(t *testing.T) {
 	}
 	if err := f.service.Stop(f.ctx, f.session.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestModelFallbackKeepsBackupAcrossTurnsAndRestoresWhenConfirmed(t *testing.T) {
+	for _, outcome := range []string{"restore off", "cooldown", "other Session succeeded", "idle probe succeeded", "idle probe failed"} {
+		t.Run(outcome, func(t *testing.T) {
+			f := newFixture(t, 0, func(context.Context, int, map[string]any) any {
+				t.Error("unexpected network request")
+				return nil
+			})
+			primaryID := f.agent.DefaultModelID
+			backup := anotherModel(t, f)
+			f.agent.ModelPriority = []core.ModelSelection{{ID: primaryID}, {ID: backup.ID}}
+			f.agent.ModelAutoRestore = outcome != "restore off"
+			if err := f.service.SaveAgent(f.ctx, &f.agent); err != nil {
+				t.Fatal(err)
+			}
+			var healthy atomic.Bool
+			var primary, probes atomic.Int64
+			f.service.Models.HTTPClient.Transport = modelRecoveryTransport(func(request *http.Request) (*http.Response, error) {
+				fields, raw := modelFallbackTestRequest(t, request)
+				if fields["model"] == "fixture" {
+					if strings.Contains(raw, "Check that generation is available.") {
+						probes.Add(1)
+					} else {
+						primary.Add(1)
+					}
+					if !healthy.Load() {
+						return modelFallbackTestResponse(request, 402, `{"error":{"message":"quota exhausted","code":"insufficient_quota"}}`), nil
+					}
+				}
+				return modelFallbackTestResponse(request, 200, string(encode(textReply("Completed.")))), nil
+			})
+			send := func(sessionID, inputID string) View {
+				t.Helper()
+				if _, err := f.service.Submit(f.ctx, sessionID, InputRequest{ID: inputID, Text: "Complete this turn."}); err != nil {
+					t.Fatal(err)
+				}
+				return f.idle(t, sessionID)
+			}
+			first := send(f.session.ID, "fallback-first")
+			if first.ProfileID != backup.ID || !first.ModelFallbackActive {
+				t.Fatalf("View did not report the active backup: %s, %v", first.ProfileID, first.ModelFallbackActive)
+			}
+			wantModel, wantPrimary, wantProbes := backup.ID, int64(1), int64(0)
+			switch outcome {
+			case "other Session succeeded":
+				healthy.Store(true)
+				other, err := f.service.CreateSession(f.ctx, f.agent.ID, "Confirm provider recovery")
+				if err != nil {
+					t.Fatal(err)
+				}
+				send(other.ID, "fallback-health-signal")
+				wantModel, wantPrimary = primaryID, 3
+			case "idle probe succeeded", "idle probe failed":
+				schedulerSetProbeAt(t, f, time.Now().Add(-time.Second))
+				wantProbes = 1
+				if outcome == "idle probe succeeded" {
+					healthy.Store(true)
+					wantModel, wantPrimary = primaryID, 2
+				}
+			}
+			next := send(f.session.ID, "fallback-next")
+			if next.ProfileID != wantModel || next.ModelFallbackActive != (wantModel == backup.ID) ||
+				primary.Load() != wantPrimary || probes.Load() != wantProbes {
+				t.Fatalf("second turn selected %s, fallback=%v, primary=%d, probes=%d; want %s, %d, %d",
+					next.ProfileID, next.ModelFallbackActive, primary.Load(), probes.Load(), wantModel, wantPrimary, wantProbes)
+			}
+			if wantModel == backup.ID {
+				if err := f.service.SelectModel(f.ctx, f.session.ID, backup.ID); err != nil {
+					t.Fatal(err)
+				}
+				view, err := f.service.View(f.ctx, f.session.ID)
+				if err != nil || view.ModelFallbackActive || view.ProfileID != backup.ID {
+					t.Fatalf("reselecting the backup did not make it preferred: %s, %v, %v", view.ProfileID, view.ModelFallbackActive, err)
+				}
+			}
+		})
+	}
+}
+
+func TestFailedContinueClearsUnobservedFallbackStart(t *testing.T) {
+	f := newFixture(t, 0, func(context.Context, int, map[string]any) any { return textReply("Completed.") })
+	if err := f.service.Continue(f.ctx, f.session.ID); !errors.Is(err, core.ErrNotContinuable) {
+		t.Fatalf("empty session Continue: %v", err)
+	}
+	if pending, err := f.service.ModelFallbackPending(f.ctx, f.session.ID); err != nil || pending {
+		t.Fatalf("rejected Continue left fallback pending: %v, %v", pending, err)
+	}
+	if _, err := f.service.Submit(f.ctx, f.session.ID, InputRequest{ID: "new-after-rejected-continue", Text: "Start a new task."}); err != nil {
+		t.Fatal(err)
+	}
+	if view := f.idle(t, f.session.ID); view.LastRun == nil || view.LastRun.Status != "completed" {
+		t.Fatalf("new task did not complete: %+v", view.LastRun)
+	}
+}
+
+func TestConfirmedFallbackRestoreSurvivesBusyCore(t *testing.T) {
+	compacting, finish := make(chan struct{}), make(chan struct{})
+	var finishOnce sync.Once
+	f := newFixture(t, 0, func(context.Context, int, map[string]any) any {
+		t.Error("unexpected network request")
+		return nil
+	})
+	t.Cleanup(func() { finishOnce.Do(func() { close(finish) }) })
+	backup := anotherModel(t, f)
+	f.agent.ModelAutoRestore = true
+	f.agent.ModelPriority = []core.ModelSelection{{ID: f.agent.DefaultModelID}, {ID: backup.ID}}
+	if err := f.service.SaveAgent(f.ctx, &f.agent); err != nil {
+		t.Fatal(err)
+	}
+	f.service.Models.HTTPClient.Transport = modelRecoveryTransport(func(request *http.Request) (*http.Response, error) {
+		_, raw := modelFallbackTestRequest(t, request)
+		if strings.Contains(raw, "Check that generation is available.") {
+			return modelFallbackTestResponse(request, 200, string(encode(textReply("Ready.")))), nil
+		}
+		if strings.Contains(raw, "Retain the busy-restore history.") {
+			close(compacting)
+			select {
+			case <-finish:
+			case <-request.Context().Done():
+				return nil, request.Context().Err()
+			}
+		}
+		return modelFallbackTestResponse(request, 200, string(encode(textReply("Completed.")))), nil
+	})
+	if _, err := f.service.Submit(f.ctx, f.session.ID, InputRequest{ID: "busy-restore-earlier", Text: strings.Repeat("Earlier observations for compaction. ", 3000)}); err != nil {
+		t.Fatal(err)
+	}
+	f.idle(t, f.session.ID)
+	if _, err := f.service.Submit(f.ctx, f.session.ID, InputRequest{ID: "busy-restore", Text: strings.Repeat("Retain context from this conversation. ", 1500)}); err != nil {
+		t.Fatal(err)
+	}
+	view := f.idle(t, f.session.ID)
+	r, err := f.service.open(f.ctx, f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := modelFallbackState{SessionID: r.id, AgentID: r.agentID, Epoch: 100, Phase: "active",
+		Preferred: core.ModelSelection{ID: f.agent.DefaultModelID}, Active: core.ModelSelection{ID: backup.ID},
+		ObservedRunID: view.LastRun.ID, PreferredFailedAt: time.Now().Add(-2 * time.Minute), NextProbeAt: time.Now().Add(-time.Minute)}
+	if err := r.core.Load().SelectModel(f.ctx, intent.Active); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.SaveMaintenance(f.ctx, modelFallbackKind, r.id, intent.Phase, intent); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.core.Load().Compact(f.ctx, "Retain the busy-restore history.")
+		done <- err
+	}()
+	select {
+	case <-compacting:
+	case err := <-done:
+		t.Fatalf("compaction did not reach the busy boundary: %v", err)
+	case <-f.ctx.Done():
+		t.Fatal(f.ctx.Err())
+	}
+	if err := f.service.probePreferredModel(f.ctx, r, intent); err != nil {
+		t.Fatal(err)
+	}
+	var state modelFallbackState
+	if err := f.store.Maintenance(f.ctx, modelFallbackKind, r.id, &state); err != nil ||
+		!state.PendingRestore || state.Active.ID != backup.ID || !state.NextProbeAt.IsZero() {
+		t.Fatalf("busy probe discarded or deferred confirmed recovery: %+v, %v", state, err)
+	}
+	finishOnce.Do(func() { close(finish) })
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.reconcileModelFallback(f.ctx, r.id); err != nil {
+		t.Fatal(err)
+	}
+	state = modelFallbackState{}
+	if err := f.store.Maintenance(f.ctx, modelFallbackKind, r.id, &state); err != nil ||
+		state.PendingRestore || state.Active.ID != intent.Preferred.ID || r.core.Load().Configuration().Selection.ID != intent.Preferred.ID {
+		t.Fatalf("pending restore did not apply at the next idle boundary: %+v, %v", state, err)
+	}
+}
+
+func TestOverflowKeepsSameModelRepairWhenAllBackupsUnavailable(t *testing.T) {
+	f := newFixture(t, 0, func(context.Context, int, map[string]any) any { return textReply("Unused") })
+	backup := anotherModel(t, f)
+	f.agent.ModelPriority = []core.ModelSelection{{ID: f.agent.DefaultModelID}, {ID: backup.ID}}
+	if err := f.service.SaveAgent(f.ctx, &f.agent); err != nil {
+		t.Fatal(err)
+	}
+	disabled := false
+	backup.Enabled = &disabled
+	if err := f.service.Models.SaveProfile(f.ctx, &backup); err != nil {
+		t.Fatal(err)
+	}
+	r, err := f.service.open(f.ctx, f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	err = r.prepareModelFallback(f.ctx, nil)
+	r.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	overflow := &core.ModelError{Code: "context_length_exceeded", ContextOverflow: true}
+	if got := r.modelFallbackCallError(f.ctx, f.agent.ModelPriority[0], overflow); got != overflow {
+		t.Fatalf("disabled backup suppressed same-model overflow repair: %v", got)
+	}
+}
+
+func TestIdleFallbackProbeTimeoutStillStartsAcceptedInput(t *testing.T) {
+	f := newFixture(t, 0, func(context.Context, int, map[string]any) any {
+		t.Error("unexpected network request")
+		return nil
+	})
+	backup := anotherModel(t, f)
+	f.agent.ModelPriority = []core.ModelSelection{{ID: f.agent.DefaultModelID}, {ID: backup.ID}}
+	f.agent.ModelAutoRestore = true
+	if err := f.service.SaveAgent(f.ctx, &f.agent); err != nil {
+		t.Fatal(err)
+	}
+	probeStarted := make(chan struct{})
+	var primary, probes, backups atomic.Int64
+	f.service.Models.HTTPClient.Transport = modelRecoveryTransport(func(request *http.Request) (*http.Response, error) {
+		fields, raw := modelFallbackTestRequest(t, request)
+		if strings.Contains(raw, "Check that generation is available.") {
+			if probes.Add(1) == 1 {
+				close(probeStarted)
+			}
+			<-request.Context().Done()
+			return nil, request.Context().Err()
+		}
+		if fields["model"] == "fixture" {
+			primary.Add(1)
+			return modelFallbackTestResponse(request, 402, `{"error":{"message":"quota exhausted","code":"insufficient_quota"}}`), nil
+		}
+		backups.Add(1)
+		return modelFallbackTestResponse(request, 200, string(encode(textReply("Completed on the backup.")))), nil
+	})
+	if _, err := f.service.Submit(f.ctx, f.session.ID, InputRequest{ID: "idle-probe-seed", Text: "Use the backup."}); err != nil {
+		t.Fatal(err)
+	}
+	f.idle(t, f.session.ID)
+	schedulerSetProbeAt(t, f, time.Now().Add(-time.Second))
+	r, err := f.service.open(f.ctx, f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type submission struct {
+		receipt InputReceipt
+		err     error
+	}
+	started := make(chan submission, 1)
+	go func() {
+		receipt, err := f.service.Submit(f.ctx, f.session.ID, InputRequest{ID: "idle-probe-timeout", Text: "Keep going on the backup."})
+		started <- submission{receipt, err}
+	}()
+	select {
+	case <-probeStarted:
+	case result := <-started:
+		t.Fatalf("submission ended before probing: %+v", result)
+	case <-f.ctx.Done():
+		t.Fatal(f.ctx.Err())
+	}
+	admissionAvailable := make(chan error, 1)
+	go func() {
+		r.mu.Lock()
+		snapshot, err := r.snapshot()
+		r.mu.Unlock()
+		if err == nil && (snapshot.Running || snapshot.Maintenance) {
+			err = errors.New("session started work before the probe finished")
+		}
+		admissionAvailable <- err
+	}()
+	select {
+	case err := <-admissionAvailable:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the idle probe held Session admission while waiting on the network")
+	}
+	result := <-started
+	if result.err != nil || result.receipt.Error != "" {
+		t.Fatalf("probe timeout interrupted the accepted input: %+v", result)
+	}
+	view := f.idle(t, f.session.ID)
+	var state modelFallbackState
+	if err := f.store.Maintenance(f.ctx, modelFallbackKind, f.session.ID, &state); err != nil {
+		t.Fatal(err)
+	}
+	if view.ProfileID != backup.ID || view.LastRun == nil || view.LastRun.Status != "completed" ||
+		primary.Load() != 1 || backups.Load() != 2 || probes.Load() != 1 ||
+		state.NextProbeAt.Before(time.Now().Add(modelFallbackProbeDelay-5*time.Second)) {
+		t.Fatalf("timed-out probe did not keep the backup and renew cooldown: run=%+v primary=%d backup=%d probe=%d state=%+v",
+			view.LastRun, primary.Load(), backups.Load(), probes.Load(), state)
+	}
+}
+
+func TestFallbackCanReturnToPreferredAfterBackupFailsWithAutoRestoreOff(t *testing.T) {
+	f := newFixture(t, 0, func(context.Context, int, map[string]any) any {
+		t.Error("unexpected network request")
+		return nil
+	})
+	backup := anotherModel(t, f)
+	f.agent.ModelPriority = []core.ModelSelection{{ID: f.agent.DefaultModelID}, {ID: backup.ID}}
+	if err := f.service.SaveAgent(f.ctx, &f.agent); err != nil {
+		t.Fatal(err)
+	}
+	var primary, backups atomic.Int64
+	f.service.Models.HTTPClient.Transport = modelRecoveryTransport(func(request *http.Request) (*http.Response, error) {
+		fields, raw := modelFallbackTestRequest(t, request)
+		if strings.Contains(raw, "Check that generation is available.") {
+			t.Error("automatic restoration is off")
+		}
+		primaryModel := fields["model"] == "fixture"
+		if primaryModel && primary.Add(1) == 1 || !primaryModel && backups.Add(1) == 2 {
+			return modelFallbackTestResponse(request, 402, `{"error":{"message":"quota exhausted","code":"insufficient_quota"}}`), nil
+		}
+		return modelFallbackTestResponse(request, 200, string(encode(textReply("Completed.")))), nil
+	})
+	for _, id := range []string{"prefer-failed", "backup-failed"} {
+		if _, err := f.service.Submit(f.ctx, f.session.ID, InputRequest{ID: id, Text: "Complete this turn."}); err != nil {
+			t.Fatal(err)
+		}
+		view := f.idle(t, f.session.ID)
+		want := backup.ID
+		if id == "backup-failed" {
+			want = f.agent.DefaultModelID
+		}
+		if view.ProfileID != want || view.LastRun == nil || view.LastRun.Status != "completed" {
+			t.Fatalf("%s finished on %s instead of %s: %+v", id, view.ProfileID, want, view.LastRun)
+		}
+	}
+	if primary.Load() != 2 || backups.Load() != 2 {
+		t.Fatalf("unexpected requests: primary=%d backup=%d", primary.Load(), backups.Load())
 	}
 }

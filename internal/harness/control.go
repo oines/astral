@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	core "github.com/oines/astral-core"
 
@@ -246,6 +247,24 @@ func (r *runtime) selectComputer(ctx context.Context, id, cwd string) (domain.Ex
 }
 
 func (r *runtime) continueLocked(ctx context.Context) error {
+	return r.continueRunLocked(ctx, false)
+}
+
+func (r *runtime) continueRunLocked(ctx context.Context, accepted bool) error {
+	var refreshPersistence func() context.Context
+	if accepted {
+		durable := context.WithoutCancel(ctx)
+		var cancel context.CancelFunc
+		refreshPersistence = func() context.Context {
+			if cancel != nil {
+				cancel()
+			}
+			ctx, cancel = context.WithTimeout(durable, 5*time.Second)
+			return ctx
+		}
+		refreshPersistence()
+		defer func() { cancel() }()
+	}
 	if err := r.requireRunnable(ctx); err != nil {
 		return err
 	}
@@ -264,11 +283,11 @@ func (r *runtime) continueLocked(ctx context.Context) error {
 	if err := r.finishInterruptedTools(ctx); err != nil {
 		return err
 	}
-	if err := r.prepareModelFallback(ctx); err != nil {
+	if err := r.prepareModelFallback(ctx, refreshPersistence); err != nil {
 		return err
 	}
 	if err := r.syncBusinessConfig(ctx); err != nil {
-		return err
+		return errors.Join(err, r.abandonModelFallbackStart(ctx))
 	}
 	run, err := r.core.Load().Continue(ctx)
 	if err == nil {
@@ -277,6 +296,8 @@ func (r *runtime) continueLocked(ctx context.Context) error {
 			r.acpRun.Store(run)
 		}
 		r.observeModelFallbackRun(run)
+	} else {
+		err = errors.Join(err, r.abandonModelFallbackStart(ctx))
 	}
 	r.service.notify(r.id)
 	return err
@@ -355,6 +376,8 @@ func (s *Service) Compact(ctx context.Context, id, instructions string) error {
 	// may wait, while the operation is tied to the service rather than its client.
 	_, err = r.core.Load().Compact(s.ctx, instructions)
 	s.notify(id)
+	s.wakeModelFallback(id)
+	r.applyModelPriorityAtRunEnd(s.ctx)
 	if err == nil {
 		err = s.resumeIMSession(ctx, id)
 	}

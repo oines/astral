@@ -22,7 +22,7 @@ export const useAppStore = defineStore('app', () => {
   const wakeDirectory = useWakeEndpointStore()
   const wakeEndpoints = computed(() => wakeDirectory.items)
   const lastChatPath = ref('/')
-  const drafts = ref<Record<string, { text: string; files: Array<{ uri: string; file: FileRef }>; attempt?: AstralInternalHarnessInputRequest; session?: SessionView; selection?: Partial<SessionView>; confirmedModelSelection?: { sessionID: string; profile_id: string; reasoning?: SessionView['reasoning'] } }>>({})
+  const drafts = ref<Record<string, { text: string; files: Array<{ uri: string; file: FileRef }>; attempt?: AstralInternalHarnessInputRequest; session?: SessionView; selection?: Partial<SessionView> }>>({})
   const selectingModelIDs = ref(new Set<string>())
   const query = useQuery({ ...bootstrapQuery(), enabled: () => authorized.value, staleTime: 15_000 })
   const sessionQuery = useQuery({ ...listSessionsQuery(), enabled: () => authorized.value, staleTime: 5000 })

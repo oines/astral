@@ -116,8 +116,7 @@ func (s *Service) WithSession(ctx context.Context, id string, apply func(*core.S
 }
 
 // ContinueWithinSession starts work from a WithSession callback, which already
-// holds the Host admission lock. IM starts need the same model policy and Run
-// observation as owner input; calling Core.Continue directly bypasses them.
+// holds the Host admission lock. The IM activation has already been admitted.
 func (s *Service) ContinueWithinSession(ctx context.Context, session *core.Session) error {
 	s.mu.Lock()
 	r := s.runtimes[session.ID()]
@@ -125,5 +124,5 @@ func (s *Service) ContinueWithinSession(ctx context.Context, session *core.Sessi
 	if r == nil || r.core.Load() != session {
 		return core.ErrClosed
 	}
-	return r.continueLocked(ctx)
+	return r.continueRunLocked(ctx, true)
 }

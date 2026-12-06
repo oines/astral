@@ -60,6 +60,13 @@ describe('optional model selection', () => {
     expect(fixture.options.map(option => option.value)).toEqual(['fixed'])
   })
 
+  it.each([false, true])('reselects the displayed fallback model only when allowed: %s', async allowReselect => {
+    await render({ allowReselect })
+    fixture.choose!('fixed')
+    if (allowReselect) expect(fixture.select).toHaveBeenCalledExactlyOnceWith({ profile_id: 'fixed', reasoning: undefined })
+    else expect(fixture.select).not.toHaveBeenCalled()
+  })
+
   it('distinguishes turning a model off from following the conversation model', async () => {
     await render({ offLabel: 'Off' })
     expect(fixture.options.map(option => option.label)).toEqual(['Follow current Session model', 'Off', 'Fixed model'])

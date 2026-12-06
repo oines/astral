@@ -3,8 +3,10 @@ package modelbridge
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,6 +101,116 @@ func TestProviderProtocolChangeRebasesInheritedModelsInOneTransaction(t *testing
 	}
 	requireInventoryUnchanged(t, bridge, before)
 }
+
+func TestEquivalentOpenCodeProviderURLKeepsReasoningAndVerification(t *testing.T) {
+	ctx := context.Background()
+	bridge := testBridge(t)
+	bridge.ModelCatalog = NewModelCatalog("", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("an equivalent address change contacted the public catalog")
+		return nil, context.Canceled
+	})})
+	connection := domain.Provider{Name: "OpenCode Go", PresetID: "opencode-go", Protocol: "openai-responses", Dialect: "openai", BaseURL: "https://opencode.ai/inference/go/openai/v1"}
+	if err := bridge.SaveProvider(ctx, &connection, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	profile := sourcedReasoningProfile(connection, "gpt-fixture")
+	if err := bridge.SaveProfile(ctx, &profile); err != nil {
+		t.Fatal(err)
+	}
+	profile.Verification = &domain.ModelVerification{
+		TestedAt: time.Now().UTC(), ProviderRevision: connection.Revision, ProfileRevision: profile.Revision + 1,
+		ToolCalling: "supported", ToolReplay: "supported",
+	}
+	if err := bridge.Store.Save(ctx, "models", &profile.Meta, &profile); err != nil {
+		t.Fatal(err)
+	}
+	connection.BaseURL = "https://opencode.ai/inference/go/"
+	if err := bridge.SaveProvider(ctx, &connection, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	var saved domain.ModelProfile
+	if err := bridge.Store.Get(ctx, "models", profile.ID, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(saved.RecommendationTarget, profile.RecommendationTarget) || !reflect.DeepEqual(saved.Recommendations, profile.Recommendations) || !reflect.DeepEqual(saved.RecommendationSources, profile.RecommendationSources) {
+		t.Fatalf("equivalent address dropped catalog facts: %+v", saved)
+	}
+	if check := saved.Verification; check == nil || check.ToolReplay != "supported" || check.ProviderRevision != connection.Revision || check.ProfileRevision != saved.Revision {
+		t.Fatalf("equivalent address invalidated verification: %+v", check)
+	}
+	described := bridge.DescribeProfile(ctx, saved)
+	if described.Available == nil || !*described.Available || len(described.Recommendations["reasoning"]) == 0 {
+		t.Fatalf("catalog reasoning was not usable after save: %+v", described)
+	}
+}
+
+func TestProviderRebaseRestoresPublicReasoningOutsideWriteTransaction(t *testing.T) {
+	ctx := context.Background()
+	bridge := testBridge(t)
+	bridge.ModelCatalog = NewModelCatalog("", &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		ctx, cancel := context.WithTimeout(req.Context(), 2*time.Second)
+		defer cancel()
+		meta := domain.Meta{ID: "catalog-request"}
+		if err := bridge.Store.Save(ctx, "fixture", &meta, struct{}{}); err != nil {
+			t.Errorf("catalog refresh overlapped the provider write transaction: %v", err)
+			return nil, err
+		}
+		const fixture = `{"openai":{"models":{"gpt-fixture":{"reasoning":true,"reasoning_options":[{"type":"effort","values":["medium"]}],"limit":{"context":256000,"output":16000}}}}}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(fixture))}, nil
+	})})
+	connection := domain.Provider{Name: "route", Protocol: "openai-completions", Dialect: "compatible", BaseURL: "https://fixture.example/v1"}
+	if err := bridge.SaveProvider(ctx, &connection, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	profile := sourcedReasoningProfile(connection, "gpt-fixture")
+	profile.Overrides["max_output_tokens"] = raw(2048)
+	if err := bridge.SaveProfile(ctx, &profile); err != nil {
+		t.Fatal(err)
+	}
+	connection.Protocol = "openai-responses"
+	if err := bridge.SaveProvider(ctx, &connection, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	var saved domain.ModelProfile
+	if err := bridge.Store.Get(ctx, "models", profile.ID, &saved); err != nil {
+		t.Fatal(err)
+	}
+	var capabilities models.ReasoningCapabilities
+	if err := json.Unmarshal(saved.Recommendations["reasoning"], &capabilities); err != nil || !reflect.DeepEqual(capabilities.Efforts, []string{"medium"}) {
+		t.Fatalf("public reasoning did not replace the old route facts: %s (%v)", saved.Recommendations["reasoning"], err)
+	}
+	if source := saved.RecommendationSources["reasoning.efforts"].Source; source == "" || source == profile.RecommendationSources["reasoning.efforts"].Source {
+		t.Fatalf("missing public recommendation provenance: %q", source)
+	}
+	if saved.RecommendationTarget.Protocol != "openai-responses" || len(saved.Recommendations["streaming"]) > 0 || string(saved.Recommendations["context_window"]) != "128000" || !reflect.DeepEqual(saved.Overrides, profile.Overrides) {
+		t.Fatalf("rebase changed unrelated configuration: %+v", saved)
+	}
+}
+
+func TestDescribeProfileRejectsUnencodableDefaultReasoning(t *testing.T) {
+	ctx := context.Background()
+	bridge := testBridge(t)
+	connection := domain.Provider{Name: "route", Protocol: "openai-responses", Dialect: "openai", BaseURL: "https://fixture.example/v1"}
+	if err := bridge.SaveProvider(ctx, &connection, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	profile := sourcedReasoningProfile(connection, "gpt-fixture")
+	if err := bridge.SaveProfile(ctx, &profile); err != nil {
+		t.Fatal(err)
+	}
+	profile.Overrides["defaults"] = raw(core.GenerationOptions{Reasoning: core.ReasoningOptions{Effort: "undeclared"}})
+	if err := bridge.Store.Save(ctx, "models", &profile.Meta, &profile); err != nil {
+		t.Fatal(err)
+	}
+	described := bridge.DescribeProfile(ctx, profile)
+	if described.ReasoningControls == nil || !strings.Contains(described.ReasoningError, "effort") || described.UnavailableReason != "invalid_configuration" {
+		t.Fatalf("profile did not report the invalid reasoning default: %+v", described)
+	}
+	if available, reason := bridge.Availability(ctx, profile.ID); available || reason != "invalid_configuration" {
+		t.Fatalf("profile availability returned %t, %q", available, reason)
+	}
+}
+
 func TestModelProtocolChangeDropsOldRecommendationSourcesAndPreservesOverrides(t *testing.T) {
 	ctx := context.Background()
 	bridge := testBridge(t)

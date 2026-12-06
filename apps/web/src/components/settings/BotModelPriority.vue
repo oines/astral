@@ -37,7 +37,7 @@ const dropBefore = ref<string | null>(null)
 const sortHintID = useId()
 const announcement = ref('')
 const editingDisabled = computed(() => saving.value || applying.value || pointerActive.value)
-type PointerSort = { id: string; pointerID: number; x: number; y: number; handle: HTMLElement; agentID: string; revision: number; order: string[] }
+type PointerSort = { id: string; pointerID: number; x: number; y: number; handle: HTMLElement }
 let pointerSort: PointerSort | undefined
 const rowKeys = new Map<string, number>()
 let nextRowKey = 0
@@ -127,7 +127,7 @@ function cancelDrag() {
 function startDrag(event: PointerEvent, id: string) {
   if (editingDisabled.value || policy.value.models.length < 2 || event.isPrimary === false || event.button !== 0) return
   const handle = event.currentTarget as HTMLElement
-  pointerSort = { id, pointerID: event.pointerId, x: event.clientX, y: event.clientY, handle, agentID: props.agent.id, revision: props.agent.revision, order: [...selectedIDs.value] }
+  pointerSort = { id, pointerID: event.pointerId, x: event.clientX, y: event.clientY, handle }
   handle.setPointerCapture(event.pointerId)
   handle.focus({ preventScroll: true })
   pointerActive.value = true
@@ -140,7 +140,7 @@ function dragMove(event: PointerEvent) {
   dragging.value = current.id
   event.preventDefault()
   const bounds = listElement.value?.getBoundingClientRect()
-  if (!bounds || event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top - 24 || event.clientY > bounds.bottom + 24) {
+  if (!bounds || event.clientX < bounds.left - 24 || event.clientX > bounds.right + 24 || event.clientY < bounds.top - 24 || event.clientY > bounds.bottom + 24) {
     dropBefore.value = null
     return
   }
@@ -153,7 +153,7 @@ function endDrag(event: PointerEvent) {
   const current = pointerSort
   if (!current || current.pointerID !== event.pointerId) return
   const before = dropBefore.value
-  const changed = dragging.value && before !== null && current.agentID === props.agent.id && current.revision === props.agent.revision && jsonEqual(current.order, selectedIDs.value)
+  const changed = dragging.value && before !== null
   cancelDrag()
   if (!changed) return
   const models = policy.value.models.filter(model => model.id !== current.id)
@@ -175,7 +175,7 @@ function sortKey(event: KeyboardEvent, id: string) {
   const target = event.key === 'Home' ? 0 : event.key === 'End' ? policy.value.models.length - 1 : index + (event.key === 'ArrowUp' ? -1 : 1)
   move(index, target - index)
 }
-watch(() => [props.agent.id, props.agent.revision, policy.value], cancelDrag, { deep: true, flush: 'sync' })
+watch([() => props.agent.id, () => JSON.stringify(policy.value)], cancelDrag, { flush: 'sync' })
 function escapeDrag(event: KeyboardEvent) { if (event.key === 'Escape') cancelDrag() }
 onMounted(() => {
   if (typeof window !== 'undefined') {

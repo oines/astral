@@ -301,19 +301,47 @@ describe('Bot model priority pointer sorting', () => {
     expect(fixture.save).not.toHaveBeenCalled()
   })
 
-  it.each(['revision', 'models', 'agent', 'autoRestore'])('cancels when external %s changes invalidate the captured policy', async change => {
+  it.each(['models', 'agent', 'autoRestore'])('cancels when external %s changes invalidate the captured policy', async change => {
     const view = mount()
     const source = geometry(view).handle('preferred')
     view.startDrag(pointer(source), 'preferred')
     view.dragMove(pointer(source, { clientY: 95 }))
-    if (change === 'revision') fixture.agent!.revision++
-    else if (change === 'models') fixture.agent!.model_priority!.reverse()
+    if (change === 'models') fixture.agent!.model_priority!.reverse()
     else if (change === 'agent') fixture.agent!.id = 'another-bot'
     else fixture.agent!.model_auto_restore = true
     expect(view.pointerActive).toBe(false)
     view.endDrag(pointer(source, { clientY: 95 }))
     await settled()
     expect(fixture.save).not.toHaveBeenCalled()
+  })
+
+  it('keeps dragging as save feedback expires and an unrelated Bot revision arrives', async () => {
+    const view = mount()
+    await view.save({ ...view.policy, autoRestore: true })
+    expect(fixture.saves!.state('agent:bot/model-priority').status).toBe('saved')
+    const source = geometry(view).handle('preferred')
+    view.startDrag(pointer(source), 'preferred')
+    view.dragMove(pointer(source, { clientY: 95 }))
+    fixture.agent!.revision++
+    await vi.advanceTimersByTimeAsync(2200)
+    expect(fixture.saves!.state('agent:bot/model-priority').status).toBe('idle')
+    expect(view.pointerActive).toBe(true)
+    view.endDrag(pointer(source, { clientY: 95 }))
+    await settled()
+    expect(fixture.save).toHaveBeenCalledTimes(2)
+    expect(view.policy.models.map(model => model.id)).toEqual(['disabled', 'preferred'])
+  })
+
+  it.each([-24, 424])('accepts a drop up to 24 pixels outside the horizontal bounds at x=%s', async clientX => {
+    const view = mount()
+    const source = geometry(view).handle('preferred')
+    view.startDrag(pointer(source), 'preferred')
+    view.dragMove(pointer(source, { clientX, clientY: 95 }))
+    expect(view.dropBefore).toBe('')
+    view.endDrag(pointer(source, { clientX, clientY: 95 }))
+    await settled()
+    expect(view.policy.models.map(model => model.id)).toEqual(['disabled', 'preferred'])
+    expect(fixture.save).toHaveBeenCalledOnce()
   })
 
   it('ignores a second pointer and refuses non-primary or secondary-button starts', async () => {

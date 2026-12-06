@@ -60,7 +60,7 @@ func TestModelFallbackObserverSettlesWhenMaintenanceEnds(t *testing.T) {
 			t.Fatalf("seed Run: %+v, %v", result, err)
 		}
 	}
-	if err := r.prepareModelFallback(ctx); err != nil {
+	if err := r.prepareModelFallback(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	compacted := make(chan error, 1)
@@ -426,7 +426,7 @@ func TestModelFallbackRepeatedPerformance(t *testing.T) {
 			t.Fatalf("step %d: submit: %v %s", step, err, receipt.Error)
 		}
 		f.idle(t, f.session.ID)
-		if primaryCalls.Load() != int64(step) || backupCalls.Load() != int64(2*step) || backupThisStep.Load() != 2 {
+		if primaryCalls.Load() != 1 || backupCalls.Load() != int64(2*step) || backupThisStep.Load() != 2 {
 			t.Fatalf("step %d repeated or replaced work: primary=%d backup=%d this backup=%d", step, primaryCalls.Load(), backupCalls.Load(), backupThisStep.Load())
 		}
 		if step%20 == 0 || step == steps {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
@@ -131,6 +132,103 @@ func TestWaitingFallbackRemainsBusyForIMAndProbeFollowsActiveModel(t *testing.T)
 	f.restart(t)
 	if pending, err := f.service.ModelFallbackPending(f.ctx, f.session.ID); err != nil || pending {
 		t.Fatalf("restart revived stopped recovery: %v %v", pending, err)
+	}
+}
+
+func TestWaitingFallbackChecksCandidatesWhenModelConfigurationChanges(t *testing.T) {
+	for _, change := range []string{"profile", "provider", "bot-priority"} {
+		t.Run(change, func(t *testing.T) {
+			f := newFixture(t, 0, func(_ context.Context, _ int, request map[string]any) any {
+				if request["model"] != "fixture-next" {
+					t.Errorf("unexpected continuation model: %v", request["model"])
+				}
+				return textReply("Finished the waiting task.")
+			})
+			backup := anotherModel(t, f)
+			var provider domain.Provider
+			if change == "provider" {
+				if err := f.store.Get(f.ctx, "providers", backup.ProviderID, &provider); err != nil {
+					t.Fatal(err)
+				}
+				provider.Meta, provider.Name = domain.Meta{}, "Backup provider"
+				if err := f.service.Models.SaveProvider(f.ctx, &provider, nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				backup.ProviderID = provider.ID
+				declareFixtureModelRecommendations(t, f, &backup)
+				if err := f.service.Models.SaveProfile(f.ctx, &backup); err != nil {
+					t.Fatal(err)
+				}
+			}
+			preferred := core.ModelSelection{ID: f.agent.DefaultModelID}
+			f.agent.ModelPriority = []core.ModelSelection{preferred}
+			if change != "bot-priority" {
+				f.agent.ModelPriority = append(f.agent.ModelPriority, core.ModelSelection{ID: backup.ID})
+			}
+			f.agent.ModelAutoRestore = true
+			if err := f.service.SaveAgent(f.ctx, &f.agent); err != nil {
+				t.Fatal(err)
+			}
+			disabled := false
+			switch change {
+			case "profile":
+				backup.Enabled = &disabled
+				if err := f.service.Models.SaveProfile(f.ctx, &backup); err != nil {
+					t.Fatal(err)
+				}
+			case "provider":
+				provider.Enabled = &disabled
+				if err := f.service.Models.SaveProvider(f.ctx, &provider, nil, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			transport := f.service.Models.HTTPClient.Transport
+			var probes atomic.Int64
+			f.service.Models.HTTPClient.Transport = modelRecoveryTransport(func(request *http.Request) (*http.Response, error) {
+				body, raw := modelFallbackTestRequest(t, request)
+				if strings.Contains(raw, "Check that generation is available.") {
+					probes.Add(1)
+				}
+				if body["model"] == "fixture" {
+					return modelFallbackTestResponse(request, http.StatusPaymentRequired, `{"error":{"message":"quota exhausted","code":"insufficient_quota"}}`), nil
+				}
+				return transport.RoundTrip(request)
+			})
+			if _, err := f.service.Submit(f.ctx, f.session.ID, InputRequest{ID: "waiting-change", Text: "Finish this task when a backup becomes available."}); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+			defer cancel()
+			eventually(t, ctx, func() bool {
+				var state modelFallbackState
+				return f.store.Maintenance(ctx, modelFallbackKind, f.session.ID, &state) == nil && state.Phase == "waiting" && state.NextProbeAt.After(time.Now())
+			})
+			schedulerSetProbeAt(t, f, time.Now().Add(time.Hour))
+			switch change {
+			case "profile":
+				backup.Enabled = nil
+				if err := f.service.Models.SaveProfile(ctx, &backup); err != nil {
+					t.Fatal(err)
+				}
+			case "provider":
+				provider.Enabled = nil
+				if err := f.service.Models.SaveProvider(ctx, &provider, nil, nil); err != nil {
+					t.Fatal(err)
+				}
+			case "bot-priority":
+				f.agent.ModelPriority = append(f.agent.ModelPriority, core.ModelSelection{ID: backup.ID})
+				if err := f.service.SaveAgent(ctx, &f.agent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			eventually(t, ctx, func() bool {
+				var state modelFallbackState
+				return f.store.Maintenance(ctx, modelFallbackKind, f.session.ID, &state) == nil && state.Phase == "complete" && state.Active.ID == backup.ID && state.Preferred.ID == preferred.ID
+			})
+			if f.count() != 1 || probes.Load() != 0 {
+				t.Fatalf("waiting task recovery made %d continuation requests and %d probes", f.count(), probes.Load())
+			}
+		})
 	}
 }
 

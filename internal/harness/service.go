@@ -65,10 +65,12 @@ type Service struct {
 	subagentWorkers         sync.WaitGroup
 	modelFallbackMu         sync.Mutex
 	modelFallbackWorkers    sync.WaitGroup
-	modelFallbackProbes     map[string]modelFallbackProbe
+	modelFallbackProbes     map[string]*modelFallbackProbe
 	modelFallbackScheduleMu sync.Mutex
 	modelFallbackUpdates    map[string]modelFallbackScheduleUpdate
 	modelFallbackWake       chan struct{}
+	modelSuccessMu          sync.Mutex
+	modelLastSuccess        map[string]time.Time
 	processWatchMu          sync.Mutex
 	processWatchers         map[string]map[chan ProcessStatus]struct{}
 	activityBudget          activityBudget
@@ -126,7 +128,7 @@ func New(store *persistence.Store, coreStore core.Store, models *modelbridge.Bri
 		Files: &filestream.Service{Store: store, Hub: hub}, Search: &search.Service{Store: store},
 		Recall:    recall.New(store, coreStore),
 		RuntimeID: domain.ID("server"), wakeStartedAt: time.Now(), ctx: ctx, cancel: cancel, runtimes: map[string]*runtime{}, changes: make(chan string, 256), subagentWake: make(chan struct{}, 1),
-		modelFallbackProbes:  map[string]modelFallbackProbe{},
+		modelFallbackProbes:  map[string]*modelFallbackProbe{},
 		modelFallbackUpdates: map[string]modelFallbackScheduleUpdate{}, modelFallbackWake: make(chan struct{}, 1)}
 	s.Timezone = timezone.New(store)
 	s.Schedules = schedule.New(store, s.deliverSchedule, s.scheduleAccepted, func() { s.notify("") }, s.Timezone)
@@ -394,10 +396,7 @@ func (r *runtime) resolveModel(ctx context.Context, selection core.ModelSelectio
 	ctx = modelbridge.WithSessionID(ctx, r.id)
 	resolved, err := r.service.Models.ResolveSelection(ctx, selection)
 	if err != nil {
-		if recordErr := r.recordModelFallbackFailure(ctx, selection, err); recordErr != nil {
-			return core.ResolvedModel{}, errors.Join(err, recordErr)
-		}
-		return core.ResolvedModel{}, err
+		return core.ResolvedModel{}, &core.ModelError{Code: "model_unavailable", Cause: err}
 	}
 	resolved.Model = sessionModel{Model: resolved.Model, runtime: r, selection: selection}
 	return resolved, nil

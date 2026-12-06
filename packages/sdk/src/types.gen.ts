@@ -1582,6 +1582,7 @@ export type AstralInternalHarnessView = {
     id: string;
     last_run?: AstralCoreRunRecord;
     model_available: boolean;
+    model_fallback_active: boolean;
     model_unavailable_reason?: string;
     parent_session_id?: string;
     pending: Array<AstralInternalHarnessPendingInput>;

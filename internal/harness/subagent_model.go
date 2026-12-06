@@ -395,18 +395,19 @@ func (s *Service) reconcileTreeModelChangesLocked(ctx context.Context, targetID 
 	return s.Store.DeleteMaintenance(ctx, subagentModelChangeKind, targetID)
 }
 
-// Called with the tree or runtime lock. Selection is independent from the shared
-// root prefix, which is resolved separately at the next safe request boundary.
-func (r *runtime) syncSubagentModel(ctx context.Context) error {
-	settings, err := r.service.childMetadata(ctx, r.id)
+func (s *Service) desiredSubagentModel(ctx context.Context, id string) (core.ModelSelection, error) {
+	settings, err := s.childMetadata(ctx, id)
 	if err != nil {
-		return err
+		return core.ModelSelection{}, err
 	}
 	var desired core.ModelSelection
-	if err := json.Unmarshal(settings.selection, &desired); err != nil {
-		return err
-	}
-	selection, err := r.service.modelFallbackSubagentSelection(ctx, r.id, desired)
+	err = json.Unmarshal(settings.selection, &desired)
+	return desired, err
+}
+
+// All live Core writes hold r.mu. Tree-wide writers take treeLocks first.
+func (r *runtime) syncSubagentModel(ctx context.Context) error {
+	selection, err := r.service.modelFallbackSubagentSelection(ctx, r.id)
 	if err != nil {
 		return err
 	}

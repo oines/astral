@@ -89,16 +89,31 @@ func (b *Bridge) SaveProvider(ctx context.Context, p *domain.Provider, key *stri
 	if p.ID == "" {
 		p.ID = domain.ID("provider")
 	}
-	return b.Store.Update(ctx, func(tx *persistence.Tx) error {
-		var old domain.Provider
-		if p.Revision > 0 {
-			if err := tx.Get(ctx, "providers", p.ID, &old); err != nil {
-				return err
-			}
-			if old.PresetID != p.PresetID {
-				return domain.Invalid("create another provider to change its preset")
-			}
+	var old domain.Provider
+	if p.Revision > 0 {
+		if err := b.Store.Get(ctx, "providers", p.ID, &old); err != nil {
+			return err
 		}
+		if old.Revision != p.Revision {
+			return domain.Conflict("this record changed; reload it before saving")
+		}
+		if old.PresetID != p.PresetID {
+			return domain.Invalid("create another provider to change its preset")
+		}
+	}
+	oldReasoning, _ := json.Marshal([]any{old.ReasoningFormat, old.ReasoningMapping})
+	newReasoning, _ := json.Marshal([]any{p.ReasoningFormat, p.ReasoningMapping})
+	connectionRouteUnchanged := old.Protocol == p.Protocol && old.Dialect == p.Dialect && old.BaseURL == p.BaseURL
+	routeMayChange := old.Revision > 0 && (!connectionRouteUnchanged || string(oldReasoning) != string(newReasoning))
+	var public map[integration.RecommendationTarget]Discovery
+	if routeMayChange && b.ModelCatalog != nil {
+		var err error
+		public, err = b.prepareRouteRecommendations(ctx, old, *p)
+		if err != nil {
+			return err
+		}
+	}
+	return b.Store.Update(ctx, func(tx *persistence.Tx) error {
 		// Credential references are server-owned, even for a complete PUT.
 		p.CredentialID, p.HeadersCredentialID, p.HeaderNames = old.CredentialID, old.HeadersCredentialID, old.HeaderNames
 		var err error
@@ -124,13 +139,11 @@ func (b *Bridge) SaveProvider(ctx context.Context, p *domain.Provider, key *stri
 				p.HeaderNames = append(p.HeaderNames, name)
 			}
 		}
-		oldReasoning, _ := json.Marshal([]any{old.ReasoningFormat, old.ReasoningMapping})
-		newReasoning, _ := json.Marshal([]any{p.ReasoningFormat, p.ReasoningMapping})
-		connectionUnchanged := old.Revision > 0 && old.Protocol == p.Protocol && old.Dialect == p.Dialect && old.BaseURL == p.BaseURL && old.CredentialID == p.CredentialID && old.HeadersCredentialID == p.HeadersCredentialID
+		credentialsUnchanged := old.Revision > 0 && old.CredentialID == p.CredentialID && old.HeadersCredentialID == p.HeadersCredentialID
 		// The scope is server-owned. Metadata edits must not invalidate signed
 		// model history when the user selects the updated profile revision.
 		p.ReplayRevision = p.Revision + 1
-		if connectionUnchanged {
+		if connectionRouteUnchanged && credentialsUnchanged {
 			p.ReplayRevision = old.ReplayRevision
 			if p.ReplayRevision == 0 {
 				p.ReplayRevision = old.Revision
@@ -139,40 +152,24 @@ func (b *Bridge) SaveProvider(ctx context.Context, p *domain.Provider, key *stri
 		if err := tx.Save(ctx, "providers", &p.Meta, p); err != nil {
 			return err
 		}
-		routeChanged := old.Revision > 0 && (old.Protocol != p.Protocol || old.Dialect != p.Dialect || old.BaseURL != p.BaseURL || string(oldReasoning) != string(newReasoning))
-		verificationUnchanged := connectionUnchanged && string(oldReasoning) == string(newReasoning)
-		if routeChanged || verificationUnchanged {
+		if routeMayChange || credentialsUnchanged {
 			records, err := tx.List(ctx, "models")
 			if err != nil {
 				return err
 			}
-			for _, record := range records {
-				var profile domain.ModelProfile
-				if err := json.Unmarshal(record.Data, &profile); err != nil {
-					return err
-				}
-				if profile.ProviderID != p.ID {
-					continue
-				}
-				changed := false
-				if routeChanged {
-					before, _ := json.Marshal([]any{profile.RecommendationTarget, profile.Recommendations})
-					if profile.RecommendationTarget == nil {
-						target, err := integration.RecommendationTargetFor(sdkProvider(old), sdkModel(profile))
-						if err != nil {
-							return err
-						}
-						profile.RecommendationTarget = &target
-					}
-					if err := rebaseProfileRecommendations(&profile, *p); err != nil {
+			profiles, err := profilesFor(records, p.ID)
+			if err != nil {
+				return err
+			}
+			for _, profile := range profiles {
+				var changed bool
+				if routeMayChange {
+					changed, err = rebaseProviderProfile(&profile, old, *p, public)
+					if err != nil {
 						return err
 					}
-					after, _ := json.Marshal([]any{profile.RecommendationTarget, profile.Recommendations})
-					changed = string(before) != string(after)
-					if changed {
-						profile.Verification = nil
-					}
-				} else if check := profile.Verification; verificationUnchanged && check != nil && check.ProviderRevision == old.Revision && check.ProfileRevision == profile.Revision {
+				}
+				if check := profile.Verification; !changed && credentialsUnchanged && check != nil && check.ProviderRevision == old.Revision && check.ProfileRevision == profile.Revision {
 					check.ProviderRevision = p.Revision
 					check.ProfileRevision = profile.Revision + 1
 					changed = true

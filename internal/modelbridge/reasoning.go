@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/oines/astral-core/models/integration"
-
 	core "github.com/oines/astral-core"
+	"github.com/oines/astral-core/models"
+	"github.com/oines/astral-core/models/integration"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/persistence"
 )
@@ -39,17 +39,18 @@ func describeProfile(profile domain.ModelProfile, provider domain.Provider, foun
 	resolved, err := integration.Resolve(sdkProvider(provider), sdkModel(profile), core.ModelSpec{ID: ref, Revision: ref})
 	if err == nil {
 		profile.ReasoningControls = &resolved.Controls
+		_, err = models.EncodeReasoning(resolved.Protocol, resolved.Config, resolved.Values.Defaults.Reasoning, resolved.Config.Spec.MaxOutputTokens)
 	}
 	if err != nil {
 		profile.ReasoningError = fmt.Sprintf("reasoning settings: %s", err)
 	}
 	switch {
+	case profile.ReasoningError != "":
+		profile.UnavailableReason = "invalid_configuration"
 	case profile.Enabled != nil && !*profile.Enabled:
 		profile.UnavailableReason = "model_disabled"
 	case provider.Enabled != nil && !*provider.Enabled:
 		profile.UnavailableReason = "provider_disabled"
-	case profile.ReasoningError != "":
-		profile.UnavailableReason = "invalid_configuration"
 	case resolved.Values.ContextWindow <= 0 || resolved.Values.MaxOutputTokens <= 0:
 		profile.UnavailableReason = "token_limits_unknown"
 	default:

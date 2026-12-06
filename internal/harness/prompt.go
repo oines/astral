@@ -171,8 +171,9 @@ func (m sessionModel) stream(ctx context.Context, request core.Request, emit fun
 		if err != nil {
 			return core.Reply{}, err
 		}
-		if err = m.runtime.requireRunnable(ctx); err == nil {
+		if err = m.runtime.requireRunnable(ctx); err == nil && m.runtime.mu.TryLock() {
 			err = m.runtime.syncSubagentModel(ctx)
+			m.runtime.mu.Unlock()
 		}
 		release()
 		if err != nil && !errors.Is(err, core.ErrBusy) {
@@ -185,8 +186,10 @@ func (m sessionModel) stream(ctx context.Context, request core.Request, emit fun
 	if err != nil {
 		return reply, m.runtime.modelFallbackCallError(ctx, m.selection, err)
 	}
-	if err := m.runtime.recordModelFallbackSuccess(ctx); err != nil {
-		return reply, err
+	if ctx.Err() == nil && reply.Message.Role == core.RoleAssistant &&
+		(reply.Message.FinishReason == core.FinishStop || reply.Message.FinishReason == core.FinishToolCalls) &&
+		reply.Message.Validate() == nil {
+		m.runtime.recordModelFallbackSuccess(ctx, m.selection)
 	}
 	return reply, nil
 }
