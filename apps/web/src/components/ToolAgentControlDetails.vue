@@ -4,10 +4,16 @@ import { useI18n } from 'vue-i18n'
 import type { Entry } from '../lib/types'
 import { object } from '../lib/api'
 import { agentResultStatus, controlledAgentDetails, reasoningDetails } from '../lib/tool-presentation'
+import { modelProviderName } from '../lib/model-availability'
+import { useAppStore } from '../stores/app'
 
 const props = defineProps<{ entry: Entry }>()
 const { t } = useI18n()
+const app = useAppStore()
 const detail = computed(() => controlledAgentDetails(props.entry))
+function modelLabel(value: unknown) {
+  return modelProviderName(app.models, typeof value === 'string' ? value : '')
+}
 function reasoning(value: unknown, supplied: boolean) {
   const options = reasoningDetails(value, supplied)
   if (options.mode === 'profile') return t('toolReasoningProfile')
@@ -27,7 +33,7 @@ function status(agent: Record<string, unknown>) {
         <dt>{{ t('toolTargetAgent') }}</dt><dd>{{ detail.targetName || detail.targetID }}</dd>
       </template>
       <template v-if="detail.model">
-        <dt>{{ t('model') }}</dt><dd>{{ detail.model }}</dd>
+        <dt>{{ t('model') }}</dt><dd>{{ modelLabel(detail.model) }}</dd>
         <dt>{{ t('reasoning') }}</dt><dd>{{ reasoning(object(entry.tool?.invocation.call.arguments).reasoning, Object.hasOwn(object(entry.tool?.invocation.call.arguments), 'reasoning')) }}</dd>
       </template>
     </dl>
@@ -60,7 +66,7 @@ function status(agent: Record<string, unknown>) {
           v-if="object(agent.selection).id"
           class="tool-facts"
         >
-          <dt>{{ t('model') }}</dt><dd>{{ object(agent.selection).id }}</dd>
+          <dt>{{ t('model') }}</dt><dd>{{ modelLabel(object(agent.selection).id) }}</dd>
           <dt>{{ t('reasoning') }}</dt><dd>{{ reasoning(object(agent.selection).reasoning, Object.hasOwn(object(agent.selection), 'reasoning')) }}</dd>
         </dl>
         <p

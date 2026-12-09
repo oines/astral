@@ -301,6 +301,7 @@ async function changeModel(selection: Selection) {
   try {
     await request(selectModel({ path: { id: targetID }, body: selection }))
     if (view.value.id === targetID && draft.session?.id === targetID) Object.assign(draft.session, selection)
+    void app.refreshSessions?.().catch(() => undefined)
   } catch (e) {
     if (view.value.id === targetID) error.value = errorText(e)
   } finally {

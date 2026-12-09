@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Entry } from '../lib/types'
 import { spawnAgentDetails } from '../lib/tool-presentation'
+import { modelProviderName } from '../lib/model-availability'
 import { useAppStore } from '../stores/app'
 import { useSurfaceStore } from '../stores/surface'
 
@@ -11,6 +12,7 @@ const { t } = useI18n()
 const app = useAppStore()
 const surface = useSurfaceStore()
 const detail = computed(() => spawnAgentDetails(props.entry))
+const modelLabel = computed(() => modelProviderName(app.models, detail.value.model))
 const removed = computed(() => Boolean(detail.value.sessionID) && Boolean(app.deletedSessions?.has(detail.value.sessionID)))
 const reasoningLabel = computed(() => {
   const options = detail.value.reasoning
@@ -52,7 +54,7 @@ function openChild() {
       <dt>{{ t('toolSpawnContext') }}</dt>
       <dd>{{ t(detail.inheritContext ? 'toolSpawnInherit' : 'toolSpawnFresh') }}</dd>
       <template v-if="detail.model">
-        <dt>{{ t('model') }}</dt><dd>{{ detail.model }}</dd>
+        <dt>{{ t('model') }}</dt><dd>{{ modelLabel }}</dd>
         <dt>{{ t('reasoning') }}</dt><dd>{{ reasoningLabel }}</dd>
       </template>
     </dl>

@@ -473,3 +473,210 @@ func TestModelFallbackRepeatedPerformance(t *testing.T) {
 		t.Fatalf("write repeated performance result: %v %v", err, closeErr)
 	}
 }
+
+func responsesModelReply(modelName, text string, inputTokens, outputTokens int) string {
+	return string(encode(map[string]any{
+		"id":     "resp_" + modelName,
+		"status": "completed",
+		"model":  modelName,
+		"output": []any{
+			map[string]any{
+				"type":              "reasoning",
+				"id":                "rs_" + modelName,
+				"summary":           []any{map[string]any{"type": "summary_text", "text": "private thought from " + modelName}},
+				"encrypted_content": "opaque-" + modelName + "-reasoning",
+			},
+			map[string]any{
+				"type":   "message",
+				"id":     "msg_" + modelName,
+				"role":   "assistant",
+				"status": "completed",
+				"content": []any{map[string]any{
+					"type":        "output_text",
+					"text":        text,
+					"annotations": []any{},
+				}},
+			},
+		},
+		"usage": map[string]int{
+			"input_tokens":  inputTokens,
+			"output_tokens": outputTokens,
+		},
+	}))
+}
+
+func TestModelFallbackPriorityRestoreReanchorsAndTriggersAutoCompaction(t *testing.T) {
+	f := newFixture(t, 0, func(context.Context, int, map[string]any) any {
+		t.Error("model request escaped the offline transport")
+		return nil
+	})
+	var initial domain.ModelProfile
+	if err := f.store.Get(f.ctx, "models", f.agent.DefaultModelID, &initial); err != nil {
+		t.Fatal(err)
+	}
+	var provider domain.Provider
+	if err := f.store.Get(f.ctx, "providers", initial.ProviderID, &provider); err != nil {
+		t.Fatal(err)
+	}
+	provider.Protocol, provider.Dialect = "openai-responses", "openai"
+	if err := f.service.Models.SaveProvider(f.ctx, &provider, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	makeProfile := func(existingID, name, modelID string) domain.ModelProfile {
+		var profile domain.ModelProfile
+		if existingID != "" {
+			if err := f.store.Get(f.ctx, "models", existingID, &profile); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			profile.ProviderID = provider.ID
+		}
+		profile.Name = name
+		profile.ModelID = modelID
+		profile.Protocol, profile.Dialect = "openai-responses", "openai"
+		profile.Recommendations = map[string]json.RawMessage{
+			"context_window":    encode(1000000),
+			"max_output_tokens": encode(384000),
+			"streaming":         encode(false),
+			"tool_calling":      encode("supported"),
+		}
+		profile.Overrides = map[string]json.RawMessage{
+			"context_window": encode(384000),
+			"streaming":      encode(false),
+		}
+		declareFixtureModelRecommendations(t, f, &profile)
+		if err := f.service.Models.SaveProfile(f.ctx, &profile); err != nil {
+			t.Fatal(err)
+		}
+		return profile
+	}
+	primary := makeProfile(f.agent.DefaultModelID, "Primary Responses", "deepseek-fixture")
+	backup := makeProfile("", "Backup Responses", "gpt-fixture")
+	f.agent.ModelPriority = []core.ModelSelection{{ID: primary.ID}, {ID: backup.ID}}
+	if err := f.service.SaveAgent(f.ctx, &f.agent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.ApplyAgentModelPriority(f.ctx, f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	var failPrimary atomic.Bool
+	var primaryGen, primarySummary, backupGen atomic.Int64
+	f.service.Models.HTTPClient.Transport = modelRecoveryTransport(func(request *http.Request) (*http.Response, error) {
+		decoded, _ := modelFallbackTestRequest(t, request)
+		modelName, _ := decoded["model"].(string)
+		instructions, _ := decoded["instructions"].(string)
+		isSummary := !strings.Contains(instructions, hostPromptHeading)
+		if modelName == primary.ModelID {
+			if isSummary {
+				primarySummary.Add(1)
+				return modelFallbackTestResponse(request, 200, responsesModelReply(modelName, "Compacted summary after cross-model switch.", 351000, 300)), nil
+			}
+			if failPrimary.Load() {
+				return modelFallbackTestResponse(request, 402, `{"error":{"message":"quota exhausted","code":"insufficient_quota"}}`), nil
+			}
+			switch primaryGen.Add(1) {
+			case 1:
+				return modelFallbackTestResponse(request, 200, responsesModelReply(modelName, "Primary initial turn.", 240000, 500)), nil
+			case 2:
+				return modelFallbackTestResponse(request, 200, responsesModelReply(modelName, "Primary recovered turn 1.", 350000, 500)), nil
+			case 3:
+				// 368,200 > 384,000 - 16,384 (367,616) while heuristic estimate stays tiny.
+				return modelFallbackTestResponse(request, 200, responsesModelReply(modelName, "Primary recovered turn 2 crosses threshold.", 368000, 200)), nil
+			default:
+				return modelFallbackTestResponse(request, 200, responsesModelReply(modelName, "Primary reply after auto-compaction.", 24000, 100)), nil
+			}
+		}
+		if modelName == backup.ModelID {
+			if isSummary {
+				t.Error("backup model unexpectedly summarized")
+			}
+			backupGen.Add(1)
+			return modelFallbackTestResponse(request, 200, responsesModelReply(modelName, "Backup fallback turn.", 200000, 300)), nil
+		}
+		t.Errorf("unexpected model %q", modelName)
+		return modelFallbackTestResponse(request, 500, `{"error":{"message":"unexpected model"}}`), nil
+	})
+
+	submit := func(id, text string) {
+		t.Helper()
+		receipt, err := f.service.Submit(f.ctx, f.session.ID, InputRequest{ID: id, Text: text})
+		if err != nil || receipt.Error != "" {
+			t.Fatalf("submit %s: %v %s", id, err, receipt.Error)
+		}
+		f.idle(t, f.session.ID)
+	}
+
+	// 1. Primary establishes initial reported baseline.
+	submit("turn-1", "Start work on primary.")
+	view, err := f.service.InspectContext(f.ctx, f.session.ID)
+	if err != nil || view.EstimatedInput != 240500 {
+		t.Fatalf("turn 1 primary baseline: got %d want 240500 err=%v", view.EstimatedInput, err)
+	}
+
+	// 2. Primary fails -> falls back to Backup -> Backup leaves native Responses items in history and builds its own baseline.
+	failPrimary.Store(true)
+	submit("turn-2", "Continue through automatic fallback.")
+	if backupGen.Load() != 1 {
+		t.Fatalf("expected one backup generation, got %d", backupGen.Load())
+	}
+	view, err = f.service.InspectContext(f.ctx, f.session.ID)
+	if err != nil || view.EstimatedInput != 200300 {
+		t.Fatalf("backup did not establish its own baseline with primary history present: got %d want 200300 err=%v", view.EstimatedInput, err)
+	}
+
+	// 3. Primary recovers and user applies model priority -> switches session back to Primary.
+	failPrimary.Store(false)
+	if _, err := f.service.ApplyAgentModelPriority(f.ctx, f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Before Primary replies, Backup's usage must be discarded (different model tokenizer).
+	view, err = f.service.InspectContext(f.ctx, f.session.ID)
+	if err != nil || view.EstimatedInput >= 50000 {
+		t.Fatalf("primary reused backup baseline before replying: got %d err=%v", view.EstimatedInput, err)
+	}
+
+	// 4. Primary's first recovered turn immediately establishes a fresh Primary baseline despite Backup's native history.
+	submit("turn-3", "First recovered turn on primary.")
+	view, err = f.service.InspectContext(f.ctx, f.session.ID)
+	if err != nil || view.EstimatedInput != 350500 {
+		t.Fatalf("primary did not re-anchor after recovery: got %d want 350500 err=%v", view.EstimatedInput, err)
+	}
+
+	// 5. Second recovered turn crosses 384,000 - 16,384 = 367,616. Give this recent
+	// turn >20k heuristic tokens so Core's default KeepRecentTokens=20000 retains it
+	// while keeping Turns 1..3 (including Backup's native history) compactable.
+	// Total heuristic history remains ~30k, so only the remapped 368,200 anchor
+	// can trigger automatic compaction.
+	submit("turn-4", "Second recovered turn crosses threshold. "+strings.Repeat("Recent turn details retained verbatim after compaction. ", 2000))
+	if primarySummary.Load() != 0 {
+		t.Fatalf("compacted early: summaries=%d", primarySummary.Load())
+	}
+	view, err = f.service.InspectContext(f.ctx, f.session.ID)
+	if err != nil || view.EstimatedInput != 368200 {
+		t.Fatalf("primary baseline lost before threshold turn: got %d want 368200 err=%v", view.EstimatedInput, err)
+	}
+	sessionView, err := f.service.View(f.ctx, f.session.ID)
+	if err != nil || sessionView.ContextUsage == nil || sessionView.ContextUsage.InputTokens != 368000 || sessionView.ContextUsage.ContextWindow != 384000 {
+		t.Fatalf("UI context usage mismatch: %+v err=%v", sessionView.ContextUsage, err)
+	}
+
+	// 6. Next turn must trigger auto-compaction immediately instead of overshooting 384,000.
+	submit("turn-5", "This turn must auto-compact before generation.")
+	if primarySummary.Load() != 1 || primaryGen.Load() != 4 {
+		t.Fatalf("expected auto-compaction after re-anchored threshold crossing: gen=%d summaries=%d", primaryGen.Load(), primarySummary.Load())
+	}
+	session, releaseCore, err := f.service.Core(f.ctx, f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseCore()
+	compactionID := session.State().Branch.CompactionID
+	if compactionID == "" {
+		t.Fatal("missing compaction checkpoint")
+	}
+	entry, err := session.History().Get(f.ctx, compactionID)
+	if err != nil || entry.Compaction == nil || entry.Compaction.InputTokens < 350500 {
+		t.Fatalf("compaction summary budget lost remapped primary anchor: %+v err=%v", entry, err)
+	}
+}

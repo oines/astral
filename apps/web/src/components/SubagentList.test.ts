@@ -11,10 +11,19 @@ interface Child {
   subagent_parent_id?: string
   status?: string
   run_id?: string
+  profile_id?: string
+  selection?: { id: string }
+  model_available?: boolean
+  model_unavailable_reason?: string
   created_at: string
   updated_at: string
 }
-const fixture = vi.hoisted(() => ({ app: undefined as unknown as { sessions: Child[]; sessionViews: Record<string, Child>; deletedSessions: Set<string> } }))
+interface Model {
+  id: string
+  name: string
+  provider_name?: string
+}
+const fixture = vi.hoisted(() => ({ app: undefined as unknown as { sessions: Child[]; sessionViews: Record<string, Child>; models: Model[]; deletedSessions: Set<string> } }))
 vi.mock('../stores/app', () => ({ useAppStore: () => fixture.app }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 const time = (minute: number) => new Date(Date.UTC(2026, 10, 8, 0, minute)).toISOString()
@@ -32,7 +41,7 @@ function groupTitles(html: string, group: 'Running' | 'Ended') {
   return [...content.matchAll(/<strong[^>]*>([^<]*)<\/strong>/g)].map(match => match[1])
 }
 beforeEach(() => {
-  fixture.app = reactive({ sessions: [], sessionViews: {}, deletedSessions: new Set<string>() })
+  fixture.app = reactive({ sessions: [], sessionViews: {}, models: [], deletedSessions: new Set<string>() })
 })
 
 describe('subagent list groups', () => {
@@ -91,5 +100,38 @@ describe('subagent list groups', () => {
     const html = await render()
     expect(html).toContain('workspaceNoSubagents')
     expect(html).not.toMatch(/<h3(?:\s|>)/)
+  })
+
+  it('displays each subagent model name beside status with provider tooltip and clean unavailable fallback', async () => {
+    fixture.app.models = [
+      { id: 'model_primary', name: 'DeepSeek V4.1 Flash 1017', provider_name: 'OpenCode Go' },
+      { id: 'model_disabled', name: 'GPT-6.2-Sol', provider_name: 'OpenAI Codex' },
+    ]
+    fixture.app.sessions = [
+      { ...child('worker', 'running', 10), profile_id: 'model_primary', model_available: true },
+      { ...child('disabled-worker', 'needs_attention', 20), selection: { id: 'model_disabled' }, model_available: false, model_unavailable_reason: 'model_disabled' },
+      { ...child('deleted-worker', 'needs_attention', 30), profile_id: 'model_deleted_hash', model_available: false, model_unavailable_reason: 'model_missing' },
+    ]
+    const html = await render()
+    expect(html).toContain('DeepSeek V4.1 Flash 1017')
+    expect(html).toContain('title="OpenCode Go / DeepSeek V4.1 Flash 1017"')
+    expect(html).toContain('GPT-6.2-Sol')
+    expect(html).toContain('title="OpenAI Codex / GPT-6.2-Sol · modelUnavailable_model_disabled"')
+    expect(html).toContain('modelUnavailable_model_missing')
+    expect(html).not.toContain('model_primary')
+    expect(html).not.toContain('model_deleted_hash')
+  })
+
+  it('prefers the live session view model over an older directory summary', async () => {
+    fixture.app.models = [
+      { id: 'model_old', name: 'Old Model', provider_name: 'Old Provider' },
+      { id: 'model_new', name: 'New Model', provider_name: 'New Provider' },
+    ]
+    fixture.app.sessions = [{ ...child('worker', 'running', 10), profile_id: 'model_old', model_available: true }]
+    fixture.app.sessionViews.worker = { ...child('worker', 'running', 10), profile_id: 'model_new', model_available: true }
+    const html = await render()
+    expect(html).toContain('New Model')
+    expect(html).toContain('title="New Provider / New Model"')
+    expect(html).not.toContain('Old Model')
   })
 })
