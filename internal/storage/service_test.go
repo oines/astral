@@ -192,15 +192,19 @@ func TestCleanupRemovesOnlyOwnedUnprotectedFiles(t *testing.T) {
 	log := filepath.Join(data, "logs", "server.log.1")
 	write(t, model, []byte("model"))
 	write(t, log, []byte("log"))
-	kept := []string{latest, filepath.Join(data, "cache", "project.txt"), filepath.Join(data, "logs", "server.log"), filepath.Join(data, "logs", "project.log.1")}
-	for _, p := range kept[1:] {
+	kept := []string{filepath.Join(data, "cache", "project.txt"), filepath.Join(data, "logs", "server.log"), filepath.Join(data, "logs", "project.log.1")}
+	for _, p := range kept {
 		write(t, p, []byte("keep"))
 	}
 	oldSize, err := inspectTree(t.Context(), old)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := oldSize + 8
+	latestSize, err := inspectTree(t.Context(), latest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := oldSize + latestSize + 8
 	if physical := s.physical(t.Context()); physical.CleanableBytes != want || physical.LogBytes != 7 {
 		t.Fatalf("incorrect cleanable bytes: %+v", physical)
 	}
@@ -213,7 +217,7 @@ func TestCleanupRemovesOnlyOwnedUnprotectedFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, p := range []string{old, model, log} {
+	for _, p := range []string{old, latest, model, log} {
 		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("%s still exists: %v", p, err)
 		}
@@ -221,6 +225,38 @@ func TestCleanupRemovesOnlyOwnedUnprotectedFiles(t *testing.T) {
 	if result := s.Cleanup(t.Context()); result.RemovedBytes != 0 || result.Error != "" {
 		t.Fatal(result)
 	}
+}
+
+func TestCleanupProtectsBackupsDuringPendingMigrationOrUpdate(t *testing.T) {
+	t.Run("pending_migration", func(t *testing.T) {
+		s, _ := fixture(t, &historyStore{})
+		path := backup(t, s, "active")
+		raw, _ := json.Marshal(map[string]any{"schema": 1, "backup": path})
+		write(t, filepath.Join(s.config.Directory, "migration-state.json"), raw)
+		if physical := s.physical(t.Context()); physical.CleanableBytes != 0 || physical.BackupBytes == 0 {
+			t.Fatalf("pending migration backup should be protected: %+v", physical)
+		}
+		if result := s.Cleanup(t.Context()); result.Error != "" || result.RemovedBytes != 0 {
+			t.Fatalf("cleanup removed protected migration backup: %+v", result)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("active_update", func(t *testing.T) {
+		s, _ := fixture(t, &historyStore{})
+		s.config.Updating = func(context.Context) bool { return true }
+		path := backup(t, s, "latest")
+		if physical := s.physical(t.Context()); physical.CleanableBytes != 0 || physical.BackupBytes == 0 {
+			t.Fatalf("updating backup should be protected: %+v", physical)
+		}
+		if result := s.Cleanup(t.Context()); result.Error != "" || result.RemovedBytes != 0 {
+			t.Fatalf("cleanup removed backup during update: %+v", result)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestCleanupProtectsMigrationAndUnknownFiles(t *testing.T) {

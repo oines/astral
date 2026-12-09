@@ -39,8 +39,8 @@ func (s *Service) Cleanup(ctx context.Context) CleanupResult {
 			continue
 		}
 		if item.Kind == "upgrade_backup" || item.Kind == "temporary" && filepath.Dir(item.Path) == s.config.Directory {
-			all, latest, err := s.backupsProtected()
-			if all || item.Path == latest || err != nil {
+			protected, err := s.backupsProtected()
+			if protected || err != nil {
 				failure = errors.Join(failure, err)
 				continue
 			}
