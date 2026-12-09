@@ -6,6 +6,7 @@ import { useAppStore } from '../stores/app'
 import { useSurfaceStore, type SurfaceSession } from '../stores/surface'
 import { subagentStatus, type SubagentActivity } from '../lib/subagents'
 import { compareEventTime } from '../lib/event-time'
+import { modelDisplayName, modelProviderName, modelUnavailableLabel } from '../lib/model-availability'
 
 const props = defineProps<{ rootID: string; activities: Record<string, SubagentActivity> }>()
 const app = useAppStore()
@@ -30,11 +31,21 @@ const children = computed(() => {
       path.unshift({ id: parent, title: source?.title || t('conversation') })
       if (parent === props.rootID) {
         const activity = latest.get(session.id)
+        const current = app.sessionViews[session.id] ?? session
         const currentStatus = app.sessionViews[session.id]?.status || ('status' in session && typeof session.status === 'string' ? session.status : undefined)
         const status = currentStatus || (activity ? ({ started: 'running', completed: 'idle', failed: 'failed', cancelled: 'idle' }[activity.status]) : undefined)
         const running = ['running', 'compacting', 'stopping', 'queued', 'waiting'].includes(status ?? '') || status === 'needs_attention' && 'run_id' in session && !!session.run_id
         const time = activity?.time || session.updated_at || session.created_at
-        return [{ id: session.id, title: session.title || activity?.name || t('subagent'), path, status, running, time, sequence: activity?.sequence ?? 0 }]
+        const selectionID = 'selection' in current && current.selection && typeof current.selection === 'object' && 'id' in current.selection && typeof current.selection.id === 'string' ? current.selection.id : ''
+        const profileID = ('profile_id' in current && typeof current.profile_id === 'string' && current.profile_id) || selectionID
+        const modelAvailable = 'model_available' in current ? current.model_available : undefined
+        const unavailableReason = 'model_unavailable_reason' in current && typeof current.model_unavailable_reason === 'string' ? current.model_unavailable_reason : undefined
+        const unavailable = modelAvailable === false ? modelUnavailableLabel(unavailableReason, t) : ''
+        const profileName = modelDisplayName(app.models, profileID)
+        const modelLabel = profileName || unavailable
+        const fullModel = profileName ? modelProviderName(app.models, profileID) : ''
+        const modelTitle = fullModel ? (unavailable ? `${fullModel} · ${unavailable}` : fullModel) : (modelLabel || undefined)
+        return [{ id: session.id, title: session.title || activity?.name || t('subagent'), path, status, statusLabel: status ? t(subagentStatus(status)) : t('workspaceUnknownStatus'), modelLabel, modelTitle, running, time, sequence: activity?.sequence ?? 0 }]
       }
       parent = source?.subagent_parent_id || ''
     }
@@ -72,7 +83,19 @@ const groups = computed(() => [
         @click="surface.open({ kind: 'subagent', id: child.id, title: child.title, path: child.path })"
       >
         <Bot aria-hidden="true" />
-        <span><strong>{{ child.title }}</strong><small class="muted">{{ child.status ? t(subagentStatus(child.status)) : t('workspaceUnknownStatus') }}</small></span>
+        <span>
+          <strong>{{ child.title }}</strong>
+          <small class="workspace-agent-meta muted">
+            <span class="workspace-agent-status">{{ child.statusLabel }}</span>
+            <template v-if="child.modelLabel">
+              <span aria-hidden="true">·</span>
+              <span
+                class="workspace-agent-model"
+                :title="child.modelTitle"
+              >{{ child.modelLabel }}</span>
+            </template>
+          </small>
+        </span>
         <ChevronRight aria-hidden="true" />
       </button>
     </section>
@@ -87,5 +110,8 @@ const groups = computed(() => [
 .workspace-agent-row:hover { background: var(--hover); }
 .workspace-agent-row > span { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 4px; }
 .workspace-agent-row strong { font-weight: 500; overflow-wrap: anywhere; }
-.workspace-agent-row > svg { width: 16px; height: 16px; color: var(--muted); }
+.workspace-agent-meta { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 12px; line-height: 16px; }
+.workspace-agent-meta > :not(.workspace-agent-model) { flex-shrink: 0; }
+.workspace-agent-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-agent-row > svg { width: 16px; height: 16px; flex-shrink: 0; color: var(--muted); }
 </style>

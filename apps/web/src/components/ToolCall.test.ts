@@ -8,8 +8,15 @@ import ToolResultImages from './ToolResultImages.vue'
 import type { Entry, ProcessStatus } from '../lib/types'
 import { useImagePreviewStore } from '../stores/image-preview'
 
+const appFixture = vi.hoisted(() => ({
+  computers: [] as Array<{ id: string; name: string }>,
+  models: [] as Array<{ id: string; name: string; provider_name?: string }>,
+  sessions: [] as unknown[],
+  sessionViews: {} as Record<string, unknown>,
+  deletedSessions: new Set<string>(),
+}))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }), createI18n: () => ({ global: { locale: { value: 'en' } } }) }))
-vi.mock('../stores/app', () => ({ useAppStore: () => ({ computers: [], sessions: [], sessionViews: {}, deletedSessions: new Set() }) }))
+vi.mock('../stores/app', () => ({ useAppStore: () => appFixture }))
 vi.mock('@astral/ui', () => ({
   Collapse: defineComponent({ setup(_props, { slots }) { return () => h('div', slots.default?.()) } }),
   useDelayedPending: () => ({ value: false }),
@@ -37,7 +44,7 @@ function entry(id: string, sequence: number, finished = true): Entry {
   return { id, sequence, version: sequence, session_id: 'session', time: '', kind: finished ? 'tool_result' : 'tool_started', tool: { invocation: { session_id: 'session', run_id: 'run', turn_id: 'turn', assistant_id: 'assistant', execution_id: 'exec', call: { id: 'call', name: 'exec_command', arguments: { cmd: 'pwd' } } }, ...(finished ? { result: { outcome: 'succeeded' } } : {}) } }
 }
 let dispose: (() => void) | undefined
-afterEach(() => { dispose?.(); setActivePinia(undefined); vi.useRealTimers() })
+afterEach(() => { dispose?.(); setActivePinia(undefined); vi.useRealTimers(); appFixture.models = [] })
 function mount(initial: Entry, extra: { live?: { name: string; started: boolean; ended: boolean; text: string }; process?: ProcessStatus } = {}) {
   vi.useFakeTimers()
   const pinia = createPinia()
@@ -232,15 +239,33 @@ describe('semantic tool details in root and readonly child transcripts', () => {
   })
 
   it('renders spawn_agent semantically without dumping JSON', async () => {
+    appFixture.models = [{ id: 'model_abc', name: 'DeepSeek V4.1 Flash 1017', provider_name: 'OpenCode Go' }]
     const spawn = entry('spawn-1', 3)
-    const response = { session_id: 'child-1', name: 'Researcher', selection: { id: 'gpt-5' } }
+    const response = { session_id: 'child-1', name: 'Researcher', selection: { id: 'model_abc' } }
     spawn.tool!.invocation.call = { id: 'sp', name: 'spawn_agent', arguments: { name: 'Researcher', task: 'Inspect logs', inherit_context: true } }
     spawn.tool!.result = { outcome: 'succeeded', details: response, content: [{ type: 'text', text: JSON.stringify(response) }] }
     const html = await renderDetails(spawn)
     expect(html).toContain('Researcher')
     expect(html).toContain('Inspect logs')
     expect(html).toContain('toolSpawnInherit')
+    expect(html).toContain('OpenCode Go / DeepSeek V4.1 Flash 1017')
+    expect(html).not.toContain('model_abc')
     expect(html).not.toContain('{&quot;session_id&quot;')
+  })
+
+  it('formats provider and model name in agent_control details and falls back to raw ID when deleted', async () => {
+    appFixture.models = [{ id: 'model_abc', name: 'GPT-5', provider_name: 'OpenAI Codex' }]
+    const control = entry('control-model', 3)
+    control.tool!.invocation.call = { id: 'control', name: 'agent_control', arguments: { agent_id: 'child', model: 'model_abc' } }
+    const response = [
+      { session_id: 'child', name: 'Research', status: 'running', selection: { id: 'model_abc' } },
+      { session_id: 'old-child', name: 'Legacy', status: 'idle', selection: { id: 'model_removed' } },
+    ]
+    control.tool!.result = { outcome: 'succeeded', details: response, content: [{ type: 'text', text: JSON.stringify(response) }] }
+    const html = await renderDetails(control)
+    expect(html).toContain('OpenAI Codex / GPT-5')
+    expect(html).not.toContain('model_abc')
+    expect(html).toContain('model_removed')
   })
 
   it('renders inline diff for edit_file patches without dumping fallback text', async () => {
