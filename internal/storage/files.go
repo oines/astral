@@ -63,29 +63,22 @@ func safeDirectory(path string) bool {
 	return err == nil && absErr == nil && actual == abs
 }
 
-// A recovery record with an unknown shape protects all backups. Multiple servers
-// may share the backup parent; each manifest must identify this data directory.
-func (s *Service) backupsProtected() (all bool, latest string, err error) {
-	for _, name := range []string{"migration-state.json", "last-upgrade.json"} {
-		raw, readErr := os.ReadFile(filepath.Join(s.config.Directory, name))
-		if errors.Is(readErr, os.ErrNotExist) {
-			continue
-		}
-		if name == "migration-state.json" {
-			all = true
-		}
-		var record struct {
-			Schema int
-			Backup string
-		}
-		if readErr != nil || json.Unmarshal(raw, &record) != nil || record.Schema != 1 || !filepath.IsAbs(record.Backup) {
-			return true, "", fmt.Errorf("cannot validate %s; upgrade backups are protected", name)
-		}
-		if name == "last-upgrade.json" {
-			latest = filepath.Clean(record.Backup)
-		}
+// A pending or unreadable recovery journal protects all upgrade backups.
+// Completed upgrades remove migration-state.json so their backups can be
+// cleaned up explicitly at any time.
+func (s *Service) backupsProtected() (bool, error) {
+	raw, readErr := os.ReadFile(filepath.Join(s.config.Directory, "migration-state.json"))
+	if errors.Is(readErr, os.ErrNotExist) {
+		return false, nil
 	}
-	return
+	var record struct {
+		Schema int
+		Backup string
+	}
+	if readErr != nil || json.Unmarshal(raw, &record) != nil || record.Schema != 1 || !filepath.IsAbs(record.Backup) {
+		return true, fmt.Errorf("cannot validate migration-state.json; upgrade backups are protected")
+	}
+	return true, nil
 }
 
 func (s *Service) ownsBackup(path string) bool {
@@ -110,7 +103,7 @@ func (s *Service) candidates(ctx context.Context, updating bool) (items []candid
 	if !safeDirectory(data) {
 		return nil, errors.New("data directory contains a symlink or is unavailable")
 	}
-	migrationPending, latest, result := s.backupsProtected()
+	migrationPending, result := s.backupsProtected()
 	add := func(path, kind string, protected bool) {
 		size, err := inspectTree(ctx, path)
 		if err != nil {
@@ -140,7 +133,7 @@ func (s *Service) candidates(ctx context.Context, updating bool) (items []candid
 	for _, entry := range entriesIn(parent) {
 		path := filepath.Join(parent, entry.Name())
 		if entry.IsDir() && s.ownsBackup(path) {
-			add(path, "upgrade_backup", migrationPending || path == latest)
+			add(path, "upgrade_backup", migrationPending)
 		}
 	}
 	for _, dir := range []string{data, filepath.Join(data, "cache"), filepath.Join(data, "logs")} {
