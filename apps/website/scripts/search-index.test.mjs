@@ -13,13 +13,13 @@ const fragments = new URL('../dist/pagefind/fragment/', import.meta.url);
 
 for (const [language, cases] of [
   ['zh-cn', [
-    ['/zh-cn/docs/hosting/build-from-source/', ['源码', '构建', '从源码构建', '源', '码', '构', '建', 'pnpm', 'GOWORK']],
+    ['/zh-cn/docs/hosting/server/', ['部署', '服务器', 'systemd', 'Caddy']],
     ['/zh-cn/docs/computers/connect/', ['电脑']],
     ['/zh-cn/docs/chat/overview/', ['聊天']],
     ['/zh-cn/docs/usage/files/', ['文件']],
   ]],
   ['en', [
-    ['/docs/hosting/build-from-source/', ['Build from source', 'pnpm', 'GOWORK']],
+    ['/docs/hosting/server/', ['Run a Server', 'systemd', 'Caddy']],
     ['/docs/chat/telegram/', ['Telegram']],
   ]],
 ]) {
@@ -46,8 +46,8 @@ for (const [language, cases] of [
         const pages = results.get(query);
         assert.ok(pages.some((page) => page.route === route), `Missing ${route} for ${JSON.stringify(query)}`);
         for (const page of pages) assert.ok(!page.title.includes('\u200B'), 'Display titles must remain unsegmented.');
-        if (language === 'zh-cn' && route.endsWith('/build-from-source/')) {
-          assert.equal(pages.find((page) => page.route === route).title, '从源码构建');
+        if (language === 'zh-cn' && route.endsWith('/hosting/server/')) {
+          assert.equal(pages.find((page) => page.route === route).title, '部署与运行 Server');
         }
       }
     }

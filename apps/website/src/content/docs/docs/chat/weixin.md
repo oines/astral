@@ -1,32 +1,22 @@
 ---
-title: "Connect Weixin"
-description: "Understand Weixin authorization, private-chat setup, and expired logins."
+title: "Connect WeChat"
+description: "Link WeChat via QR code authorization for private chats with a Bot."
 ---
 
-Weixin currently supports **private chats**, not groups. Astral uses ClawBot / iLink QR authorization without a separate OpenClaw installation. Whether an account receives authorization is determined by Weixin.
+WeChat currently supports **private chats only** (groups are not supported). Astral connects directly via ClawBot / iLink QR authorization without installing OpenClaw; account eligibility is determined by WeChat's service.
 
-First [configure Astral's model and computer](/docs/start/first-steps/), then connect at **Settings → Bots → your Bot → Connect a platform → Weixin**. Follow the prompts in Weixin and Astral to confirm authorization or enter a verification code when required.
+## Connect and add a chat
 
-## Receive a message before adding the chat
+1. Open **Settings → Bots → your Bot → Connect platform → WeChat**, scan the QR code in WeChat, and confirm any verification prompt.
+2. Have the person who will chat with the Bot send it a first message (such as “hi”) so Astral receives their contact info. You cannot manually add a WeChat ID that has never messaged the Bot.
+3. Add the discovered chat under **Connected chats** and bind it to a session.
+4. Send a fresh message in WeChat to confirm the Bot replies.
 
-Have the person who will use the Bot send it a Weixin message, such as “Hello.” Astral needs that incoming message to obtain the contact context required to reply.
+## Capabilities and limits
 
-Then select and add the private chat under the account's **Connected chats** in Astral. Use a new conversation for a first test; an existing conversation continues its earlier work context. Entering a Weixin username or arbitrary identifier does not make someone reachable if they have never messaged this Bot.
+- Supports text, images, files, videos, and supported voice messages. Text and attachments may arrive as separate messages; sizes and formats follow WeChat limits.
+- Outbound quoted replies, message edits, and read receipts are not currently supported.
 
-After adding the chat, **send a new message** in Weixin:
+## Expired login or error `-14`
 
-> Please reply in this Weixin chat with “Connection successful” and tell me which computer you are using.
-
-Check processing in Astral and the actual reply in Weixin. The earlier discovery message does not run as a task after the chat is added.
-
-## Text and attachments
-
-You can send text, images, files, video, and voice content supported by the platform. Say “send it back to this Weixin chat” when you want a result delivered; working notes in Astral are not all forwarded.
-
-Text and files may be sent separately. Test with a small file once the first reply works. File formats and sizes depend on Weixin. Outgoing quoted replies, editing, and read receipts are not currently supported.
-
-## Expired login or missing messages
-
-If login expires or error `-14` appears, choose **Authorize again** on the existing account. Authorize the same Bot identity to retain the account relationship; create a new account connection for a different identity.
-
-If connected but silent, check that the account is enabled and the private chat is added, then ask the person to send a new message. Existing chats continue in their original conversations after restarting Astral; you do not need to remove and add them again. If Astral processed the task but no result arrived, inspect send errors in its conversation. Check Weixin before repeating a send with an uncertain outcome.
+When authorization expires or returns `-14`, click **Re-authorize with QR code** on the existing account using the same Bot identity to preserve existing chats (create a new account connection if switching to a different identity). Connected chats stay bound across Astral restarts.

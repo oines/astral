@@ -1,71 +1,45 @@
 ---
 title: "Models and web search"
-description: "Connect a model provider, pick or add models, adjust reasoning, and optionally enable web search."
+description: "Connect model providers, manage model catalogs and reasoning options, and set up web search."
 ---
 
-A Bot needs a connected model provider before it can run tasks. The Model step during first-time setup uses the exact same screen as **Settings → Models**.
+Model providers and web search are managed globally and then chosen per Bot. Every model and search request is sent from the **Astral Server host**—if you run a local or private model server, that host must be able to reach it.
 
-## 1. Add a model provider
+## Add a model provider
 
 Go to **Settings → Models → Add** and choose a preset or **Custom provider**:
 
-| Connection type | What to enter |
-| --- | --- |
-| **API key** | Create an API key in the provider's developer console and paste it in (match the region if prompted). **Import models after saving** is checked by default. |
-| **Continue to sign in / Connect account** | Complete browser authorization to load the account's model catalog automatically. |
-| **Custom provider** | Enter the Base URL, protocol, and any required key. Configure extra headers or reasoning mappings only if the service docs require them. |
+- **API key:** Paste the key from your provider's developer console (matching the right region if applicable). **Import models automatically** is enabled by default.
+- **Account login:** Providers supporting OAuth or account sign-in authorize in the browser and load their model catalog automatically.
+- **Custom provider:** Enter the Base URL, API protocol, and key. Only fill custom headers or reasoning overrides when your provider requires them.
 
-:::note[Where requests originate]
-Model requests are sent by **Astral Server** (your computer on Desktop, or the server host on standalone deployments). Custom or self-hosted endpoints must be reachable from that machine.
-:::
+## Manage models and options
 
-### Missing the model you want?
+- **Refresh catalog:** Syncs the latest models from the provider. New models are added, removed ones are dropped, and manual overrides on existing models are preserved.
+- **Add a model manually:** If a provider has no catalog, click **Add model** and enter the exact API model ID. Fill in **Context window** and **Max output tokens** from the model's documentation if prompted.
+- **Disable vs. delete:** Disable a model or provider to pause it while keeping its place in Bot priority lists (it will be skipped automatically). Deleting a model or provider breaks existing Bot references permanently—even if you later recreate one with the same name.
 
-Try **Refresh model catalog** first. If the provider doesn't expose a catalog—or you need a manual entry—click **Add model** and enter the exact **full model ID** used by the API (not just its marketing name).
+### Images and reasoning
 
-If limits are missing, fill them from the provider's docs for that exact model:
-- **Context window:** total tokens a request can hold (conversation, files, and output).
-- **Maximum output tokens:** maximum tokens in a single response.
+- If a model is marked as not supporting images, Astral substitutes a text placeholder so text turns still work while keeping original images in history for vision-capable models.
+- Reasoning defaults to the model's setting and can be tuned per model, per row in a Bot's priority list, or per session.
 
-## 2. Choose models for a Bot or session
+## Configure web search (optional)
 
-- **First-time setup:** select the model you just configured and move on to choosing a computer.
-- **Everyday use:** order preferred and fallback models in **Settings → Bots → your Bot → Basic settings → Model priority**, or pick a model directly in a session's input area (see [model recovery](/docs/usage/bots/#keep-work-moving-when-a-model-is-unavailable)).
+Web search is separate from model providers:
 
-Test credentials, quota, and tool calling together with a quick read-only prompt:
+1. Go to **Settings → Web search** and add your search provider key or self-hosted URL.
+2. Save and run a quick test to verify results come back.
+3. Open your Bot's **Basic settings** and select that search provider to enable it.
 
-> Read the current working directory and list its filenames without changing anything. Tell me which computer and directory you used.
+Deleting a global search provider disables web search for Bots referencing it without affecting session history.
 
-:::tip[Image support and reasoning levels]
-- Models marked as not supporting images replace images with text markers so text work continues; original images stay in history and work again if you switch to a vision-capable model.
-- Start with **Inherit model default** for reasoning, then tune per model or per session once basic tasks work (**API default** defers to the provider's own default). When you change only the reasoning level or budget in a session, Astral can reuse the provider’s last token count and estimate just the new content. After an upgrade, Astral may estimate older history until the provider reports fresh usage.
-:::
-
-## 3. Add web search (optional)
-
-Web search is configured separately from model providers (your model API key does not automatically power search).
-
-1. Go to **Settings → Web search** and add a provider key or self-hosted address (must be reachable from the Server machine).
-2. Run a quick test query (e.g., `Astral GitHub`) to confirm titles and links return.
-3. Select that connection in the target Bot's **Basic settings** to activate it.
-
-## Troubleshooting
+## Common connection issues
 
 | Symptom | What to check |
 | --- | --- |
-| Provider saved, but setup won't advance | Enable at least one model, complete required limits, and select it in the setup step. |
-| Invalid key or permission denied | Verify the key matches the provider and region and that your account has access; re-authorize for account sign-in connections. |
-| Quota or rate-limit errors | Check provider limits, or add backup providers to the Bot's priority list. |
-| Timeout or unreachable address | Check network access and Base URL from the **Server machine** (working in your browser does not prove Server reachability). |
-| Text works, tool calls fail | Verify the model and selected API protocol support tool use. |
-| Search test passes, but Bot can't search | Make sure the search connection is selected in that Bot's **Basic settings**. |
-
-<details class="astral-doc-details">
-<summary>Subagent model overrides, catalog refreshes, disabling vs. deleting, and group models</summary>
-
-- **How session model switches affect subagents:** Picking a model or reasoning level in the main session input bar updates all existing subagents (including deeper levels and individually assigned ones). In-flight requests finish with their previous settings; other sessions and ordinary forks stay independent. You can also ask the Bot to change the model for one named subagent without affecting its descendants or starting a new turn.
-- **Refreshing the catalog:** Syncs Astral's list with the provider—adding new entries and removing absent ones (including manual entries) while keeping edits on retained models. Failed fetches keep the old list; a valid empty catalog clears it. Codex and GitHub Copilot catalogs come from the signed-in account.
-- **Disable vs. delete:** Disable a model or connection to pause it without breaking priority lists (entries are skipped until re-enabled). Deleting and recreating a model with the same name creates a new identity—replace missing entries explicitly in priority lists. Session history is always preserved.
-- **Group participation model:** When [proactive group participation](/docs/chat/groups/) is on, deciding whether to wake an idle Bot uses the session's active model by default, or a separate model chosen in Bot settings (that model only decides whether to start, not how to execute the task).
-
-</details>
+| Invalid key or permission error | Verify the API key, region, and model entitlement; re-authorize OAuth accounts if needed. |
+| Timeout or unreachable URL | Verify connectivity from the **Astral host**, not just your browser. |
+| Text works, tool calls fail | Confirm the selected model and protocol support tool use. |
+| Quota exhausted or rate limits | Check provider billing or add backups to the Bot's [Model priority](/docs/usage/bots/#model-priority-and-fallback). |
+| Search test passes, Bot cannot search | Confirm the search provider is selected in that Bot's **Basic settings**. |

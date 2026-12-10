@@ -1,42 +1,63 @@
 ---
-title: "Astral 能帮你做什么"
-description: "让 AI 助手直接操作你的电脑，处理文件、调用工具，并在需要时接入你的聊天软件。"
+title: "认识 Astral"
+description: "Astral 是什么、三个核心概念，以及桌面版和 Server 怎么选。"
 ---
 
-Astral 是一个能直接使用电脑的开源个人 AI 助手。你像给同事交代事情一样说明目标，它可以读文件、跑命令、生成文档或修改代码，然后把结果交给你。
+Astral 是一个直接操作你电脑的开源个人 AI 助手。你可以用自己的笔记本、台式机、Linux 服务器或 Docker 容器给它当工作环境，也可以把它接进 Telegram、QQ、微信或飞书，在手机上派活、收结果。
 
-常见用法包括：
+## 三个基本概念
 
-- **整理资料**：读取会议记录或零散文档，提炼待办、负责人与结论并另存为文件。
-- **处理数据**：检查多份表格里的缺失项或异常值，生成汇总报告。
-- **操作代码与环境**：读懂本地项目、修改代码、跑测试、查日志，直接用上你电脑里已有的命令行工具和脚本。
-- **跨电脑与聊天协作**：在同一次对话里串联笔记本、台式机和服务器；或者直接在微信、QQ、飞书、Telegram 里发任务并收结果。
+- **Bot**：你配置好的助手，有自己的人格说明、模型列表、电脑权限和聊天账号。默认自带一个 **Astral** Bot；只有当你需要把私人工作和公开群聊彻底隔离，或者做不同分工时，才需要新建 Bot。
+- **会话（Session）**：围绕一件事展开的连续对话。一个会话里可以随时切换不同的电脑，历史和上下文都连在一起。
+- **电脑（Computer）**：实际存文件、跑命令的机器——可以是当前本机、其他电脑，也可以是 Docker 容器。文件始终留在它原本所在的电脑上，不会自动同步。
 
-## 5 分钟跑通第一次任务
+## 它是怎么工作的
 
-1. **[下载并安装桌面版](/zh-cn/docs/start/get-astral/)**：第一次体验推荐直接装桌面版，内置本地服务，打开就能配置。
-2. **[准备模型并选定电脑](/zh-cn/docs/start/first-steps/)**：连上你已有的模型服务（API Key 或账号登录），再选中要让它使用的电脑。
-3. **发一个容易核对的小任务**：比如列出某个文件夹的文件或整理一份文档副本，确认执行过程和结果符合预期。
+<figure class="astral-diagram" data-pagefind-ignore>
+  <svg viewBox="0 0 720 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Astral 工作方式示意图：入口连接到 Astral，由 Bot 在已授权的电脑或容器中执行任务，并调用你连接的模型服务">
+    <defs>
+      <marker id="astral-arr-zh" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 1 2 L 8 5 L 1 8" fill="none" stroke="var(--subtle)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+      </marker>
+    </defs>
+    <text x="108" y="22" text-anchor="middle" fill="var(--muted)" font-size="11.5">入口</text>
+    <text x="360" y="22" text-anchor="middle" fill="var(--muted)" font-size="11.5">Astral</text>
+    <text x="612" y="22" text-anchor="middle" fill="var(--muted)" font-size="11.5">执行与文件位置</text>
+    <rect x="20" y="38" width="176" height="54" rx="7" fill="var(--page)" stroke="var(--line)" />
+    <text x="108" y="61" text-anchor="middle" fill="var(--ink)" font-size="13" font-weight="500">桌面版 / 浏览器</text>
+    <text x="108" y="80" text-anchor="middle" fill="var(--muted)" font-size="11">对话、看过程与文件</text>
+    <rect x="20" y="108" width="176" height="54" rx="7" fill="var(--page)" stroke="var(--line)" />
+    <text x="108" y="131" text-anchor="middle" fill="var(--ink)" font-size="13" font-weight="500">聊天软件</text>
+    <text x="108" y="150" text-anchor="middle" fill="var(--muted)" font-size="11">Telegram · QQ · 微信 · 飞书</text>
+    <rect x="256" y="46" width="208" height="108" rx="8" fill="var(--surface)" stroke="var(--subtle)" />
+    <text x="360" y="77" text-anchor="middle" fill="var(--ink)" font-size="14" font-weight="600">Astral</text>
+    <text x="360" y="97" text-anchor="middle" fill="var(--muted)" font-size="11.5">桌面版 或 Linux Server</text>
+    <line x1="278" y1="112" x2="442" y2="112" stroke="var(--line)" />
+    <text x="360" y="133" text-anchor="middle" fill="var(--muted)" font-size="11">Bot · 会话 · 权限 · 定时与唤醒</text>
+    <rect x="524" y="34" width="176" height="40" rx="7" fill="var(--page)" stroke="var(--line)" />
+    <text x="612" y="59" text-anchor="middle" fill="var(--ink)" font-size="12.5" font-weight="500">安装所在主机</text>
+    <rect x="524" y="84" width="176" height="40" rx="7" fill="var(--page)" stroke="var(--line)" />
+    <text x="612" y="109" text-anchor="middle" fill="var(--ink)" font-size="12.5" font-weight="500">其他已连接电脑</text>
+    <rect x="524" y="134" width="176" height="40" rx="7" fill="var(--page)" stroke="var(--line)" />
+    <text x="612" y="159" text-anchor="middle" fill="var(--ink)" font-size="12.5" font-weight="500">Docker 容器</text>
+    <rect x="236" y="194" width="248" height="42" rx="7" fill="var(--page)" stroke="var(--line)" stroke-dasharray="4 3" />
+    <text x="360" y="213" text-anchor="middle" fill="var(--ink)" font-size="12.5" font-weight="500">你的模型服务</text>
+    <text x="360" y="228" text-anchor="middle" fill="var(--muted)" font-size="10.5">API Key · 账号登录 · 自定义接口</text>
+    <path d="M 196 65 L 250 86" fill="none" stroke="var(--subtle)" stroke-width="1.25" marker-end="url(#astral-arr-zh)" />
+    <path d="M 196 135 L 250 116" fill="none" stroke="var(--subtle)" stroke-width="1.25" marker-end="url(#astral-arr-zh)" />
+    <path d="M 464 82 L 518 56" fill="none" stroke="var(--subtle)" stroke-width="1.25" marker-end="url(#astral-arr-zh)" />
+    <path d="M 464 104 L 518 104" fill="none" stroke="var(--subtle)" stroke-width="1.25" marker-end="url(#astral-arr-zh)" />
+    <path d="M 464 126 L 518 152" fill="none" stroke="var(--subtle)" stroke-width="1.25" marker-end="url(#astral-arr-zh)" />
+    <path d="M 360 154 L 360 189" fill="none" stroke="var(--subtle)" stroke-width="1.25" stroke-dasharray="3 3" marker-end="url(#astral-arr-zh)" />
+  </svg>
+  <figcaption>无论从桌面端、浏览器还是聊天软件发任务，请求都由 Astral 调度到对应电脑或容器执行；模型请求由 Astral 所在主机直接发往你配置的模型服务。</figcaption>
+</figure>
 
-:::note[模型需要自行连接]
-Astral 提供 Agent 运行环境，不自带模型额度。你需要准备一个可用的模型服务账号，具体方式见[准备模型账号](/zh-cn/docs/start/first-steps/#准备一个模型账号)。
-:::
+Astral 不自带模型额度，你需要连上自己已有的模型服务（API Key、支持的账号登录或自建兼容服务）。
 
-## 先记住 3 个核心概念
+## 选桌面版还是 Server
 
-| 概念 | 是什么 | 什么时候需要关心 |
-| --- | --- | --- |
-| **Bot** | 你配置好的助手，有自己的性格、模型列表、电脑权限和聊天账号。 | 首次启动已自带默认的 **Astral** Bot。需要把私人工作和公开群聊彻底隔离时，再[新建其他 Bot](/zh-cn/docs/usage/bots/)。 |
-| **会话（Session）** | 你和 Bot 围绕一件事展开的连续对话，可跨多台电脑协作。 | 同一件事接着聊；换毫不相关的话题时新建一个会话即可。 |
-| **电脑（Computer）** | 真正存放文件、运行命令的机器——可以是本机、其他电脑或 Docker 容器。 | 桌面版默认用本机；需要操作其他机器时再[连接另一台电脑](/zh-cn/docs/computers/connect/)。 |
+- **先在自己电脑上用**：装[桌面版](/zh-cn/docs/start/get-astral/)。自带本地服务，不用配登录账号，打开直接引导配置。合上电脑或退出应用后，定时任务和聊天连接会暂停。
+- **需要 24 小时在线、随时用手机或浏览器访问**：把 [Server 部署到 Linux 服务器](/zh-cn/docs/hosting/server/)。浏览器只负责显示界面，任务默认跑在服务器上；想顺手操作笔记本，再把笔记本[连接进来](/zh-cn/docs/computers/connect/)即可。
 
-## 下一步怎么玩
-
-- **处理手头资料**：看[文件与结果](/zh-cn/docs/usage/files/)，上传文件或直接指定电脑路径。
-- **把常用事自动化**：看[计划任务与事件唤醒](/zh-cn/docs/usage/schedules/)，定时汇总或由本机程序触发。
-- **在手机和群里发任务**：看[接入聊天](/zh-cn/docs/chat/overview/)，接入 Telegram、QQ、微信或飞书。
-- **让助手 24 小时在线**：看[选桌面版还是 Server](/zh-cn/docs/hosting/architecture/)，部署到长期运行的 Linux 服务器。
-
-:::caution[使用真实文件前]
-授权一台电脑后，Bot 可以按系统账号权限读写文件与执行命令。第一次尝试请先用资料副本；涉及敏感文件或共享群聊，先读[权限与隐私](/zh-cn/docs/start/safe-use/)。
-:::
+装好后跟着[首次配置](/zh-cn/docs/start/first-steps/)连上模型和电脑就能用。如果你打算把 Bot 放进公开群聊，先读[权限与隐私](/zh-cn/docs/start/safe-use/)。

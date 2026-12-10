@@ -1,55 +1,42 @@
 ---
 title: "Run a Server"
-description: "Install Astral Server on Linux with one command, create an admin login, and optionally serve it over HTTPS."
+description: "Deploy Astral Server on an always-on Linux host, configure HTTPS reverse proxy access, and manage the service."
 ---
 
-Deploy Astral on an always-on Linux server so you can open it from any browser and keep chat integrations and schedules running while your laptop is closed.
+Running Astral Server on an always-on Linux host lets you open it from any browser even when your laptop is closed, keeping chat platforms and schedules online around the clock.
 
 ## Prerequisites
 
-- A systemd-based Linux server (`x86_64` or `ARM64`) with `bash`, `curl`, `python3`, `sha256sum`, `flock`, `systemctl`, and `loginctl`.
-- Sign in over SSH as the OS user that will run Astral (an ordinary user is recommended; running as `root` gives Bot commands on the host root privileges).
+- A Linux (`x86_64` or `ARM64`) host using `systemd`, with `bash`, `curl`, `python3`, `sha256sum`, `flock`, `systemctl`, and `loginctl`.
+- Sign in over SSH as the OS user you want Astral to run under (a normal user is recommended; running as `root` gives Bots root permissions on that machine).
 
-## 1. Run the installer
+## 1. Install with one command
 
-Run this **in the server's terminal** (if GitHub is unreachable, see [the proxy command](#when-github-is-unreachable) below):
+Run on the server (see [When GitHub is unreachable](#when-github-is-unreachable) if you need a proxy mirror):
 
 ```sh
 curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
   https://github.com/oines/astral/releases/latest/download/install-server.sh | bash
 ```
 
-## 2. Create your web sign-in account
+Enter a web admin username and password when prompted (separate from your SSH password; see [Recover when locked out](/docs/hosting/security/#recover-when-locked-out) if forgotten). Once you see `Astral Server … is ready`, the background service is running with auto-start enabled and you can close SSH.
 
-Follow the prompt to set an Astral administrator username and password (separate from your SSH credentials). Once you see `Astral Server … is ready`, the service is running and enabled at boot—you can close SSH (if you ever forget the password, [reset it on the server](/docs/hosting/security/#recover-account-access)).
+Open `http://<server-ip>:4545` in your browser to sign in, then complete [First-time setup](/docs/start/first-steps/).
 
-## 3. Open Astral in your browser
+## 2. Manage, upgrade, and uninstall
 
-Visit `http://SERVER_IP:4545` (or the address printed by the installer), sign in, and follow [Your first task](/docs/start/first-steps/).
-
-:::note[The local computer here is the server]
-Selecting the Astral host targets this Linux server. To work on files on your laptop, [connect your laptop](/docs/computers/connect/) separately. If the page won't open, check [Troubleshooting](/docs/hosting/troubleshooting/#the-page-will-not-open-or-sign-in-fails).
-:::
-
-## Manage the background service
-
-Run on the server as **the same OS user used for installation** (stopping or restarting interrupts active tasks):
+Run as the **same OS user** that installed Astral:
 
 | Action | Command |
 | --- | --- |
 | Status / logs | `systemctl --user status astral-server.service` / `journalctl --user -u astral-server.service` |
 | Start / stop / restart | `systemctl --user start\|stop\|restart astral-server.service` |
-| Boot startup on / off | `systemctl --user enable\|disable astral-server.service` |
+| Auto-start on boot | `systemctl --user enable\|disable astral-server.service` |
 
-If you see `Failed to connect to bus`, check [Cannot connect to the user service manager](/docs/hosting/troubleshooting/#cannot-connect-to-the-user-service-manager).
+If `systemctl --user` prints `Failed to connect to bus`, see [User service manager connection failed](/docs/hosting/troubleshooting/#user-service-manager-connection-failed).
 
-## Update
-
-Stop or finish active tasks, then open **Settings → About & diagnostics** and click **Update and restart**—or rerun the install command above under the same OS user (keep `--root` if customized). Accounts, sessions, computer identities, and settings are preserved; see [Updates and backups](/docs/hosting/maintenance/).
-
-## Uninstall the background service
-
-After stopping active tasks, run as the original OS user (append `--root /original/path` if customized):
+- **Upgrade:** Wait for active tasks to finish, then click **Update and restart** under **Settings → About & diagnostics**, or re-run the install command as the same user (pass the original `--root` if customized). Accounts, sessions, and computers are preserved.
+- **Uninstall:** Stop active tasks and run as the original user (removes only the program and service; all data, sessions, and work files stay intact):
 
 ```sh
 curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
@@ -57,13 +44,9 @@ curl --fail --silent --show-error --location --proto '=https' --proto-redir '=ht
 bash install-server.sh --uninstall
 ```
 
-:::note[Your data stays safe]
-Uninstalling stops the service and cleans up binaries—**your account, sessions, files, settings, and backups remain** for reinstallation. Docker containers and account-wide lingering are untouched; review [what to back up](/docs/hosting/maintenance/#what-to-back-up) before deleting data manually.
-:::
-
 ## Use an HTTPS reverse proxy
 
-For public internet access (and Passkeys), place Caddy, Nginx, or another HTTPS proxy in front of Astral's default HTTP port `4545`. With [Caddy](https://caddyserver.com/docs/install), point your domain at the server, open ports `80`/`443`, and add to `/etc/caddy/Caddyfile`:
+For public access, put Astral behind a domain with HTTPS (Passkey sign-in also requires real HTTPS). With [Caddy](https://caddyserver.com/docs/install), point your domain's DNS to the server, open ports `80`/`443`, and add to `/etc/caddy/Caddyfile`:
 
 ```text title="Caddyfile"
 astral.example.com {
@@ -71,22 +54,31 @@ astral.example.com {
 }
 ```
 
-Reload Caddy (see [Caddy's service docs](https://caddyserver.com/docs/running#using-the-service)):
+Reload Caddy:
 
 ```sh
 sudo systemctl reload caddy
 ```
 
-Fresh installs need no domain registration; if hostname restriction is on, [allow the domain first](/docs/hosting/security/#hostname-restriction). If the proxy runs on another host, configure [trusted proxies](/docs/hosting/server-options/#a-proxy-on-another-machine).
+If the reverse proxy runs on a different machine, pass `--trusted-proxy <IP-or-CIDR>` (or `ASTRAL_TRUSTED_PROXIES`) to Astral and configure the proxy to preserve `Host`, support WebSockets, and stream SSE without buffering. If hostname restriction is enabled, [allow the domain](/docs/hosting/security/#hostname-restriction) first.
+
+## Common installer options
+
+Download `install-server.sh` first, then pass options as needed:
+
+- **Custom port or loopback only:** `bash install-server.sh --listen 127.0.0.1:4545` (or `--listen 0.0.0.0:4546`)
+- **Custom install & data root:** `bash install-server.sh --root /srv/my-astral` (pass the same `--root` on future upgrades and uninstalls)
+- **Disable direct remote web access:** `bash install-server.sh --allow-remote-management=false` (local reverse proxies, SSH forwarding, and computers still work)
+- **Custom systemd overrides:** Use `systemctl --user edit astral-server.service` so upgrades do not overwrite your overrides.
+
+There is currently no official Docker image for Astral Server; the Ubuntu image mentioned in the docs is only for [Container computers](/docs/computers/containers/).
 
 ## When GitHub is unreachable
 
-Use the third-party [GH-Proxy service](https://gh-proxy.com/en/docs/github-accelerator/) to proxy both the installer and release downloads (checksums are still verified; clear later with `--github-proxy ''`):
+Use the third-party [GH-Proxy](https://gh-proxy.com/en/docs/github-accelerator/) mirror for the installer and release downloads (checksums are still verified; pass `--github-proxy ''` later to return to direct downloads):
 
 ```sh
 curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
   https://gh-proxy.org/https://github.com/oines/astral/releases/latest/download/install-server.sh \
   | bash -s -- --github-proxy https://gh-proxy.org/
 ```
-
-For unattended installs, custom ports/directories, or foreground runs, see [Server options](/docs/hosting/server-options/). For container computers, see [Containers](/docs/computers/containers/).

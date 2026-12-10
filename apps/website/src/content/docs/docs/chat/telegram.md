@@ -1,70 +1,50 @@
 ---
 title: "Connect Telegram"
-description: "Create a Telegram bot, connect a private chat or group, and receive your first reply."
+description: "Create a Telegram bot, find its Chat ID, and connect private chats, groups, or forum topics."
 ---
 
-You need a **Telegram bot that you manage**. It is the account you talk to in Telegram; your Astral Bot provides its model, computers, and work context. Start with one chat, then add group and file workflows as needed.
+The host running Astral must be able to reach the Telegram API (phone access alone is not enough).
 
-Complete Astral's [First-time setup](/docs/start/first-steps/) first. The computer or server running Astral must be able to reach the Telegram API. Being able to open Telegram on your phone is not enough.
+## 1. Create a bot and copy the token
 
-## 1. Create a bot and copy its token
+1. Open [@BotFather](https://t.me/BotFather) in Telegram, send `/newbot`, and set a display name and username.
+2. Copy the **Bot Token** it returns.
 
-1. Open the official [@BotFather](https://t.me/BotFather) in Telegram and send `/newbot`.
-2. Follow the prompts to choose a name and username. Keep the username so you can find the bot later.
-3. Copy the **Bot Token** returned by BotFather. It authorizes Astral to use this bot. Put it only in the connection form, not in a group message.
+If you reuse an existing bot, stop any other service polling it and remove any configured webhook—Astral uses long polling, and an active webhook blocks it.
 
-You can use an existing bot and its token. See [Telegram's creation instructions](https://core.telegram.org/bots/features#creating-a-new-bot). If another service is receiving its messages, stop that receiver first. Remove any webhook configured by the old service as well: Astral uses long polling, and an active webhook blocks connection.
+## 2. Connect the account in Astral
 
-## 2. Connect the account
+Go to **Settings → Bots → your Bot → Connect platform → Telegram**, paste the Bot Token (leave the default API URL), and connect. Then open a DM with the bot or add it to your target group.
 
-Use the token at **Settings → Bots → your Bot → Connect a platform → Telegram**, normally keeping the default server address. Then open the bot's private chat in Telegram or add it to the target group.
+## 3. Find the Chat ID and add the chat
 
-## Find the Chat ID
+You do not need to dig into Telegram internals—send this command directly in the target chat:
 
-The Chat ID tells Astral which chat you want to connect. You can get it in the chat itself.
+- **Private chat:** `/chat_id`
+- **Group chat:** `/chat_id@your_bot_username` (for example, `/chat_id@my_astral_bot`)
 
-Send this in the private chat:
+Astral replies with the **Chat ID** (and **Topic ID** inside forum topics) without calling a model or authorizing the chat.
 
-```text
-/chat_id
-```
+Back in Astral under **Connected chats**, select the discovered chat (or search by Chat ID; include both parent Chat ID and Topic ID for forum topics) and bind it to a session. Then send a fresh test message in Telegram—in a group, reply directly to the Bot's `/chat_id` message first so it works even with default Privacy Mode on.
 
-In a group, send `/chat_id@your_bot_username`, replacing the username with the one from BotFather. For example, use `/chat_id@my_astral_bot` for `my_astral_bot`.
+## 4. Group Privacy Mode and forum topics
 
-Astral replies in the same chat with its **Chat ID**. In a forum topic, it also returns a **Topic ID**. This command works before you add the chat and does not use a model or computer.
+Telegram bots have Group Privacy enabled by default, so they only receive commands, replies to themselves, or messages when they are admins. To let the Bot read ordinary group discussion and mentions:
 
-## 3. Add the chat and test a reply
+- Disable **Group Privacy** for the bot in [@BotFather](https://t.me/BotFather), then remove and re-add the bot to the group (or grant it admin role).
 
-Under the account's **Connected chats**, select the discovered chat or find it with the returned Chat ID. Add it to a new conversation or an unbound conversation belonging to the same Bot. Forum topics need both the parent group's Chat ID and their Topic ID. New accounts allow only added chats; `/chat_id` itself does not grant access.
+Once ordinary messages arrive, whether the Bot joins unprompted is controlled in Astral under [Group chat settings](/docs/chat/overview/#group-chat-settings). Individual forum topics can be added with separate sessions.
 
-Then **send a new message** in Telegram: “Please reply in this Telegram chat: connection successful.” In a group, reply to the Bot's message containing the Chat ID, so the test also works with default privacy mode.
+## Media and group actions
 
-Check that Astral starts processing and that the reply actually arrives in Telegram.
+You can send images, original files, quotes, and forwards, and ask the Bot directly to pin messages, manage topics, or look up known members (receiving group reactions requires admin permissions).
 
-## Use groups
+## Troubleshooting
 
-Replying to the Bot's messages works with the default Telegram privacy settings. To let it follow ordinary discussion and receive more mentions, turn off the bot's group privacy mode in BotFather, then remove and re-add it to the group. Group administrators also receive group messages; grant only the management permissions you need. [Telegram privacy rules](https://core.telegram.org/bots/features#privacy-mode)
-
-Astral's proactive group participation is off by default. Once ordinary messages can reach Astral, choose whether the Bot joins discussion in that group's reply setting. See [Group collaboration](/docs/chat/groups/).
-
-Forum topics can have separate permissions and Astral conversations. Replying to a member in an ordinary group stays in the group's conversation; it does not create a separate topic binding.
-
-## Images, files, quotes, and group management
-
-Send images, files, or forwards and ask the Bot to read them and send its findings back. Replies and selected quotes retain the original preview, fragment, and media references supplied by Telegram. Mention the Bot in your new message or reply to the Bot itself when you need it to act; a name inside a quote is not a mention. Source metadata does not grant access to other chats.
-
-The Bot supports text, native mentions, images, files, and Markdown/HTML rich messages. Ask for an image as an original document when needed. Files upload directly from the computer without an image host, subject to Telegram's size and format limits.
-
-Ask the Bot to look up members, manage topics, pin messages, or set reactions. Receiving group reactions requires administrator status, and an ordinary reaction does not guarantee a reply. For custom calls, see [Platform APIs](/docs/chat/platform-api/).
-
-## If the result is missing
-
-| What happens | Next step |
+| Symptom | What to check |
 | --- | --- |
-| The account will not connect | Check the token, API access from the machine running Astral, and whether the old receiver and webhook are disabled |
-| `/chat_id` gets no reply | Check that the account is enabled and the bot can receive and send in this chat; use the command with its username in groups |
-| Chat ID works, but tasks do not run | Add the chat, choose its Astral conversation, and send a new task; check Topic ID for forum topics |
-| Private chat works, but a group does not | First test by replying to a Bot message, then check privacy mode and Astral's group authorization |
-| Astral has a result, but Telegram has no reply | Ask it to send the result to this chat and inspect platform send errors; channels also need sending permissions |
-
-If a send times out or has an uncertain outcome, check Telegram before asking it to send again.
+| Cannot connect account | Verify the token, confirm the Astral host can reach Telegram, and stop any previous bot/webhook. |
+| `/chat_id` gets no reply | Check the account is enabled, the bot is in the chat with permission to post, and group commands include `@username`. |
+| Got Chat ID, but tasks do nothing | Add and bind the chat under **Connected chats**, then send a new message; verify Topic ID for topics. |
+| DM works, group ignores messages | Test by replying to a Bot message first, then check BotFather Group Privacy and group authorization in Astral. |
+| Processed in Astral, nothing in Telegram | Confirm the Bot was asked to send back to chat and inspect send errors in the session (channels require post permission). |

@@ -1,17 +1,52 @@
-# Keep old public documentation links working after the navigation rewrite.
+# Keep old public documentation links working after documentation cleanup.
 /docs /docs/start/introduction/ 301
 /zh-cn/docs /zh-cn/docs/start/introduction/ 301
-/docs/developers/architecture /docs/hosting/architecture/ 301
-/docs/developers/api /docs/hosting/command-line/ 301
-/docs/developers/contributing /docs/usage/skills/ 301
-/zh-cn/docs/developers/architecture /zh-cn/docs/hosting/architecture/ 301
-/zh-cn/docs/developers/api /zh-cn/docs/hosting/command-line/ 301
-/zh-cn/docs/developers/contributing /zh-cn/docs/usage/skills/ 301
 /docs/ /docs/start/introduction/ 301
 /zh-cn/docs/ /zh-cn/docs/start/introduction/ 301
-/docs/developers/architecture/ /docs/hosting/architecture/ 301
-/docs/developers/api/ /docs/hosting/command-line/ 301
+
+/docs/developers/architecture /docs/start/introduction/ 301
+/docs/developers/architecture/ /docs/start/introduction/ 301
+/docs/developers/api /docs/hosting/bot-api/ 301
+/docs/developers/api/ /docs/hosting/bot-api/ 301
+/docs/developers/contributing /docs/usage/skills/ 301
 /docs/developers/contributing/ /docs/usage/skills/ 301
-/zh-cn/docs/developers/architecture/ /zh-cn/docs/hosting/architecture/ 301
-/zh-cn/docs/developers/api/ /zh-cn/docs/hosting/command-line/ 301
+/zh-cn/docs/developers/architecture /zh-cn/docs/start/introduction/ 301
+/zh-cn/docs/developers/architecture/ /zh-cn/docs/start/introduction/ 301
+/zh-cn/docs/developers/api /zh-cn/docs/hosting/bot-api/ 301
+/zh-cn/docs/developers/api/ /zh-cn/docs/hosting/bot-api/ 301
+/zh-cn/docs/developers/contributing /zh-cn/docs/usage/skills/ 301
 /zh-cn/docs/developers/contributing/ /zh-cn/docs/usage/skills/ 301
+
+/docs/chat/groups /docs/chat/overview/ 301
+/docs/chat/groups/ /docs/chat/overview/ 301
+/docs/chat/napcat-network /docs/chat/qq/ 301
+/docs/chat/napcat-network/ /docs/chat/qq/ 301
+/docs/chat/platform-api /docs/chat/overview/ 301
+/docs/chat/platform-api/ /docs/chat/overview/ 301
+/docs/computers/across-computers /docs/usage/files/ 301
+/docs/computers/across-computers/ /docs/usage/files/ 301
+/docs/hosting/architecture /docs/start/introduction/ 301
+/docs/hosting/architecture/ /docs/start/introduction/ 301
+/docs/hosting/server-options /docs/hosting/server/ 301
+/docs/hosting/server-options/ /docs/hosting/server/ 301
+/docs/hosting/command-line /docs/hosting/security/ 301
+/docs/hosting/command-line/ /docs/hosting/security/ 301
+/docs/hosting/build-from-source /docs/start/get-astral/ 301
+/docs/hosting/build-from-source/ /docs/start/get-astral/ 301
+
+/zh-cn/docs/chat/groups /zh-cn/docs/chat/overview/ 301
+/zh-cn/docs/chat/groups/ /zh-cn/docs/chat/overview/ 301
+/zh-cn/docs/chat/napcat-network /zh-cn/docs/chat/qq/ 301
+/zh-cn/docs/chat/napcat-network/ /zh-cn/docs/chat/qq/ 301
+/zh-cn/docs/chat/platform-api /zh-cn/docs/chat/overview/ 301
+/zh-cn/docs/chat/platform-api/ /zh-cn/docs/chat/overview/ 301
+/zh-cn/docs/computers/across-computers /zh-cn/docs/usage/files/ 301
+/zh-cn/docs/computers/across-computers/ /zh-cn/docs/usage/files/ 301
+/zh-cn/docs/hosting/architecture /zh-cn/docs/start/introduction/ 301
+/zh-cn/docs/hosting/architecture/ /zh-cn/docs/start/introduction/ 301
+/zh-cn/docs/hosting/server-options /zh-cn/docs/hosting/server/ 301
+/zh-cn/docs/hosting/server-options/ /zh-cn/docs/hosting/server/ 301
+/zh-cn/docs/hosting/command-line /zh-cn/docs/hosting/security/ 301
+/zh-cn/docs/hosting/command-line/ /zh-cn/docs/hosting/security/ 301
+/zh-cn/docs/hosting/build-from-source /zh-cn/docs/start/get-astral/ 301
+/zh-cn/docs/hosting/build-from-source/ /zh-cn/docs/start/get-astral/ 301

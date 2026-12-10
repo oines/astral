@@ -1,82 +1,50 @@
 ---
 title: "Sessions and subagents"
-description: "Run tasks, steer mid-turn, delegate parallel work to subagents, and manage archiving, privacy, and storage."
+description: "Queue or steer active runs, delegate background work to subagents, and archive, mark private, or clean up sessions."
 ---
 
-A **session** is an ongoing workspace where you and a Bot work on a task—ask follow-ups, adjust requirements, switch computers, and return anytime with context intact.
+A **Session** holds one continuous line of work with a Bot. You can follow up, switch computers, or spin off background subagents inside it; start a new session when moving to an unrelated topic.
 
-## Start a task and steer mid-run
+## Follow-ups, steering, and stopping
 
-Open a new session, verify the selected computer is where working files belong, and state the goal, source files, and constraints:
+You can send messages while a Bot is still working:
 
-> Create weekly-plan.md in the current working directory with Monday through Friday and three empty slots per day. Send me a file link and confirm which computer and folder you used.
+- **Queue (default):** Runs after the current turn finishes. You can edit, reorder, or delete queued messages before they are picked up.
+- **Steer now** (switch send mode, or press `Cmd/Ctrl + Enter`): Injects your correction into the active run as soon as possible.
 
-When the Bot is busy, choose how to deliver follow-up input:
+While the Bot works, the activity line shows live progress and settles into an action summary once done. Expand any step to inspect commands, output, image previews, and chat sends. To configure the model generating those summaries, see [Activity summary model](/docs/usage/bots/#group-participation-and-activity-summary-models).
 
-| Mode | When to use it | How to send |
-| --- | --- | --- |
-| **Queue (default)** | Wait until the current turn finishes (e.g., “Put the results in a table next”). Editable and reorderable while waiting. | Normal send |
-| **Steer** | Course-correct as soon as the Bot can accept input (e.g., “Only include this year's data”). Already-started actions are not undone. | Pick **Steer** in input bar, or press `Cmd/Ctrl + Enter` |
+Clicking **Stop** halts the active run, but already modified files or sent external messages are not rolled back. When a session shows **Continue**, you can resume directly or add a clarifying message first.
 
-While the Bot works, the activity line may show a short progress summary, such as “Checking the updated files.” When work ends, the line shows an overview of the actions taken. Expand any activity line to inspect commands, image thumbnails, subagent controls, and chat send results (viewing history never re-runs an action). You can change [the summary model in Bot settings](/docs/usage/bots/#choose-a-model-for-live-progress-summaries).
+## Subagents
 
-## Delegate background work
+For slow or parallel tasks (such as auditing frontend and backend separately), the Bot can delegate work to background **subagents**, or you can ask it to do so:
 
-For long or parallel work, the Bot can hand subtasks to **subagents**—or you can ask directly:
+- **Non-blocking:** Subagents run in the background while you keep chatting in the root session.
+- **Inspect live:** Click a subagent row in the session to open its full transcript and tool steps in the right-hand panel (grouped into running and finished).
+- **Control from the root session:** The subagent view is read-only. To redirect, change a single subagent's model, or stop it, tell the Bot in the root session. Stopping the root session does not stop running subagents.
+- **Reuse and files:** Subagents keep their history across turns and inherit the root session's current computer and directory—assign separate folders if multiple subagents edit files concurrently.
+- **Model updates:** Changing the model or reasoning level in the root session's composer updates all existing subagents for that session (and new subagents inherit the updated choice). To override just one subagent, ask the Bot in the root session.
 
-> Check the backend and frontend separately with subagents. Keep the review read-only and summarize the risks here when finished.
+## Archive, fork, and private sessions
 
-- **Keep working in the main thread:** you can keep talking in the original session while subagents run.
-- **Inspect live activity:** click any subagent status line to open its full conversation and tool logs in the right-hand panel; switch tabs without losing your reading spot or draft.
-- **Reuse and shared files:** subagents keep their history for follow-ups and start on the parent's current computer and directory. Ask for read-only checks or separate directories when tasks shouldn't touch the same files.
+- **Archive:** Removes an ordinary session from the sidebar, stops the session and its subagents, and pauses schedules and wake endpoints targeting it. Archived sessions remain readable and forkable by link, and can be restored from the page or under **Settings → Data & storage** (resume tasks and re-enable schedules manually after restoring).
+- **Fork (Branch from here):** Copies history up to a chosen message into an independent session. Changes do not sync afterward, and schedules are not copied.
+- **Chat-bound sessions:** Take the chat name and cannot be renamed or archived. To start fresh for a chat, use **Switch session** in the chat account settings.
 
-<details class="astral-doc-details">
-<summary>Subagent naming, model switching, timelines, and compatibility details</summary>
+### Private sessions
 
-- **Hierarchy & naming:** Root sessions can create direct subagents with no fixed count limit. Deeper subagents from earlier versions stay viewable and are included in model switches and cleanup. Ask the Bot to name subagents. Unnamed ones receive a permanent short code.
-- **Panel & timeline:** The subagent list groups **Running** above **Ended** (most recent first). The timeline logs starts, completions, failures, and stops. Deleting a subagent keeps status entries but closes access to its transcript.
-- **Progress & control:** The Bot can finish its turn while waiting and wake when a subagent completes or errors; progress notes reach the parent without interrupting it. Manage or stop subagents through the original conversation (stopping the main session alone does not stop background subagents; permanently deleting the main session deletes its full subagent tree).
-- **Instructions & model changes:** Subagents share system instructions, tool descriptions, and Bot persona updates on new requests (in-flight requests keep original settings). Changing the model in the main session input bar updates all existing subagents; you can also ask the Bot to change one named subagent's model without affecting others or starting a new turn. Ordinary forks keep independent settings.
+If one Bot handles both personal work and shared group chats, mark personal sessions **Private** from the sidebar menu. Private sessions—along with their bound chat, subagents, forks, and associated schedules—cannot be discovered or read by other sessions under the same Bot. See [Permissions and privacy](/docs/start/safe-use/) for full boundaries.
 
-</details>
+## Context compaction and timezone
 
-## Stop, continue, and switch computers
+- **Compaction:** As a session approaches the model's context window, Astral automatically summarizes earlier history while keeping the full transcript viewable. You can also trigger **Compact context** manually from the context-usage menu without blocking other sessions.
+- **Global timezone:** Set under **Settings → General → Timezone** for timestamps and all schedules. “Follow system” uses the Astral host's timezone—set an explicit timezone if your Server runs in a different region.
 
-- **Stop:** click **Stop** and wait for the session to go idle. Files already modified and messages already sent remain—review the last tool steps before resuming.
-- **Continue:** resume when **Continue** appears, or send revised guidance first (e.g., “List which files changed before finishing”).
-- **Switch computers:** pick another computer when idle, or let the Bot switch across authorized machines mid-task. Files stay on their original machines—see [Work across computers](/docs/computers/across-computers/).
+## Storage cleanup
 
-## Separate unrelated work
+Open **Settings → Data & storage** to search and sort sessions or chats by estimated size:
 
-Start a new session for unrelated tasks. Organize existing ones with:
-
-- **Archive:** seals an ordinary session and removes it from the sidebar, stopping the session and its subagents and disabling schedules/event endpoints targeting it (changed files and sent messages stay). Old links remain readable, exportable, and forkable; click **Restore session** on the page or go to **Settings → Data & storage** to reopen (resume work or re-enable schedules manually afterward).
-- **Fork from here:** creates an independent copy from any message to try another direction (messages don't sync, and schedules aren't copied).
-- **Chat-bound sessions:** use the chat name and cannot be renamed or archived; use [Change conversation](/docs/chat/overview/) to start fresh.
-
-## Private sessions
-
-If one Bot handles both personal work and group chats, select **Make private** from the sidebar menu on personal sessions.
-
-- **What it protects:** hides the session, its bound chat, its schedules, and its subagents (plus future forks) from built-in lookups by other sessions of the same Bot. You can still open and manage it in Desktop or a browser.
-- **What stays separate:** history is still stored, requests still go to your model provider, and files on shared computers need OS-level isolation—see [Permissions and privacy](/docs/start/safe-use/).
-
-## Long conversations and timezone
-
-- **Automatic compaction:** as a session grows long, Astral summarizes older context while keeping recent messages and full readable history. (Unanswered chat messages and images also consume context.) If compaction fails, existing context and pending messages stay safe until the error is fixed.
-- **Manual compaction:** choose **Compact context** from the context usage menu. You can switch sessions and keep working while the original session compacts.
-- **Timezone:** set global display and schedule time under **Settings → General → Timezone**. **Follow system** uses the Astral host's timezone—choose explicitly if you access a remote Server from another region.
-
-## Manage session and chat storage
-
-Open **Settings → Data & storage**. Search the list by name or filter by Bot. Chats and sessions are sorted by estimated size.
-
-- **Permanently delete an ordinary session:** archive and unbind it from any chat first. Deletion removes history, model logs, pending messages, recall data, schedules, and all subagents—leaving forks, computer files, and external chat messages untouched.
-- **Clean up a connected chat:**
-
-| Goal | Action | Effect |
-| --- | --- | --- |
-| Remove local chat archives | **Clear archive** or change **Retention** | Clear processed local messages, or keep the last 30, 90 or 180 days. Session history, platform messages and messages awaiting processing are retained. |
-| Clear the chat's task history | **Reset session** | Stops work, deletes the old session, subagents, and schedules, and starts a fresh session with the same private setting; IM archive and platform messages remain. |
-
-See [Updates and backups](/docs/hosting/maintenance/#review-and-clean-storage) for backups and application file cleanup.
+- **Delete ordinary sessions:** Must be archived and unbound first. Permanently removes the session, subagents, history, and schedules, leaving computer files and forks untouched.
+- **Clear chat archive / retention:** Deletes processed local chat archives or limits retention to 30, 90, or 180 days without touching session history or messages on the chat platform.
+- **Reset chat session:** Stops active work, permanently deletes the chat's current session, subagents, and schedules, and creates a clean session inheriting the previous privacy setting.

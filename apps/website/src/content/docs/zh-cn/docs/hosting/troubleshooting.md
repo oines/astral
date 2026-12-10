@@ -1,93 +1,64 @@
 ---
-title: "排查问题"
-description: "按网页打不开、任务失败、电脑离线或聊天不回复等现象快速定位并解决。"
+title: "常见问题排查"
+description: "按常见症状快速定位登录、模型、电脑、容器和聊天平台问题。"
 ---
-
-从下面选择与你遇到的情况最接近的一项。页面有具体错误时，保留那段文字：它通常能指出失败的是登录、模型连接，还是某台电脑上的操作。
 
 ## 网页打不开或无法登录
 
-### 浏览器一直连接失败
+### 浏览器连接失败
 
-如果使用官方 Linux 安装，在服务器终端检查：
+在 Linux 服务器终端检查服务状态：
 
 ```sh
 systemctl --user status astral-server.service
 ```
 
-- 服务未运行：用 `systemctl --user start astral-server.service` 启动；启动失败时，查看 `journalctl --user -u astral-server.service` 的错误。
-- 服务在运行：确认访问的是服务器实际 IP 和端口。默认是 `http://服务器IP:4545`，远程浏览器中的 `127.0.0.1` 指浏览器自己的电脑。
-- 地址正确：在服务器本机执行 `curl http://127.0.0.1:4545/health`。如果本机可访问而远程不行，检查服务器防火墙、云平台安全组和反向代理。自定义端口时使用自己的端口。
+- 未运行：执行 `systemctl --user start astral-server.service`，失败时用 `journalctl --user -u astral-server.service` 看报错。
+- 已运行：在服务器本机执行 `curl http://127.0.0.1:4545/health`。本机能通但浏览器打不开，检查服务器防火墙、云安全组、反向代理以及是否误填了 `127.0.0.1`。
+- 桌面版默认不开放远程网页管理，需在 **设置 → 安全与访问** 中手动开启。
 
-桌面版默认不开放直接远程管理，需要在 **设置 → 安全与访问** 中开启；独立 Server 默认开启，除非启动配置明确关闭。
+### 登录报错
 
-### 网页能打开，但提示无法登录
-
-| 页面提示或操作后的现象 | 处理方法 |
+| 现象 | 处理方法 |
 | --- | --- |
-| 尚未设置网页登录 | 在服务器执行 `astral auth setup --username admin`，按提示设密码后登录 |
-| 用户名或密码错误 | 核对输入；忘记密码时按[账户恢复](/zh-cn/docs/hosting/security/#无法登录时恢复)处理 |
-| 修改用户名或密码后退出 | 使用修改后的信息重新登录 |
-| 验证器或 Passkey 不可用 | 尝试其他已配置方式或恢复码；Passkey 要使用添加时的 HTTPS 域名 |
-| `403 unrecognized management host` | 在服务器执行 `astral config hostnames show`；需要恢复访问时按[主机名限制](/zh-cn/docs/hosting/security/#主机名限制)处理 |
+| 提示尚未设置网页登录 | 在服务器执行 `astral auth setup --username admin` 初始化账号。 |
+| 忘记密码或验证器不可用 | 用恢复码登录，或按[账户恢复](/zh-cn/docs/hosting/security/#无法登录时恢复)执行 `astral auth reset`。 |
+| Passkey 不可用 | 确认通过绑定时的真实 HTTPS 域名访问。 |
+| `403 unrecognized management host` | 在服务器执行 `astral config hostnames disable` 关闭误配的[主机名限制](/zh-cn/docs/hosting/security/#主机名限制)。 |
 
-## 安装下载失败
+## 模型没回复或工具调用报错
 
-GitHub 连接失败或超时时，可以尝试[完整备用安装命令](/zh-cn/docs/hosting/server/#国内无法访问-github)。它同时处理安装脚本和后续程序下载。
-
-如果错误是校验失败、版本不匹配或不支持该版本，先保留错误信息。安装指定旧版本时使用该发行版附带的安装器，不要跳过校验继续运行。
-
-## 模型没有回复，或不能执行任务
-
-先在 Astral 网页或桌面版中打开同一个 Bot 的会话，发一句简单的话，例如“请回复连接正常”。
-
-- **连文字都没有回复**：查看会话中的错误。账号额度、API Key、服务地址或模型不可用等问题，需要在对应模型连接中处理。自定义模型服务必须从运行 Astral 的机器可达。
-- **能聊天，但不能读取文件或执行命令**：检查会话选中的电脑是否在线，以及这个 Bot 是否有权使用它。再确认所选模型支持工具调用。
-- **已经开始执行，但某个命令失败**：展开那次执行记录，查看实际命令、所在电脑和错误。缺少软件、文件路径错误等问题，应在执行任务的电脑上处理。
-
-模型连接的准备和配置见[模型与搜索](/zh-cn/docs/usage/models/)。
+- **完全没有文字回复**：看会话报错，检查 API Key、账号额度、模型是否启用，以及 **Astral 所在主机**能否连通自定义模型地址。
+- **能聊文字，读不了文件或跑不了命令**：检查当前选中的电脑是否在线、Bot 是否有权使用它，以及所选模型是否支持工具调用（Tool Use）。
+- **执行到一半报错**：展开该条工具记录，看具体命令、目标电脑和终端错误。
 
 ## 电脑一直离线
 
-先确认目标电脑开机、未休眠，并能访问 Astral 所在机器。然后在**那台已接入的电脑**上检查：
+先确认目标电脑未休眠、能访问 Astral Server 地址，再在**那台电脑**上查看状态与日志：
 
-| 要检查什么 | 命令 |
-| --- | --- |
-| 是否连上原来的 Astral | `astral computer status` |
-| 连接程序的后台服务是否运行 | `astral computer service status` |
-| 后台服务日志 | `astral computer service logs` |
+```sh
+astral computer status
+astral computer service status
+astral computer service logs
+```
 
-这些命令适用于通过接入安装器配置的远程裸机电脑。多个安装时按提示选择，或指定原来的 `--root`。容器电脑先在 Docker 宿主机检查容器是否运行。
+- 接入命令过期时，回到 **设置 → 电脑 → 添加电脑** 重新生成。
+- 更换过 Server 地址后，已有远程电脑仍会连旧地址，需要重新接入或检查旧地址连通性。
+- 容器电脑先在 Docker 宿主机检查容器是否处于运行状态。
 
-新接入命令过期时，回到添加电脑页面生成一条新的命令。如果更换了 Server 地址，已有电脑仍使用保存的原地址，需要检查那条连接是否还能到达服务器。
+## 聊天账号已连上，但 Bot 不回复
 
-## 创建容器失败
+1. 先在 Astral 网页里给同一个 Bot 发一句任务，排除模型和电脑问题。
+2. 检查该聊天是否已添加到账号的 **已接入聊天**（群聊测试请真正 `@` Bot 或回复它的消息）。
+3. 打开 Astral 里对应的聊天会话：
+   - **没收到消息**：多半是平台接收权限、事件订阅或隐私模式没配好。
+   - **已处理但原聊天没收到**：展开执行记录看发送报错，或确认任务里有明确要求把结果发回聊天。
 
-本机容器入口会显示实际检测结果和处理入口。按提示完成配置后重新检测；Linux 后台账号需要 Docker 权限时，见[容器运行环境配置](/zh-cn/docs/computers/containers/)。
-
-已经进入创建流程而失败时，查看创建日志里的失败阶段。首次拉取环境镜像可能需要较长时间；保留具体下载或容器启动错误，才能继续定位。
-
-## 平台账号已连接，但 Bot 不回复
-
-1. 先在 Astral 内给同一个 Bot 发一个简单任务，确认模型和电脑正常。
-2. 在平台账号设置中确认目标私聊或群聊已经接入。群聊先真正 @ Bot，或回复它发出的消息。
-3. 在原聊天发送“请在这个聊天中回复：连接成功”。到 Astral 对应会话查看是否收到了消息。
-
-**Astral 没收到消息**时，检查平台的接收权限与事件配置；**收到并处理了，但原聊天没回复**时，查看会话里的发送结果和平台是否限制发送。
-
-继续按对应平台检查：[Telegram](/zh-cn/docs/chat/telegram/)、[QQ](/zh-cn/docs/chat/qq/)、[微信](/zh-cn/docs/chat/weixin/)、[飞书](/zh-cn/docs/chat/feishu/)。
-
-## 文件打不开或没发出去
-
-先确认文件所在电脑在线，原文件仍存在。文件操作使用的是会话选中的电脑；另一台电脑上的同名路径可能没有这个文件。
-
-平台发文件失败时，查看实际发送错误。若结果不确定，先到目标聊天确认有没有收到，再决定是否重发。文件的提供、保存和下载方式见[文件与结果](/zh-cn/docs/usage/files/)。
+各平台专项排查见 [Telegram](/zh-cn/docs/chat/telegram/)、[QQ](/zh-cn/docs/chat/qq/)、[微信](/zh-cn/docs/chat/weixin/)、[飞书](/zh-cn/docs/chat/feishu/)。
 
 ## 用户服务管理器连接失败
 
-这一项适用于 Linux 终端中 `systemctl --user` 报 `Failed to connect to bus` 的情况。
-
-先确认终端使用的是安装 Astral 的同一系统账号。某些 `sudo -i` 等会话没有设置用户服务需要的环境，可以在该账号的终端执行：
+在 Linux 终端运行 `systemctl --user` 报 `Failed to connect to bus` 时，通常是因为 `sudo -i` 或非登录 Shell 缺少用户总线环境变量。确认当前是安装 Astral 的同一账号后执行：
 
 ```sh
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -95,14 +66,8 @@ export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 systemctl --user status astral-server.service
 ```
 
-如果对应目录下没有 `bus`，检查安装器先前报告的准备错误，以及系统的 systemd 用户会话和 D-Bus 组件。不要套用另一账号的 UID 或运行目录。
+如果对应目录下没有 `bus`，检查系统的 systemd 用户会话与 D-Bus 组件。
 
-## 仍然无法解决
+## 仍未解决
 
-在 **设置 → 关于与诊断** 找到版本，向 [GitHub Issues](https://github.com/oines/astral/issues)提供：
-
-- 使用桌面版还是 Server，以及操作系统。
-- 从哪一步开始出现问题，原本希望看到什么，实际看到了什么。
-- 完整的相关错误；涉及电脑或聊天时，注明电脑类型或平台接入方式。
-
-提交前删去密码、API Key、Token、恢复码和私人聊天内容。
+到 **设置 → 关于与诊断** 查看版本号，附上操作系统、桌面版或 Server 方式、复现步骤与完整报错（先抹掉密码、API Key、Token 和隐私记录），提交到 [GitHub Issues](https://github.com/oines/astral/issues)。

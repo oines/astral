@@ -1,127 +1,117 @@
 ---
 title: "连接 QQ"
-description: "用普通 QQ 号或 QQ 官方 Bot 接入 Astral，在私聊和群聊里交代任务。"
+description: "通过 NapCat 接入普通 QQ 号，或通过 QQ 开放平台接入官方 Bot。"
 ---
 
-先按你准备使用的账号选择接入方式：
+QQ 支持两种接入方式：
 
-- **想用一个普通 QQ 号与好友、群成员聊天**：使用下面的 [QQ NapCat](#qq-napcat)。NapCat 负责登录这个 QQ 号，Astral 负责处理消息和任务。
-- **已经有 QQ 开放平台创建的机器人**：前往 [QQ 官方 Bot](#qq-官方-bot)，使用它的 App ID 和 App Secret 连接。
-
-两种方式都需要 Astral Bot 已经能使用[模型和电脑](/zh-cn/docs/start/first-steps/)。第一次先接通一个自己能测试的聊天；公开群请使用专用 Bot 和[独立执行环境](/zh-cn/docs/start/safe-use/)。
+- **[QQ NapCat](#qq-napcat)**：用普通 QQ 号和好友、群成员对话（不需要 QQ 开放平台账号）。
+- **[QQ 官方 Bot](#qq-官方-bot)**：用 QQ 开放平台创建的官方机器人（App ID / App Secret）。
 
 ## QQ NapCat
 
-这条流程适用于普通 QQ 号，不需要 QQ 开放平台凭据。准备一个交给 Astral 使用的 QQ 账号，以及**另一个发测试消息的 QQ 账号**。
+准备一个给 Astral 用的 QQ 号，以及**另一个用于发测试消息的 QQ 号**（登录在 NapCat 上的账号自己发的消息不会唤醒 Bot）。
 
-下面以 Astral 和 NapCat 直接运行在同一台电脑为例。使用 Docker、远程服务器或不同电脑时，先按 [NapCat 网络连接](/zh-cn/docs/chat/napcat-network/)准备地址，再回来继续。
+### 1. 登录 NapCat
 
-### 1. 打开 NapCat，登录目标 QQ 号
+如果电脑上已有 NapCat 实例，直接复用，不要把同一个 QQ 号重复登录两套实例。尚未安装可参考 [NapCat 官方安装指南](https://napneko.github.io/guide/boot/Shell)。
 
-先检查电脑上是否已经有 NapCat 在运行。已有实例就打开它的管理页面继续使用，避免同一账号重复登录或占用同一端口。只有尚未安装时，才按 [NapCat 官方安装指南](https://napneko.github.io/guide/boot/Shell)选择系统对应的安装方式。
+从启动日志里找到 WebUI 地址（常见为 `http://127.0.0.1:6099/webui/`）和登录密码，登录后扫码上线目标 QQ 号，并修改默认 WebUI 密码。
 
-NapCat 启动日志会给出 **WebUI 地址和登录 Token**，常见地址是 `http://127.0.0.1:6099/webui/`，实际端口以日志为准。在这个管理页面里登录准备交给 Astral 的 QQ 号；需要扫码时，用手机 QQ 扫码确认。按页面提示修改 WebUI 密码，确认账号在线，并保持 NapCat 运行。
+:::note[WebUI 密码不是接入 Token]
+WebUI 只是 NapCat 的管理后台，它的地址和登录 Token **不要**填进 Astral。下面要在 WebUI 里新建两个 OneBot 服务。
+:::
 
-**WebUI 是 NapCat 的管理页面。它的地址和登录 Token 不填入 Astral。** 接下来需要在里面启用供 Astral 连接的服务。
+### 2. 开启 HTTP 与正向 WebSocket 两个服务
 
-### 2. 启用两个独立服务
+在 NapCat WebUI 的 **网络配置** 中，同时启用一个 **HTTP 服务端**（发送与查询）和一个 **WebSocket 服务端（正向 WebSocket）**（接收消息）。不要选客户端或反向 WebSocket；HTTP 表单里的“启用 Websocket”也不能替代独立的正向 WebSocket 服务。
 
-在 NapCat WebUI 的 **网络配置** 中，需要同时有：
+同机直接运行时的参考配置：
 
-- **HTTP 服务端**：让 Astral 调用接口，例如发送消息。
-- **WebSocket 服务端（正向 WebSocket）**：把收到的 QQ 消息和通知交给 Astral。
-
-已有对应服务时可以复用，缺少哪一项再新建哪一项。两者必须属于刚才登录的同一个 QQ 号。不要选 HTTP 客户端或反向 WebSocket 客户端。
-
-如果是在同一电脑直接运行两个程序，可以使用下面的设置。已有端口可继续使用，不必改成示例值。
-
-| NapCat 配置项 | HTTP 服务端 | WebSocket 服务端 |
+| 配置项 | HTTP 服务端 | WebSocket 服务端 |
 | --- | --- | --- |
 | 名称 | `astral-http` | `astral-ws` |
-| Host（监听地址） | `127.0.0.1` | `127.0.0.1` |
+| Host | `127.0.0.1` | `127.0.0.1` |
 | Port | `3000` | `3001` |
 | 消息格式（`messagePostFormat`） | `Array` / `array` | `Array` / `array` |
-| Token | 设置一个 Access Token | 复制左边的同一个 Token |
-| 启用 / 保存后启用 | 开启 | 开启 |
+| Token | 设置一个 Access Token | 填与左边**完全相同**的 Token |
+| 启用 | 开启 | 开启 |
 
-NapCat 可能为新服务分别生成不同 Token。可以保留 HTTP 服务端的值，把它复制到 WebSocket 服务端，稍后再复制到 Astral。修改已有服务的 Token 时，其他正在使用它的程序也需要同步更新。
+心跳间隔留默认即可，“上报自身消息”可关闭。
 
-两个名称不能重复，保存后确认两项都已启用。WebSocket 心跳间隔保留默认值即可，例如 `30000` 毫秒；“上报自身消息”可以关闭，其他选项保留默认。HTTP 表单里的“启用 Websocket”不能替代上面的独立 WebSocket 服务端。外部配置字段可参阅 [NapCat WebUI 指南](https://napneko.github.io/config/basic)。
+### 3. 开启附件读取
 
-### 3. 允许读取附件
+在 NapCat 的 **OneBot 配置** 中开启 **启用本地文件到 URL**（`enableLocalFile2Url`）并保存。不开启这一项时，Astral 拿不到 NapCat 落盘的本地附件。
 
-在 NapCat 的 **OneBot 配置**中开启 **启用本地文件到 URL**（`enableLocalFile2Url`），保存配置。不同版本的显示名称可能略有差异，以这个配置键为准。
+### 4. 连接到 Astral
 
-这个选项让 NapCat 能把本地附件的内容交给 Astral。只有一个 NapCat 电脑上的磁盘路径，Astral 无法取得文件。某些图片本身有可访问的 URL，即使未开此项也能显示，所以后面还需要用一个小文件验证。
+在 **设置 → Bot → 目标 Bot → 连接平台 → QQ** 中选 **QQ NapCat**，填入刚才配好的两个地址和共同 Token：
 
-### 4. 把 NapCat 连接到 Astral
+- **NapCat HTTP 地址**：`http://127.0.0.1:3000`（不要加 `/get_login_info` 等路径）
+- **NapCat 正向 WebSocket 地址**：`ws://127.0.0.1:3001`（不要加 `/api`）
+- **Access Token**：上面两个服务共用的 Token（只填值，不加 `Bearer `）
 
-在 Astral 的 **设置 → Bot → 目标 Bot → 连接平台 → QQ** 中选择 **QQ NapCat**。将刚才配置的两个服务地址和共同 Token 填入连接配置：
+这里的 `127.0.0.1` 指**运行 Astral 的机器**。如果 NapCat 跑在 Docker 或另一台机器上，看下方[跨容器或跨电脑连接 NapCat](#跨容器或跨电脑连接-napcat)。
 
-| Astral 字段 | 同机示例 | 从哪里取得 |
-| --- | --- | --- |
-| NapCat HTTP 地址 | `http://127.0.0.1:3000` | HTTP 服务端的 Host 和 Port；不要加 `/get_login_info` 等接口路径 |
-| NapCat 正向 WebSocket 地址 | `ws://127.0.0.1:3001` | WebSocket 服务端的 Host 和 Port；使用事件入口，不要加 `/api` |
-| Access Token | 两个服务共同的 Token | 从 NapCat 的服务配置复制，只填值，不加 `Bearer ` |
+### 5. 添加聊天并测试
 
-连接时，Astral 会核对 QQ 在线状态，以及两个服务是否指向同一账号。以后修改地址或 Token，使用该区域的 **保存连接** 重新核对。无需设置 Astral 回调地址，CORS 保留默认即可。
+先在 QQ 里让这个账号加好测试好友或加入目标群。再到 Astral 账号的 **已接入聊天** 添加（找不到时用 Chat ID 查找）：
 
-这里的 `127.0.0.1` 指**运行 Astral 的电脑**。通过浏览器访问远程 Astral 时，它不是浏览器所在电脑；其他部署方式请使用[对应网络配置](/zh-cn/docs/chat/napcat-network/)。
+- 私聊：`private:<对方QQ号>`
+- 群聊：`group:<群号>`
 
-### 5. 添加一个聊天，用另一个 QQ 号验证
+添加后，用**另一个 QQ 号**发一条消息测试（群里要用 QQ 的 `@` 选择器真正提及它，手打昵称不算）。NapCat 发出去的是纯文本，Markdown 标记会原样显示；断线期间漏掉的消息恢复后不会补推。
 
-先在 QQ 中让这个账号加入目标群，或与测试账号建立能正常收发消息的联系，例如互加好友。Astral 的“添加聊天”不会代替 QQ 加好友或入群。
+## 跨容器或跨电脑连接 NapCat
 
-新账号默认 **仅指定的聊天**，列表为空。在 Astral 账号的 **已接入聊天** 中添加测试聊天并选择会话。可选择已发现的聊天，找不到时通过 Chat ID 查找：
+Astral **只允许本机回环地址使用明文 `http://` / `ws://`**；填写局域网 IP、域名或 Docker 服务名时，必须走 `https://` / `wss://`（带受信任证书，代理需支持 WebSocket 升级并保留 `Authorization` 请求头）。常见三种部署方式：
 
-| 你要接入的聊天 | Chat ID 写法 |
-| --- | --- |
-| 与 QQ 号 `123456789` 的私聊 | `private:123456789`，数字是**对方的 QQ 号** |
-| 群号为 `987654321` 的群聊 | `group:987654321`，数字是**群号** |
+### NapCat 在 Docker，Astral 在同一宿主机
 
-把数字替换成真实值，核对查找到的名称，再完成添加。第一次可选择新会话；选择已有会话会沿用那段工作上下文。
+在已有 NapCat Compose 配置里把端口发布到宿主机 `127.0.0.1`：
 
-完成后，使用**另一个 QQ 账号**重新发送：
+```yaml
+services:
+  napcat:
+    ports:
+      - "127.0.0.1:6099:6099" # WebUI
+      - "127.0.0.1:3000:3000" # HTTP
+      - "127.0.0.1:3001:3001" # 正向 WebSocket
+```
 
-> 请在这个 QQ 聊天中回复“连接成功”，并告诉我你当前使用哪台电脑。
+在容器内 NapCat WebUI 把两个服务的 Host 改为 `0.0.0.0`，Astral 里依然填 `http://127.0.0.1:3000` 和 `ws://127.0.0.1:3001`。
 
-群里先用 QQ 的提及选择器真正 **@ 登录在 NapCat 的账号**，再发送任务。只输入昵称不算提及。登录在 NapCat 的账号自己发出的消息不会唤醒 Bot。
+### NapCat 在另一台机器（SSH 转发）
 
-在 Astral 对应会话检查新任务，再到 QQ 确认实际回复。随后发一张图片或一个小文件，请 Bot 读取并发回来，确认附件也可用。群里默认被提及或被回复时才开始处理；需要时再开启[主动参与讨论](/zh-cn/docs/chat/groups/)。
+NapCat 保持只监听自己的 `127.0.0.1`，在**运行 Astral 的机器**上做本地端口转发：
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:13000:127.0.0.1:3000 \
+  -L 127.0.0.1:13001:127.0.0.1:3001 \
+  USER@NAPCAT_HOST
+```
+
+保持该连接在线，Astral 里填 `http://127.0.0.1:13000` 和 `ws://127.0.0.1:13001`。需要打开远程 WebUI 时，同理转发 `6099` 端口到本机即可。
 
 ## QQ 官方 Bot
 
-这条流程使用 QQ 开放平台创建的机器人，不需要 NapCat。账号能用于哪些用户、群聊和消息类型，以 QQ 平台给该应用的实际权限为准。
+不需要 NapCat，直接用 QQ 开放平台创建的机器人：
 
-1. 在 [QQ 开放平台](https://q.qq.com/)打开或创建机器人，在它的应用信息中取得 **App ID** 和 **App Secret**。
-2. 在平台配置测试用户、测试群或正式发布范围，并申请所需的私聊、群消息及发送权限。先确认自己的测试账号或群在允许范围内。
-3. 在 Astral 的 **设置 → Bot → 目标 Bot → 连接平台 → QQ** 中选择 **QQ 官方 Bot**，使用这两个值连接。默认 API 和 Token 地址通常不需更改，Astral 主动连接平台网关，无需公开 webhook。
-4. 从获准的 QQ 用户或群给机器人发一条消息，让 Astral 发现聊天。到该账号的已接入聊天中添加它，并选择 Astral 会话。
-5. 添加后重新发送“请在这个 QQ 聊天中回复：连接成功”；群里真正 @ 机器人。检查 Astral 的处理记录和原 QQ 聊天的回复。
+1. 在 [QQ 开放平台](https://q.qq.com/) 拿到应用的 **App ID** 和 **App Secret**，并配置好测试用户/群与所需收发权限。
+2. 在 **设置 → Bot → 目标 Bot → 连接平台 → QQ** 选择 **QQ 官方 Bot** 填入连接（默认网关地址无需改动，无需公网 webhook）。
+3. 从获准的 QQ 用户或群发一条消息让 Astral 发现聊天，再到 **已接入聊天** 添加（手工填写时使用应用实际收到的 `private:<user_openid>` 或 `group:<group_openid>`，不是 QQ 号或群号）。
+4. 添加后重新发一条消息验证（群里真正 `@` 机器人）。
 
-优先选择发现的聊天，不需要先去找 openid。必须手工填写时，使用该应用实际收到的 `private:<user_openid>` 或 `group:<group_openid>`。**这里的 openid 不是 QQ 号或群号**，也不能从另一个应用复制过来。
+目前仅接入私聊和获准群聊（不含 QQ 频道），不支持消息表情回应；Markdown、模板与文件发送受 QQ 开放平台权限限制。
 
-当前接入私聊和获准群聊，不接入 QQ 频道。普通群消息、回复时机、Markdown、模板和文件发送均受平台权限与规则限制；官方 Bot 的这条群聊/私聊接入不支持消息表情回应。
+## 常见问题
 
-## 图片、文件和其他 QQ 内容
-
-接通后，可以让 Bot 阅读图片、文件、QQ 卡片和合并转发，再把结论或文件发回当前聊天。NapCat 发送普通文本，Markdown 标记会原样显示；Astral 中的工作过程文字不会逐条转发。
-
-群管理、公告、群文件、精华消息，以及表情和戳一戳等进阶操作，见[平台 API](/zh-cn/docs/chat/platform-api/)。这些操作使用所连接账号的权限。
-
-## 连接或回复失败时
-
-| 现象 | 下一步 |
+| 现象 | 排查方向 |
 | --- | --- |
-| NapCat WebUI 能打开，Astral 连接失败 | 检查两个 OneBot 服务是否都启用；WebUI 的端口不是它们的端口 |
-| HTTP 超时或拒绝连接 | 核对监听地址、端口、Docker 映射或 SSH 转发，见[网络连接参考](/zh-cn/docs/chat/napcat-network/) |
-| 返回 `401` / `403` 或 Token 错误 | HTTP、WebSocket 和 Astral 使用同一 OneBot Token，不是 WebUI Token；代理须保留 Authorization 头 |
-| WebSocket 无法连接或没有报告事件账号 | 使用正向 WebSocket **服务端**及 `ws://` / `wss://` 地址，不用 `/api`；确认 `array` 格式和 QQ 在线 |
-| 提示两个服务对应不同 QQ 账号 | 检查端口或代理路由，确保两条连接到同一 NapCat 实例和 QQ 号 |
-| 已连接但不处理消息 | 核对账号启用、聊天已添加；NapCat 测试要用另一个 QQ 号，群里真正 @ Bot |
-| Astral 已处理但 QQ 没有回复 | 明确要求发回 QQ，检查发送错误、QQ 禁言状态；官方 Bot 还要检查平台发送权限 |
-| 文字正常，附件读取失败 | 启用 `enableLocalFile2Url`，检查文件 URL 从运行 Astral 的机器是否可达；语音还可能依赖 NapCat 转码支持 |
-
-NapCat 不会补回断线期间的消息，恢复连接后请重新发送需要处理的内容。
-
-发送超时或结果不确定时，先去 QQ 检查实际消息，再决定是否重发，避免重复发送。
+| WebUI 能开，Astral 连不上 | 确认 HTTP 和正向 WebSocket 两个服务都已启用，不要填 WebUI 端口。 |
+| `401` / `403` 或 Token 错误 | 核对 HTTP、WS 与 Astral 三处填的是同一个 OneBot Token（不是 WebUI 密码），反代需透传 `Authorization`。 |
+| WebSocket 连不上或收不到消息 | 确认建的是正向 WebSocket **服务端**、格式为 `array`、地址不带 `/api`，且 QQ 在线。 |
+| 提示两个服务对应不同账号 | 检查端口映射或代理，确认两条连接指向同一个 NapCat 实例和 QQ 号。 |
+| 已连接但不触发任务 | 确认聊天已添加到**已接入聊天**，NapCat 需用另一个 QQ 号发消息，群里需真正 `@`。 |
+| 文字正常，收不到文件/图片 | 开启 `enableLocalFile2Url`，检查文件 URL 从 Astral 所在主机可达。 |

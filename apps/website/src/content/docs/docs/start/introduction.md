@@ -1,42 +1,63 @@
 ---
-title: "What Astral can do"
-description: "Give a personal AI assistant access to your computers to work with files, run tools, and report back."
+title: "About Astral"
+description: "What Astral is, its three core concepts, and how to choose between Desktop and Server."
 ---
 
-Astral is an open-source personal AI assistant that works directly on your computers. Describe what you want in plain language—it can read files, run commands, edit code, create documents, and explain what it did.
+Astral is an open-source personal AI assistant that works directly on your computers. Give it access to your laptop, desktop, Linux server, or Docker containers—and connect Telegram, QQ, WeChat, or Feishu when you want to send tasks from your phone.
 
-Common ways people use it:
+## Three core concepts
 
-- **Summarize notes:** read meeting notes or scattered docs, extract action items, and save a clean report.
-- **Work with data:** inspect spreadsheets for gaps or anomalies and generate a summary.
-- **Work on real projects:** explore a codebase, make edits, run tests, and use the CLI tools already installed on your machine.
-- **Span machines and chats:** move across your laptop, desktop, and servers in one session, or send tasks from Telegram, QQ, WeChat, and Feishu.
+- **Bot:** An assistant with its own persona, model list, computer access, and chat accounts. Astral starts with a default **Astral** Bot; create extra Bots when you want separate trust boundaries (such as personal work vs. a public group).
+- **Session:** A continuous conversation for a line of work. One session can move across multiple computers while keeping its full history in one place.
+- **Computer:** The actual machine where files live and commands run—your local machine, another computer, or a Docker container. Files always stay on their source machine and are not synced automatically.
 
-## Up and running in 5 minutes
+## How it works
 
-1. **[Download and install Desktop](/docs/start/get-astral/):** the fastest way to start—it bundles the local runtime and needs no extra sign-in setup.
-2. **[Connect a model and pick a computer](/docs/start/first-steps/):** add an AI model service you already have access to, then select the computer Astral can use.
-3. **Run a small test task:** ask it to inspect a folder or work on a copy of a file so you can see how tool calls and results look.
+<figure class="astral-diagram" data-pagefind-ignore>
+  <svg viewBox="0 0 720 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="How Astral works: entrypoints connect to Astral, which dispatches work to authorized computers or containers and calls your configured model providers">
+    <defs>
+      <marker id="astral-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 1 2 L 8 5 L 1 8" fill="none" stroke="var(--subtle)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+      </marker>
+    </defs>
+    <text x="108" y="22" text-anchor="middle" fill="var(--muted)" font-size="11.5">Where you send tasks</text>
+    <text x="360" y="22" text-anchor="middle" fill="var(--muted)" font-size="11.5">Astral</text>
+    <text x="612" y="22" text-anchor="middle" fill="var(--muted)" font-size="11.5">Where work and files live</text>
+    <rect x="20" y="38" width="176" height="54" rx="7" fill="var(--page)" stroke="var(--line)" />
+    <text x="108" y="61" text-anchor="middle" fill="var(--ink)" font-size="13" font-weight="500">Desktop / Browser</text>
+    <text x="108" y="80" text-anchor="middle" fill="var(--muted)" font-size="11">Chat, inspect steps &amp; files</text>
+    <rect x="20" y="108" width="176" height="54" rx="7" fill="var(--page)" stroke="var(--line)" />
+    <text x="108" y="131" text-anchor="middle" fill="var(--ink)" font-size="13" font-weight="500">Chat apps</text>
+    <text x="108" y="150" text-anchor="middle" fill="var(--muted)" font-size="11">Telegram · QQ · WeChat · Feishu</text>
+    <rect x="256" y="46" width="208" height="108" rx="8" fill="var(--surface)" stroke="var(--subtle)" />
+    <text x="360" y="77" text-anchor="middle" fill="var(--ink)" font-size="14" font-weight="600">Astral</text>
+    <text x="360" y="97" text-anchor="middle" fill="var(--muted)" font-size="11.5">Desktop or Linux Server</text>
+    <line x1="278" y1="112" x2="442" y2="112" stroke="var(--line)" />
+    <text x="360" y="133" text-anchor="middle" fill="var(--muted)" font-size="11">Bots · Sessions · Permissions · Schedules</text>
+    <rect x="524" y="34" width="176" height="40" rx="7" fill="var(--page)" stroke="var(--line)" />
+    <text x="612" y="59" text-anchor="middle" fill="var(--ink)" font-size="12.5" font-weight="500">Host machine</text>
+    <rect x="524" y="84" width="176" height="40" rx="7" fill="var(--page)" stroke="var(--line)" />
+    <text x="612" y="109" text-anchor="middle" fill="var(--ink)" font-size="12.5" font-weight="500">Other connected computers</text>
+    <rect x="524" y="134" width="176" height="40" rx="7" fill="var(--page)" stroke="var(--line)" />
+    <text x="612" y="159" text-anchor="middle" fill="var(--ink)" font-size="12.5" font-weight="500">Docker containers</text>
+    <rect x="236" y="194" width="248" height="42" rx="7" fill="var(--page)" stroke="var(--line)" stroke-dasharray="4 3" />
+    <text x="360" y="213" text-anchor="middle" fill="var(--ink)" font-size="12.5" font-weight="500">Your model providers</text>
+    <text x="360" y="228" text-anchor="middle" fill="var(--muted)" font-size="10.5">API keys · Account login · Custom endpoints</text>
+    <path d="M 196 65 L 250 86" fill="none" stroke="var(--subtle)" stroke-width="1.25" marker-end="url(#astral-arr-en)" />
+    <path d="M 196 135 L 250 116" fill="none" stroke="var(--subtle)" stroke-width="1.25" marker-end="url(#astral-arr-en)" />
+    <path d="M 464 82 L 518 56" fill="none" stroke="var(--subtle)" stroke-width="1.25" marker-end="url(#astral-arr-en)" />
+    <path d="M 464 104 L 518 104" fill="none" stroke="var(--subtle)" stroke-width="1.25" marker-end="url(#astral-arr-en)" />
+    <path d="M 464 126 L 518 152" fill="none" stroke="var(--subtle)" stroke-width="1.25" marker-end="url(#astral-arr-en)" />
+    <path d="M 360 154 L 360 189" fill="none" stroke="var(--subtle)" stroke-width="1.25" stroke-dasharray="3 3" marker-end="url(#astral-arr-en)" />
+  </svg>
+  <figcaption>Tasks from Desktop, a browser, or chat apps all route through Astral to your authorized computers; model requests are sent from the host running Astral directly to your configured providers.</figcaption>
+</figure>
 
-:::note[Bring your own model]
-Astral provides the agent runtime, not model credits. You connect your own model provider—see [Prepare a model account](/docs/start/first-steps/#prepare-a-model-account).
-:::
+Astral does not include model credits. You connect your own model providers via API keys, supported account logins, or custom compatible endpoints.
 
-## Three concepts to know
+## Desktop or Server?
 
-| Concept | What it is | When to care |
-| --- | --- | --- |
-| **Bot** | An assistant you configure with its own instructions, models, computer access, and chat accounts. | Astral starts with a default **Astral** Bot. [Add more Bots](/docs/usage/bots/) when you want to separate personal work from shared group chats. |
-| **Session** | A continuous thread of work with a Bot that can span multiple computers. | Keep follow-ups in the same session; start a new one for unrelated tasks. |
-| **Computer** | The machine where files live and commands run—your local machine, another computer, or a Docker container. | Start on your local machine; [connect other computers](/docs/computers/connect/) whenever you need them. |
+- **Try it on your own machine:** Install [Desktop](/docs/start/get-astral/). It bundles the local runtime and opens straight into setup without web login credentials. Closing the app or sleeping your machine pauses schedules and chat connections.
+- **Keep Bots online 24/7:** Deploy [Server on a Linux host](/docs/hosting/server/). You access it from any browser; tasks run on the server by default, and you can [connect your laptop](/docs/computers/connect/) as an additional computer whenever you need it.
 
-## Where to go next
-
-- **Work with your files:** see [Files and results](/docs/usage/files/) to upload material or point Astral at local paths.
-- **Automate recurring work:** see [Schedules and events](/docs/usage/schedules/) for timed runs and local event wake-ups.
-- **Delegate from chat apps:** see [Connect a chat](/docs/chat/overview/) for Telegram, QQ, WeChat, or Feishu.
-- **Keep Bots online 24/7:** see [Desktop or Server?](/docs/hosting/architecture/) to deploy on a Linux server.
-
-:::caution[Before touching real files]
-Authorizing a computer lets the Bot read files and run commands with that OS account's permissions. Try your first tasks on copies, and read [Permissions and privacy](/docs/start/safe-use/) before handling sensitive files or shared groups.
-:::
+Next: follow [First-time setup](/docs/start/first-steps/) to connect a model and pick your first computer. If you plan to put a Bot in a shared group chat, read [Permissions and privacy](/docs/start/safe-use/) first.
