@@ -6616,6 +6616,9 @@
           "schedule": {
             "$ref": "#/components/schemas/astral_internal_messages_ScheduleMetadata"
           },
+          "self": {
+            "type": "boolean"
+          },
           "sender": {
             "$ref": "#/components/schemas/astral_internal_domain_Sender"
           },
@@ -6761,6 +6764,9 @@
           "entry_id": {
             "type": "string"
           },
+          "is_error": {
+            "type": "boolean"
+          },
           "kind": {
             "type": "string"
           },
@@ -6774,6 +6780,9 @@
             "type": "string"
           },
           "role": {
+            "type": "string"
+          },
+          "sender": {
             "type": "string"
           },
           "source_session_id": {
@@ -6848,6 +6857,9 @@
           "entry_id": {
             "type": "string"
           },
+          "is_error": {
+            "type": "boolean"
+          },
           "kind": {
             "type": "string"
           },
@@ -6866,8 +6878,15 @@
           "role": {
             "type": "string"
           },
+          "sender": {
+            "type": "string"
+          },
           "session_id": {
             "type": "string"
+          },
+          "session_match_count": {
+            "description": "Matching blocks in this Session when group_by=session (exact for standard word/2-char-CJK queries; candidate count for phrase or case-sensitive queries).",
+            "type": "integer"
           },
           "session_title": {
             "type": "string"
@@ -6911,6 +6930,102 @@
         ],
         "type": "object"
       },
+      "astral_internal_recall_OutlineItem": {
+        "properties": {
+          "chars": {
+            "type": "integer"
+          },
+          "child_session_id": {
+            "type": "string"
+          },
+          "entry_id": {
+            "type": "string"
+          },
+          "is_error": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "preview": {
+            "type": "string"
+          },
+          "read_url": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "result_chars": {
+            "type": "integer"
+          },
+          "result_read_url": {
+            "type": "string"
+          },
+          "result_ref": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "sender": {
+            "type": "string"
+          },
+          "time": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "tool_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "time",
+          "kind",
+          "role",
+          "preview",
+          "chars",
+          "ref",
+          "read_url"
+        ],
+        "type": "object"
+      },
+      "astral_internal_recall_OutlinePage": {
+        "properties": {
+          "head_id": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/astral_internal_recall_OutlineItem"
+            },
+            "type": "array"
+          },
+          "newer_cursor": {
+            "type": "string"
+          },
+          "older_cursor": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "session_title": {
+            "type": "string"
+          },
+          "view": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "head_id",
+          "view",
+          "items"
+        ],
+        "type": "object"
+      },
       "astral_internal_recall_SearchPage": {
         "properties": {
           "hits": {
@@ -6946,8 +7061,12 @@
           "case_sensitive": {
             "type": "boolean"
           },
+          "computer_id": {
+            "description": "Filter Sessions bound to a specific Computer ID.",
+            "type": "string"
+          },
           "context_chars": {
-            "description": "Target passage width in Unicode code points, including the match. Default 600; 32–4096. No per-Session quota or overall model-context budget is applied.",
+            "description": "Target passage width in Unicode code points, including the match. Default 600; 32–4096.",
             "type": "integer"
           },
           "conversation_id": {
@@ -6957,8 +7076,19 @@
             "description": "Resume a fixed search snapshot with cursor and optional limit only. Cursors expire after 24 hours; source references do not.",
             "type": "string"
           },
+          "cwd": {
+            "description": "Filter Sessions whose working directory equals or sits under this path.",
+            "type": "string"
+          },
+          "group_by": {
+            "description": "Optional session folding. When set to session, returns at most max_per_session top passages per Session ordered by each Session's best score, with session_match_count.",
+            "enum": [
+              "session"
+            ],
+            "type": "string"
+          },
           "kinds": {
-            "description": "message, observation, tool_call, tool_result, attachment, summary. Default excludes summary; original pre-compaction history remains searchable.",
+            "description": "message, observation, tool_call, tool_result, attachment, summary, event. Default excludes summary; original pre-compaction history remains searchable.",
             "items": {
               "type": "string"
             },
@@ -6977,24 +7107,39 @@
             ],
             "type": "string"
           },
+          "max_per_session": {
+            "description": "Passages kept per Session when group_by=session. Default 2; 1–10.",
+            "type": "integer"
+          },
           "order": {
-            "description": "Default newest. Within each text part, passages are in character-offset order.",
+            "description": "Default relevance (BM25 + dialogue weighting; best-effort ranking across pages if concurrent writes update corpus statistics). Use newest or oldest for strictly deterministic chronological pagination.",
             "enum": [
+              "relevance",
               "newest",
               "oldest"
             ],
             "type": "string"
           },
           "query": {
-            "description": "Plain text, not an FTS expression. Required on the first page. Words are ANDed by default; phrase treats the entire query literally.",
+            "description": "Plain text, not an FTS expression. Required on the first page. Words are ANDed by default; ASCII/Latin terms match by word prefix, separator-delimited segments and camelCase sub-tokens (not arbitrary mid-word suffixes), while Chinese terms of 2+ characters match contiguous substrings via 2-grams. phrase requires the entire query to match consecutively.",
             "type": "string"
           },
           "roles": {
-            "description": "Optional user, assistant or tool role filter.",
+            "description": "Optional user, assistant, tool or system role filter.",
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "scope": {
+            "description": "Default dialogue (conversation messages, external IM messages, send_message replies, attachments; excludes tool logs and system events) unless kinds or tool role are specified explicitly. Use all to include tool calls/results and system events.",
+            "enum": [
+              "dialogue",
+              "all",
+              "tool",
+              "event"
+            ],
+            "type": "string"
           },
           "session_ids": {
             "description": "Omit to search all Sessions owned by the current Agent, including archived Sessions and inherited Fork history.",
@@ -7005,6 +7150,13 @@
           },
           "source": {
             "type": "string"
+          },
+          "tool_names": {
+            "description": "Optional tool name filter for tool_call/tool_result blocks.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -7017,11 +7169,17 @@
           "channel_platform": {
             "type": "string"
           },
+          "computer_id": {
+            "type": "string"
+          },
           "conversation_id": {
             "type": "string"
           },
           "created_at": {
             "format": "date-time",
+            "type": "string"
+          },
+          "cwd": {
             "type": "string"
           },
           "head_id": {
@@ -7038,6 +7196,9 @@
             "type": "string"
           },
           "source": {
+            "type": "string"
+          },
+          "subagent_parent_id": {
             "type": "string"
           },
           "title": {
@@ -20530,6 +20691,24 @@
             }
           },
           {
+            "description": "Filter Sessions bound to a specific Computer.",
+            "in": "query",
+            "name": "computer_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter Sessions whose working directory matches or sits under this path prefix.",
+            "in": "query",
+            "name": "cwd",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "Filter by the originating IM conversation.",
             "in": "query",
             "name": "conversation_id",
@@ -20591,7 +20770,7 @@
     },
     "/v1/sessions/search": {
       "post": {
-        "description": "Search committed text across this Agent's Sessions. Returns flat passages around real keyword matches; multiple passages from one Session are allowed. Filters precede pagination. Defaults: all whitespace-separated terms, case-insensitive, newest first, 600 characters per passage, 50 passages per page. Short Chinese words, code identifiers and punctuation match literally. No hidden per-Session quota, semantic summarization or global output budget. Independent Fork copies remain distinct. Shared-rollout ancestors are deduplicated, each Session exposes only its own history path, and pre-compaction originals remain searchable. The first request catches the index up to captured heads or fails; an empty page is not an unindexed-history result. Resume with cursor and optional limit. Use each hit's read_url to expand it.",
+        "description": "Search committed text across this Agent's Sessions. Defaults: scope=dialogue (user messages, assistant replies, IM observations and send_message; pass scope=all or scope=tool or tool_names to include tool calls/results), order=relevance (BM25 weighted by scope; best-effort ranking across pages under concurrent writes—use newest/oldest for strictly deterministic exhaustive pagination), all whitespace-separated terms, case-insensitive, 600 characters per passage, 50 passages per page. Pass group_by=session (with max_per_session 1–10, default 2) to fold hits by Session and return session_match_count. Supports computer_id, cwd, source, conversation_id, session_ids, roles, kinds, tool_names and after/before filters. ASCII/Latin terms match by word prefix, separator-delimited segments and camelCase sub-tokens (not arbitrary mid-word suffixes); Chinese 2+ character terms match contiguous substrings via 2-grams, with exact-scan fallback for single-character or punctuation queries. Independent Fork copies remain distinct; shared-rollout ancestors are deduplicated; pre-compaction originals remain searchable. Use each hit's read_url or /v1/sessions/{id}/outline to expand context.",
         "operationId": "agentSearchSessions",
         "requestBody": {
           "content": {
@@ -20773,6 +20952,124 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/astral_internal_recall_HistoryPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "command": []
+          }
+        ],
+        "tags": [
+          "Agent Gateway"
+        ]
+      }
+    },
+    "/v1/sessions/{id}/outline": {
+      "get": {
+        "description": "Return a compact chronological skeleton of a Session: user/assistant previews, paired tool_call+tool_result steps with error markers and spawn_agent child_session_id, character sizes, and exact ref/result_ref/read_url handles for on-demand full expansion via /v1/sessions/{id}/history. Supports view=steps|dialogue|user, anchoring around a ref, or filtering by after/before timestamps.",
+        "operationId": "agentSessionOutline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Outline granularity: steps (default, user/assistant/paired tool_call+tool_result), dialogue (user/assistant/send_message), or user (only user turns).",
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Stable source ref returned by search/outline/history. Centers the outline on this step.",
+            "in": "query",
+            "name": "around",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "older_cursor or newer_cursor returned by outline. Mutually exclusive with around.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "RFC3339 lower bound (inclusive) on entry time. Mutually exclusive with around.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "RFC3339 upper bound (exclusive) on entry time. Mutually exclusive with around.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Outline items before around, default 10; 0–200.",
+            "in": "query",
+            "name": "before_count",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Outline items after around, default 40 (steps) or 20 (dialogue/user); 0–200.",
+            "in": "query",
+            "name": "after_count",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Outline items per page, default 100; 1–500. Omit with around.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_recall_OutlinePage"
                 }
               }
             },

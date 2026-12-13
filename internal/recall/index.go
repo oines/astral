@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
+	"unicode/utf8"
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
@@ -20,6 +20,13 @@ import (
 	"github.com/oines/astral/internal/messages"
 	"github.com/oines/astral/internal/persistence"
 	_ "modernc.org/sqlite"
+)
+
+const (
+	recallSchemaVersion = 2
+	toolFTSHeadRunes    = 1536
+	toolFTSTailRunes    = 512
+	webSearchFTSMax     = 512
 )
 
 type Service struct {
@@ -56,11 +63,31 @@ CREATE TABLE IF NOT EXISTS entries (
  activity_at INTEGER NOT NULL, PRIMARY KEY(rollout_id,id)
 );
 CREATE TABLE IF NOT EXISTS blocks (
- id INTEGER PRIMARY KEY, rollout_id TEXT NOT NULL, entry_id TEXT NOT NULL,
- part INTEGER NOT NULL, kind TEXT NOT NULL, role TEXT NOT NULL, tool_name TEXT NOT NULL,
- text TEXT NOT NULL, folded TEXT NOT NULL, UNIQUE(rollout_id,entry_id,part)
+ id INTEGER PRIMARY KEY,
+ rollout_id TEXT NOT NULL,
+ entry_id TEXT NOT NULL,
+ part INTEGER NOT NULL,
+ kind TEXT NOT NULL,
+ role TEXT NOT NULL,
+ tool_name TEXT NOT NULL,
+ call_id TEXT NOT NULL,
+ sender TEXT NOT NULL,
+ is_error INTEGER NOT NULL,
+ is_self INTEGER NOT NULL,
+ scope TEXT NOT NULL,
+ chars INTEGER NOT NULL,
+ text TEXT NOT NULL,
+ UNIQUE(rollout_id,entry_id,part)
 );
-CREATE VIRTUAL TABLE IF NOT EXISTS blocks_fts USING fts5(folded, content='blocks', content_rowid='id', tokenize='trigram case_sensitive 1');
+CREATE INDEX IF NOT EXISTS blocks_send_msg ON blocks(rollout_id,entry_id) WHERE tool_name='send_message';
+CREATE INDEX IF NOT EXISTS blocks_tool_call_id ON blocks(rollout_id,call_id) WHERE kind='tool_call';
+CREATE INDEX IF NOT EXISTS blocks_tool_result_call ON blocks(rollout_id,call_id) WHERE kind='tool_result';
+CREATE VIRTUAL TABLE IF NOT EXISTS blocks_fts USING fts5(
+ tokens,
+ content='',
+ contentless_delete=1,
+ tokenize='unicode61 remove_diacritics 0'
+);
 CREATE TABLE IF NOT EXISTS snapshots (
  id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, kind TEXT NOT NULL,
  request BLOB NOT NULL, expires_at INTEGER NOT NULL
@@ -79,7 +106,8 @@ CREATE TABLE IF NOT EXISTS snapshot_sessions (
 );
 CREATE INDEX IF NOT EXISTS snapshot_session ON snapshot_sessions(session_id);
 CREATE INDEX IF NOT EXISTS snapshot_rollout ON snapshot_sessions(rollout_id);
-PRAGMA user_version=1;
+CREATE INDEX IF NOT EXISTS snapshot_snap_rollout ON snapshot_sessions(snapshot_id,rollout_id);
+PRAGMA user_version=2;
 `
 
 // Keep the connection pool available throughout an operation, excluding Close
@@ -104,15 +132,7 @@ func (s *Service) acquireDatabase(ctx context.Context) (*sql.DB, func(), error) 
 	}
 }
 
-// Called under mu. Index schema versions are separate from Core's format.
-func (s *Service) database(ctx context.Context) (*sql.DB, error) {
-	if s.closed {
-		return nil, core.ErrClosed
-	}
-	if s.db != nil {
-		return s.db, nil
-	}
-	path := filepath.Join(s.store.Directory, "recall.db")
+func openRecallSQLite(path string) (*sql.DB, error) {
 	uriPath := filepath.ToSlash(path)
 	if runtime.GOOS == "windows" && len(uriPath) >= 2 && uriPath[1] == ':' {
 		uriPath = "/" + uriPath
@@ -130,12 +150,45 @@ func (s *Service) database(ctx context.Context) (*sql.DB, error) {
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxIdleTime(3 * time.Minute)
+	return db, nil
+}
+
+// Called under mu. Index schema versions are separate from Core's format.
+func (s *Service) database(ctx context.Context) (*sql.DB, error) {
+	if s.closed {
+		return nil, core.ErrClosed
+	}
+	if s.db != nil {
+		return s.db, nil
+	}
+	path := filepath.Join(s.store.Directory, "recall.db")
+	db, err := openRecallSQLite(path)
+	if err != nil {
+		return nil, err
+	}
 	fail := func(err error) (*sql.DB, error) { _ = db.Close(); return nil, err }
 	var version int
 	if err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fail(err)
 	}
-	if version != 0 && version != 1 {
+	if version == 1 {
+		// Disposable v1 index: recreate cleanly on disk so old trigram/folded pages
+		// are immediately reclaimed without paying a full VACUUM copy.
+		if err = db.Close(); err != nil {
+			return nil, err
+		}
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			if rmErr := os.Remove(path + suffix); rmErr != nil && !os.IsNotExist(rmErr) {
+				return nil, rmErr
+			}
+		}
+		db, err = openRecallSQLite(path)
+		if err != nil {
+			return nil, err
+		}
+		version = 0
+	}
+	if version != 0 && version != recallSchemaVersion {
 		return fail(fmt.Errorf("unsupported recall index %d; remove recall.db while the server is stopped to rebuild it", version))
 	}
 	if _, err = db.ExecContext(ctx, schema); err != nil {
@@ -149,73 +202,253 @@ func (s *Service) database(ctx context.Context) (*sql.DB, error) {
 }
 
 type block struct {
-	part                   int
-	kind, role, tool, text string
+	part     int
+	kind     string
+	role     string
+	tool     string
+	callID   string
+	sender   string
+	isError  bool
+	isSelf   bool
+	scope    string
+	chars    int
+	text     string
+	ftsInput string
 }
 
-// extract defines version 1 of the stable text-part projection. It indexes
-// committed content once, never frozen requests, reasoning or image payloads.
+// extract defines version 2 of the stable text-part projection. It indexes
+// committed content once, skips control-plane noise (environment/identity/model
+// notices, triggers, reaction acks, image preview hints), separates dialogue/
+// tool/event scopes, and trims verbose tool logs only for FTS while keeping
+// blocks.text complete and untruncated.
 func extract(e core.Entry) []block {
 	var result []block
-	add := func(kind, role, tool, text string) {
-		if text != "" {
-			result = append(result, block{part: len(result), kind: kind, role: role, tool: tool, text: text})
+	add := func(b block) {
+		if b.text == "" {
+			return
 		}
+		b.part = len(result)
+		b.chars = utf8.RuneCountInString(b.text)
+		result = append(result, b)
 	}
 	if e.Message != nil {
 		m := e.Message
-		if m.ContextKind == "astral.environment" || m.ContextKind == "im.trigger" || m.Role == core.RoleDeveloper || m.Failed() {
+		if m.Role == core.RoleDeveloper || m.Failed() || isIgnoredContextKind(m.ContextKind) {
 			return nil
-		}
-		kind := "message"
-		if e.Kind == core.EntryContext {
-			kind = "observation"
 		}
 		var metadata messages.Metadata
 		_ = json.Unmarshal(m.Metadata, &metadata)
-		if metadata.Source == "im.trigger" {
+		if metadata.Source == "im.trigger" || metadata.Source == "external.trigger" {
 			return nil
 		}
-		display := metadata.Source == "web" || metadata.Source == "acp" || metadata.Source == "im"
+		sender := senderLabel(metadata.Sender)
+		kind, role, scope, isSelf := classifyMessage(e.Kind, m, metadata)
+		display := metadata.Source == "web" || metadata.Source == "acp" || metadata.Source == "im" || metadata.Source == "schedule" || metadata.Source == "external"
+
 		for i, part := range m.Content {
 			switch part.Type {
 			case "text":
 				text := part.Text
 				if display && i == 0 {
-					text = metadata.DisplayText
+					if metadata.DisplayText != "" || metadata.Source == "web" || metadata.Source == "acp" || metadata.Source == "im" {
+						text = metadata.DisplayText
+					}
 				}
-				add(kind, string(m.Role), "", text)
+				if metadata.Source == "im" && i > 0 && isIMBoilerplateText(text) {
+					continue
+				}
+				if kind == "observation" && isNoiseObservation(part.Text, text) {
+					continue
+				}
+				ftsIn := text
+				if isSelf {
+					ftsIn = ""
+				} else if scope == "event" {
+					ftsIn = headTailRunes(text, toolFTSHeadRunes, toolFTSTailRunes)
+				}
+				add(block{
+					kind: kind, role: role, sender: sender,
+					isSelf: isSelf, scope: scope, text: text, ftsInput: ftsIn,
+				})
 			case "tool_call":
-				if part.ToolCall != nil {
-					add("tool_call", string(m.Role), part.ToolCall.Name, string(part.ToolCall.Arguments))
+				if part.ToolCall == nil {
+					continue
 				}
+				tc := part.ToolCall
+				rawArgs := string(tc.Arguments)
+				if tc.Name == "send_message" {
+					text := extractSendMessageText(tc.Arguments)
+					if text == "" {
+						text = rawArgs
+					}
+					add(block{
+						kind: "tool_call", role: string(m.Role), tool: tc.Name, callID: tc.ID,
+						scope: "dialogue", text: text, ftsInput: text,
+					})
+					continue
+				}
+				ftsIn := headTailRunes(rawArgs, toolFTSHeadRunes, toolFTSTailRunes)
+				add(block{
+					kind: "tool_call", role: string(m.Role), tool: tc.Name, callID: tc.ID,
+					scope: "tool", text: rawArgs, ftsInput: ftsIn,
+				})
 			}
 		}
-		if display {
+		if display && !isSelf {
 			for _, file := range metadata.Files {
-				add("attachment", string(m.Role), "", file.DisplayName+"\n"+file.MediaType+"\n"+file.Path)
+				txt := file.DisplayName + "\n" + file.MediaType + "\n" + file.Path
+				add(block{kind: "attachment", role: role, sender: sender, scope: "dialogue", text: txt, ftsInput: txt})
 			}
 			for _, attachment := range metadata.Attachments {
-				add("attachment", string(m.Role), "", attachment.Name+"\n"+attachment.MediaType+"\n"+attachment.Ref)
+				txt := attachment.Name + "\n" + attachment.MediaType + "\n" + attachment.Ref
+				add(block{kind: "attachment", role: role, sender: sender, scope: "dialogue", text: txt, ftsInput: txt})
 			}
 		}
 	}
 	if e.Tool != nil && e.Tool.Result != nil {
+		toolName := e.Tool.Invocation.Call.Name
+		callID := e.Tool.Invocation.Call.ID
+		isErr := e.Tool.Result.IsError
 		for _, part := range e.Tool.Result.Content {
-			if part.Type == "text" {
-				add("tool_result", "tool", e.Tool.Invocation.Call.Name, part.Text)
+			if part.Type != "text" || part.Text == "" {
+				continue
 			}
+			var ftsIn string
+			if toolName == "web_search" {
+				ftsIn = extractWebSearchFTS(part.Text)
+			} else {
+				ftsIn = headTailRunes(part.Text, toolFTSHeadRunes, toolFTSTailRunes)
+			}
+			add(block{
+				kind: "tool_result", role: "tool", tool: toolName, callID: callID,
+				isError: isErr, scope: "tool", text: part.Text, ftsInput: ftsIn,
+			})
 		}
 	}
-	if e.Compaction != nil {
-		add("summary", "assistant", "", e.Compaction.Summary)
+	if e.Compaction != nil && e.Compaction.Summary != "" {
+		add(block{
+			kind: "summary", role: "assistant", scope: "dialogue",
+			text: e.Compaction.Summary, ftsInput: e.Compaction.Summary,
+		})
 	}
 	return result
 }
 
-// Unicode simple lowercasing preserves the number of code points, so matching
-// on folded text never changes source offsets (unlike byte-based slicing).
-func fold(text string) string { return strings.Map(unicode.ToLower, text) }
+func isIgnoredContextKind(kind string) bool {
+	switch kind {
+	case "astral.environment", "astral.identity", "astral.model", "im.trigger", "im.reply_reminder", "external.wakeup":
+		return true
+	default:
+		return false
+	}
+}
+
+func classifyMessage(entryKind core.EntryKind, m *core.Message, meta messages.Metadata) (kind, role, scope string, isSelf bool) {
+	role = string(m.Role)
+	if meta.Source == "schedule" || m.ContextKind == "astral.subagent" || m.ContextKind == "external.events" {
+		return "event", "system", "event", false
+	}
+	if m.ContextKind == "astral.subagent_instruction" {
+		return "message", "user", "dialogue", false
+	}
+	if entryKind == core.EntryContext {
+		if m.ContextKind == "im.observation" || meta.Source == "im" {
+			if meta.Self {
+				return "observation", "assistant", "event", true
+			}
+			return "observation", "user", "dialogue", false
+		}
+		return "observation", role, "dialogue", false
+	}
+	return "message", role, "dialogue", false
+}
+
+func senderLabel(s domain.Sender) string {
+	if s.Name != "" {
+		return s.Name
+	}
+	if s.Username != "" {
+		return s.Username
+	}
+	return s.ID
+}
+
+func isIMBoilerplateText(text string) bool {
+	return strings.HasPrefix(text, "[IM image file-id=") ||
+		strings.HasPrefix(text, "[Sticker ") ||
+		strings.HasPrefix(text, "[Animated sticker") ||
+		strings.HasPrefix(text, "[Video sticker")
+}
+
+func isNoiseObservation(rawXML, display string) bool {
+	trimmed := strings.TrimSpace(display)
+	if trimmed == "" {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "Telegram accepted the bot's reaction") {
+		return true
+	}
+	if strings.HasPrefix(rawXML, "<event ") && strings.Contains(rawXML, `kind="message.reaction`) {
+		return true
+	}
+	if isIMBoilerplateText(trimmed) {
+		return true
+	}
+	return false
+}
+
+func extractSendMessageText(raw json.RawMessage) string {
+	var payload struct {
+		Text  string `json:"text"`
+		Parts []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"parts"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return ""
+	}
+	if payload.Text != "" {
+		return payload.Text
+	}
+	var parts []string
+	for _, p := range payload.Parts {
+		if p.Text != "" {
+			parts = append(parts, p.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func extractWebSearchFTS(raw string) string {
+	var payload struct {
+		Query   string `json:"query"`
+		Results []struct {
+			Title string `json:"title"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return headTailRunes(raw, webSearchFTSMax, 0)
+	}
+	var b strings.Builder
+	writePart := func(s string) {
+		if s == "" {
+			return
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(s)
+	}
+	writePart(payload.Query)
+	for _, r := range payload.Results {
+		writePart(r.Title)
+		if b.Len() >= webSearchFTSMax*2 {
+			break
+		}
+	}
+	return headTailRunes(b.String(), webSearchFTSMax, 0)
+}
 
 func (s *Service) activeAgent(ctx context.Context, id string) error {
 	if id == "" {
@@ -261,7 +494,11 @@ func summary(record domain.Session, head string, activity int64) Session {
 	if at := time.Unix(0, activity).UTC(); activity != 0 && at.After(last) {
 		last = at
 	}
-	return Session{ID: record.ID, Title: record.Title, Source: record.Source, ConversationID: record.ConversationID,
-		ChannelPlatform: record.ChannelPlatform, ParentSessionID: record.ParentSessionID, Archived: record.Archived,
-		CreatedAt: record.CreatedAt, LastActivityAt: last, HeadID: head}
+	return Session{
+		ID: record.ID, Title: record.Title, Source: record.Source,
+		ComputerID: record.ComputerID, CWD: record.CWD,
+		ConversationID: record.ConversationID, ChannelPlatform: record.ChannelPlatform,
+		ParentSessionID: record.ParentSessionID, SubagentParentID: record.SubagentParentID,
+		Archived: record.Archived, CreatedAt: record.CreatedAt, LastActivityAt: last, HeadID: head,
+	}
 }

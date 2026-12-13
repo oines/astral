@@ -36,15 +36,22 @@ type indexedText struct {
 	Kind      string
 	Role      string
 	ToolName  string
+	CallID    string
+	Sender    string
+	IsError   bool
+	IsSelf    bool
+	Scope     string
 	Body      string
 }
 
 func sliceText(item indexedText, body []rune, start, end int, ref reference) Excerpt {
 	token := encode(ref)
-	return Excerpt{EntryID: item.EntryID, SourceSessionID: item.WriterID, Part: item.Part,
-		Kind: item.Kind, Role: item.Role, ToolName: item.ToolName, Time: time.Unix(0, item.Time).UTC(),
-		Text: string(body[start:end]), Start: start, End: end, TotalChars: len(body), Ref: token,
-		ReadURL: "/v1/sessions/" + url.PathEscape(ref.SessionID) + "/history?around=" + url.QueryEscape(token)}
+	return Excerpt{
+		EntryID: item.EntryID, SourceSessionID: item.WriterID, Part: item.Part,
+		Kind: item.Kind, Role: item.Role, Sender: item.Sender, ToolName: item.ToolName, IsError: item.IsError,
+		Time: time.Unix(0, item.Time).UTC(), Text: string(body[start:end]), Start: start, End: end, TotalChars: len(body),
+		Ref: token, ReadURL: "/v1/sessions/" + url.PathEscape(ref.SessionID) + "/history?around=" + url.QueryEscape(token),
+	}
 }
 
 const branchPath = `WITH RECURSIVE chain(id,parent_id) AS (
@@ -61,11 +68,15 @@ func onPath(ctx context.Context, db *sql.DB, rollout, head, entry string) (bool,
 	return err == nil, err
 }
 
-const textColumns = "b.id,b.rollout_id,b.entry_id,e.writer_id,e.sequence,e.time,b.part,b.kind,b.role,b.tool_name,b.text"
+const textColumns = "b.id,b.rollout_id,b.entry_id,e.writer_id,e.sequence,e.time,b.part,b.kind,b.role,b.tool_name,b.call_id,b.sender,b.is_error,b.is_self,b.scope,b.text"
 
 func scanText(row interface{ Scan(...any) error }) (indexedText, error) {
 	var item indexedText
-	err := row.Scan(&item.ID, &item.RolloutID, &item.EntryID, &item.WriterID, &item.Sequence, &item.Time, &item.Part, &item.Kind, &item.Role, &item.ToolName, &item.Body)
+	var isErr, isSelf int
+	err := row.Scan(&item.ID, &item.RolloutID, &item.EntryID, &item.WriterID, &item.Sequence, &item.Time, &item.Part,
+		&item.Kind, &item.Role, &item.ToolName, &item.CallID, &item.Sender, &isErr, &isSelf, &item.Scope, &item.Body)
+	item.IsError = isErr != 0
+	item.IsSelf = isSelf != 0
 	return item, err
 }
 
