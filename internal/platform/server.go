@@ -336,6 +336,7 @@ func (s *Server) Start() error {
 	if err := s.Harness.WakeEndpoints.Start(s.ctx); err != nil {
 		return err
 	}
+	s.Harness.Recall.StartBackground(s.ctx)
 	s.startUpdateChecks()
 	return nil
 }

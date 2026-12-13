@@ -59,9 +59,64 @@ const branchPath = `WITH RECURSIVE chain(id,parent_id) AS (
  UNION ALL SELECT e.id,e.parent_id FROM chain c JOIN entries e ON e.rollout_id=? AND e.id=c.parent_id
 ) `
 
+// rolloutLinearCeiling returns headSeq and the highest sequence guaranteed to
+// lie on the unique linear prefix reaching headID. ok is false if headID is
+// missing or rollout_meta has no record; for a strictly linear rollout,
+// ceiling == headSeq.
+func rolloutLinearCeiling(ctx context.Context, db *sql.DB, rollout, headID string) (headSeq, ceiling int64, ok bool, err error) {
+	var hSeq, minFork sql.NullInt64
+	var hasMeta bool
+	err = db.QueryRowContext(ctx, `SELECT
+ (SELECT sequence FROM entries WHERE rollout_id=? AND id=?),
+ EXISTS(SELECT 1 FROM rollout_meta WHERE rollout_id=?),
+ (SELECT min_fork_seq FROM rollout_meta WHERE rollout_id=?)`,
+		rollout, headID, rollout, rollout).Scan(&hSeq, &hasMeta, &minFork)
+	if err != nil || !hSeq.Valid {
+		return 0, 0, false, err
+	}
+	headSeq = hSeq.Int64
+	if !hasMeta {
+		return headSeq, -1, false, nil
+	}
+	if !minFork.Valid || headSeq <= minFork.Int64 {
+		return headSeq, headSeq, true, nil
+	}
+	return headSeq, minFork.Int64, true, nil
+}
+
 func onPath(ctx context.Context, db *sql.DB, rollout, head, entry string) (bool, error) {
+	if head == entry {
+		var exists int
+		err := db.QueryRowContext(ctx, "SELECT 1 FROM entries WHERE rollout_id=? AND id=?", rollout, head).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	var headSeq, entrySeq, minFork sql.NullInt64
+	var hasMeta bool
+	err := db.QueryRowContext(ctx, `SELECT
+ (SELECT sequence FROM entries WHERE rollout_id=? AND id=?),
+ (SELECT sequence FROM entries WHERE rollout_id=? AND id=?),
+ EXISTS(SELECT 1 FROM rollout_meta WHERE rollout_id=?),
+ (SELECT min_fork_seq FROM rollout_meta WHERE rollout_id=?)`,
+		rollout, head, rollout, entry, rollout, rollout).Scan(&headSeq, &entrySeq, &hasMeta, &minFork)
+	if err != nil {
+		return false, err
+	}
+	if !headSeq.Valid || !entrySeq.Valid || entrySeq.Int64 > headSeq.Int64 {
+		return false, nil
+	}
+	if hasMeta && (!minFork.Valid || entrySeq.Int64 <= minFork.Int64) {
+		return true, nil
+	}
 	var exists int
-	err := db.QueryRowContext(ctx, branchPath+"SELECT 1 FROM chain WHERE id=? LIMIT 1", rollout, head, rollout, entry).Scan(&exists)
+	err = db.QueryRowContext(ctx, `WITH RECURSIVE chain(id,parent_id,sequence) AS (
+ SELECT id,parent_id,sequence FROM entries WHERE rollout_id=? AND id=?
+ UNION ALL
+ SELECT e.id,e.parent_id,e.sequence FROM chain c
+ JOIN entries e ON e.rollout_id=? AND e.id=c.parent_id WHERE c.sequence>?
+) SELECT 1 FROM chain WHERE id=? LIMIT 1`, rollout, head, rollout, entrySeq.Int64, entry).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -109,11 +164,50 @@ SELECT ` + textColumns + ` FROM chain c
  JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id
  WHERE c.id<>? OR b.part>? ORDER BY e.sequence,b.part LIMIT ?`
 
+const newerLinearTextSQL = `SELECT ` + textColumns + ` FROM entries e
+ CROSS JOIN blocks b ON b.rollout_id=e.rollout_id AND b.entry_id=e.id
+ WHERE e.rollout_id=? AND e.sequence>=? AND e.sequence<=?
+ AND (e.id<>? OR b.part>?)
+ ORDER BY e.sequence,b.part LIMIT ?`
+
 func adjacent(ctx context.Context, db *sql.DB, ref reference, anchor *indexedText, direction string, limit int) ([]indexedText, bool, error) {
 	indexedRollout := ref.RolloutID
 	start, anchorID, part := ref.HeadID, "", 0
 	if anchor != nil {
 		anchorID, part = anchor.EntryID, anchor.Part
+	}
+	if direction != "older" && anchor != nil {
+		headSeq, ceiling, ok, err := rolloutLinearCeiling(ctx, db, indexedRollout, ref.HeadID)
+		if err != nil {
+			return nil, false, err
+		}
+		if ok && anchor.Sequence <= ceiling {
+			rows, qErr := db.QueryContext(ctx, newerLinearTextSQL, indexedRollout, anchor.Sequence, ceiling, anchorID, part, limit+1)
+			if qErr != nil {
+				return nil, false, qErr
+			}
+			items := []indexedText{}
+			for rows.Next() {
+				item, readErr := scanText(rows)
+				if readErr != nil {
+					rows.Close()
+					return nil, false, readErr
+				}
+				items = append(items, item)
+			}
+			rowErr := rows.Err()
+			rows.Close()
+			if rowErr != nil {
+				return nil, false, rowErr
+			}
+			if ceiling == headSeq || len(items) > limit {
+				more := len(items) > limit
+				if more {
+					items = items[:limit]
+				}
+				return items, more, nil
+			}
+		}
 	}
 	query := newerTextSQL
 	var args []any
@@ -225,7 +319,7 @@ func (s *Service) Read(ctx context.Context, agentID, sessionID string, request R
 	// to build the rollout index. Reauthorize before looking at index rows.
 	_, err = s.authorize(ctx, agentID, sessionID)
 	if err == nil {
-		err = s.indexHead(ctx, db, state.RolloutID, state.Branch.HeadID)
+		_, err = s.indexHead(ctx, db, state.RolloutID, state.Branch.HeadID)
 	}
 	if err != nil {
 		return page, err

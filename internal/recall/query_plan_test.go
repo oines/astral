@@ -13,40 +13,55 @@ func TestSearchPlansFTSCandidatesBeforeBlockLookups(t *testing.T) {
 	}
 	defer release()
 	for _, q := range []string{"index needle", "调研", "WMS 调研"} {
-		t.Run(q, func(t *testing.T) {
-			request, terms, err := normalizeSearch(SearchRequest{Query: q})
-			if err != nil {
-				t.Fatal(err)
-			}
-			query, args := searchQuery(request, terms, cursor{Snapshot: "fixture"}, 20, false, false)
-			rows, err := db.QueryContext(f.ctx, "EXPLAIN QUERY PLAN "+query, args...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer rows.Close()
-			ftsIdx, blockLookup := -1, -1
-			var plan []string
-			for rows.Next() {
-				var id, parent, unused int
-				var detail string
-				if err = rows.Scan(&id, &parent, &unused, &detail); err != nil {
+		for _, mode := range []struct {
+			name    string
+			rollout []string
+		}{
+			{"all_rollouts", nil},
+			{"single_rollout", []string{"r1"}},
+		} {
+			t.Run(q+"/"+mode.name, func(t *testing.T) {
+				request, terms, err := normalizeSearch(SearchRequest{Query: q})
+				if err != nil {
 					t.Fatal(err)
 				}
-				plan = append(plan, detail)
-				if strings.Contains(detail, "SCAN blocks_fts VIRTUAL TABLE INDEX") {
-					ftsIdx = len(plan)
+				query, args, _ := searchCandidateQuery(request, terms, cursor{}, mode.rollout)
+				// Verify default scope=dialogue pushes the column filter directly into FTS5 MATCH.
+				if !strings.HasPrefix(args[0].(string), "dialogue : (") {
+					t.Fatalf("expected FTS5 dialogue column filter for %q, got %q", q, args[0])
 				}
-				if blockLookup < 0 && strings.Contains(detail, "SEARCH b USING INTEGER PRIMARY KEY") {
-					blockLookup = len(plan)
+				rows, err := db.QueryContext(f.ctx, "EXPLAIN QUERY PLAN "+query, args...)
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			if err = rows.Err(); err != nil {
-				t.Fatal(err)
-			}
-			if ftsIdx < 0 || blockLookup < ftsIdx {
-				t.Fatalf("expected FTS5 to drive rowid lookups for %q: %s", q, strings.Join(plan, " | "))
-			}
-		})
+				defer rows.Close()
+				ftsIdx, blockLookup := -1, -1
+				var plan []string
+				for rows.Next() {
+					var id, parent, unused int
+					var detail string
+					if err = rows.Scan(&id, &parent, &unused, &detail); err != nil {
+						t.Fatal(err)
+					}
+					plan = append(plan, detail)
+					if strings.Contains(detail, "SCAN blocks_fts VIRTUAL TABLE INDEX") {
+						ftsIdx = len(plan)
+					}
+					if blockLookup < 0 && strings.Contains(detail, "SEARCH b USING INTEGER PRIMARY KEY") {
+						blockLookup = len(plan)
+					}
+					if strings.Contains(detail, "TEMP B-TREE") || strings.Contains(detail, "MATERIALIZE") {
+						t.Fatalf("unexpected ephemeral B-tree in hot search plan for %q: %s", q, strings.Join(plan, " | "))
+					}
+				}
+				if err = rows.Err(); err != nil {
+					t.Fatal(err)
+				}
+				if ftsIdx < 0 || blockLookup < ftsIdx {
+					t.Fatalf("expected FTS5 to drive rowid lookups for %q: %s", q, strings.Join(plan, " | "))
+				}
+			})
+		}
 	}
 
 	// Verify Outline tool_result batch pairing uses the partial call_id index.

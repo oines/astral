@@ -58,14 +58,21 @@ func (s *Service) DeleteSession(ctx context.Context, id, rollout string) error {
 		return err
 	}
 	if rollout != "" {
+		s.invalidateRolloutHeads(rollout)
 		if _, err = tx.ExecContext(ctx, "DELETE FROM blocks_fts WHERE rowid IN (SELECT id FROM blocks WHERE rollout_id=?)", rollout); err != nil {
 			return err
 		}
-		for _, table := range []string{"blocks", "entries", "catalog_heads"} {
+		for _, table := range []string{"blocks", "entries", "rollout_meta", "catalog_heads"} {
 			if _, err = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE rollout_id=?", rollout); err != nil {
 				return err
 			}
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if rollout != "" {
+		s.invalidateRolloutHeads(rollout)
+	}
+	return nil
 }

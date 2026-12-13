@@ -25,7 +25,9 @@ CREATE TEMP TABLE recall_stage_blocks (
 ) WITHOUT ROWID;`
 
 const indexEntryExists = "SELECT EXISTS(SELECT 1 FROM entries WHERE rollout_id=? AND id=?)"
+const indexEntrySeq = "SELECT sequence FROM entries WHERE rollout_id=? AND id=?"
 const indexPageSize = 32
+const maxIndexPageSize = 512
 
 func boolInt(v bool) int {
 	if v {
@@ -39,27 +41,35 @@ func boolInt(v bool) int {
 // writer. Publish oldest-first in bounded batches: an indexed head always has
 // all ancestors, including if a build stops between batches.
 // The caller serializes index and deletion for the affected rollout.
-func (s *Service) indexHead(ctx context.Context, db *sql.DB, rollout, head string) error {
+func (s *Service) indexHead(ctx context.Context, db *sql.DB, rollout, head string) (int64, error) {
 	if head == "" {
-		return nil
+		return 0, nil
 	}
-	var indexed bool
-	if err := db.QueryRowContext(ctx, indexEntryExists, rollout, head).Scan(&indexed); err != nil || indexed {
-		return err
+	if seq, ok := s.cachedHeadSeq(rollout, head); ok {
+		return seq, nil
+	}
+	var seq int64
+	err := db.QueryRowContext(ctx, indexEntrySeq, rollout, head).Scan(&seq)
+	if err == nil {
+		s.cacheHeadSeq(rollout, head, seq)
+		return seq, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
 	}
 	var hasAncestors bool
 	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM entries WHERE rollout_id=?)", rollout).Scan(&hasAncestors); err != nil {
-		return err
+		return 0, err
 	}
 	select {
 	case s.indexSlots <- struct{}{}:
 		defer func() { <-s.indexSlots }()
 	case <-ctx.Done():
-		return ctx.Err()
+		return 0, ctx.Err()
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer conn.Close()
 	defer func() {
@@ -72,33 +82,35 @@ func (s *Service) indexHead(ctx context.Context, db *sql.DB, rollout, head strin
 		}
 	}()
 	if _, err = conn.ExecContext(ctx, stageIndexSchema); err != nil {
-		return err
+		return 0, err
 	}
-	batches, err := s.stageIndex(ctx, conn, rollout, head, hasAncestors)
+	batches, headSeq, err := s.stageIndex(ctx, conn, rollout, head, hasAncestors)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	for i := len(batches) - 1; i > 0; i-- {
 		if err = publishIndexBatch(ctx, conn, rollout, batches[i-1]+1, batches[i]); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	s.cacheHeadSeq(rollout, head, headSeq)
+	return headSeq, nil
 }
 
-func (s *Service) stageIndex(ctx context.Context, conn *sql.Conn, rollout, head string, hasAncestors bool) ([]int, error) {
+func (s *Service) stageIndex(ctx context.Context, conn *sql.Conn, rollout, head string, hasAncestors bool) ([]int, int64, error) {
 	entries, err := conn.PrepareContext(ctx, "INSERT INTO temp.recall_stage_entries VALUES(?,?,?,?,?,?,?)")
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer entries.Close()
 	blocks, err := conn.PrepareContext(ctx, "INSERT INTO temp.recall_stage_blocks VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer blocks.Close()
 	batches := []int{0}
 	count := 0
+	var headSeq int64
 	limit := indexPageSize
 	if hasAncestors {
 		// The usual incremental update is one new message. Avoid hydrating a
@@ -113,7 +125,7 @@ func (s *Service) stageIndex(ctx context.Context, conn *sql.Conn, rollout, head 
 	for current := head; current != ""; {
 		if hasAncestors && count != 0 {
 			if found, err := indexed(current); err != nil || found {
-				return batches, err
+				return batches, headSeq, err
 			}
 		}
 		page, err := s.core.Scan(ctx, rollout, core.Query{PathHead: current, Limit: limit, MaxBytes: 8 << 20})
@@ -123,39 +135,42 @@ func (s *Service) stageIndex(ctx context.Context, conn *sql.Conn, rollout, head 
 			page, err = s.core.Scan(ctx, rollout, core.Query{PathHead: current, Limit: 1, MaxBytes: math.MaxInt})
 		}
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		for i, record := range page.Records {
 			e := record.Entry
 			if record.Projection == nil || e.ID != current || e.ParentID == current {
-				return nil, core.ErrCorrupt
+				return nil, 0, core.ErrCorrupt
 			}
 			if hasAncestors && i > 0 {
 				if found, err := indexed(e.ID); err != nil {
-					return nil, err
+					return nil, 0, err
 				} else if found {
-					return append(batches, count), nil
+					return append(batches, count), headSeq, nil
 				}
 			}
 			count++
+			if count == 1 {
+				headSeq = int64(e.Sequence)
+			}
 			if _, err = entries.ExecContext(ctx, count, e.ID, e.ParentID, e.SessionID, e.Sequence, e.Time.UnixNano(), activityTime(e)); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			for _, part := range extract(e) {
 				tokens := tokenizeForIndex(part.ftsInput)
 				if _, err = blocks.ExecContext(ctx, count, part.part, part.kind, part.role, part.tool, part.callID, part.sender, boolInt(part.isError), boolInt(part.isSelf), part.scope, part.chars, part.text, tokens); err != nil {
-					return nil, err
+					return nil, 0, err
 				}
 			}
 			current = e.ParentID
 		}
 		if len(page.Records) == 0 || current != page.Next {
-			return nil, core.ErrCorrupt
+			return nil, 0, core.ErrCorrupt
 		}
 		batches = append(batches, count)
-		limit = min(indexPageSize, limit*2)
+		limit = min(maxIndexPageSize, limit*2)
 	}
-	return batches, nil
+	return batches, headSeq, nil
 }
 
 func publishIndexBatch(ctx context.Context, conn *sql.Conn, rollout string, first, last int) error {
@@ -177,6 +192,48 @@ INSERT INTO entries SELECT ?,s.id,s.parent_id,s.writer_id,s.sequence,s.time,a.at
 	if err != nil {
 		return err
 	}
+	// Maintain linear-prefix metadata for O(1) visibility checks during Search.
+	var oldestParent, newestID string
+	var newestSeq int64
+	if err = tx.QueryRowContext(ctx, `SELECT
+ (SELECT parent_id FROM temp.recall_stage_entries WHERE ordinal=?),
+ (SELECT id FROM temp.recall_stage_entries WHERE ordinal=?),
+ (SELECT sequence FROM temp.recall_stage_entries WHERE ordinal=?)`, last, first, first).Scan(&oldestParent, &newestID, &newestSeq); err != nil {
+		return err
+	}
+	var existingHead string
+	var existingSeq int64
+	var minForkSeq sql.NullInt64
+	metaErr := tx.QueryRowContext(ctx, "SELECT head_id,head_seq,min_fork_seq FROM rollout_meta WHERE rollout_id=?", rollout).Scan(&existingHead, &existingSeq, &minForkSeq)
+	switch {
+	case errors.Is(metaErr, sql.ErrNoRows):
+		if _, err = tx.ExecContext(ctx, "INSERT INTO rollout_meta(rollout_id,head_id,head_seq,min_fork_seq) VALUES(?,?,?,NULL)", rollout, newestID, newestSeq); err != nil {
+			return err
+		}
+	case metaErr != nil:
+		return metaErr
+	case !minForkSeq.Valid && oldestParent == existingHead:
+		if _, err = tx.ExecContext(ctx, "UPDATE rollout_meta SET head_id=?,head_seq=? WHERE rollout_id=?", newestID, newestSeq, rollout); err != nil {
+			return err
+		}
+	default:
+		forkSeq := int64(-1)
+		if oldestParent != "" {
+			if err = tx.QueryRowContext(ctx, "SELECT sequence FROM entries WHERE rollout_id=? AND id=?", rollout, oldestParent).Scan(&forkSeq); err != nil {
+				return err
+			}
+		}
+		if !minForkSeq.Valid || forkSeq < minForkSeq.Int64 {
+			minForkSeq = sql.NullInt64{Int64: forkSeq, Valid: true}
+		}
+		if newestSeq > existingSeq {
+			existingHead, existingSeq = newestID, newestSeq
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE rollout_meta SET head_id=?,head_seq=?,min_fork_seq=? WHERE rollout_id=?", existingHead, existingSeq, minForkSeq.Int64, rollout); err != nil {
+			return err
+		}
+	}
+
 	_, err = tx.ExecContext(ctx, `INSERT INTO blocks(rollout_id,entry_id,part,kind,role,tool_name,call_id,sender,is_error,is_self,scope,chars,text)
  SELECT ?,s.id,b.part,b.kind,b.role,b.tool_name,b.call_id,b.sender,b.is_error,b.is_self,b.scope,b.chars,b.text
  FROM temp.recall_stage_blocks b JOIN temp.recall_stage_entries s USING(ordinal)
@@ -184,8 +241,11 @@ INSERT INTO entries SELECT ?,s.id,s.parent_id,s.writer_id,s.sequence,s.time,a.at
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO blocks_fts(rowid,tokens)
- SELECT b.id,sb.tokens
+	_, err = tx.ExecContext(ctx, `INSERT INTO blocks_fts(rowid,dialogue,tool,event)
+ SELECT b.id,
+  CASE WHEN sb.scope='dialogue' THEN sb.tokens ELSE '' END,
+  CASE WHEN sb.scope='tool' THEN sb.tokens ELSE '' END,
+  CASE WHEN sb.scope='event' THEN sb.tokens ELSE '' END
  FROM temp.recall_stage_blocks sb
  JOIN temp.recall_stage_entries s USING(ordinal)
  JOIN blocks b ON b.rollout_id=? AND b.entry_id=s.id AND b.part=sb.part
