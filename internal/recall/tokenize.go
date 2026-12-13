@@ -280,6 +280,53 @@ func buildFTSQuery(terms []string, matchMode string) string {
 	return strings.Join(clauses, " AND ")
 }
 
+// ftsQueryIsExact reports whether every FTS5 candidate returned by
+// buildFTSQuery(terms, matchMode) is guaranteed to satisfy matchesTerms.
+// Because blocks_fts only stores tokens extracted directly from blocks.text,
+// pure 2..64-char ASCII alphanumeric words and 2-char Han terms have zero FTS
+// false positives when case-insensitive and non-phrase.
+func ftsQueryIsExact(terms []string, matchMode string, caseSensitive bool) bool {
+	if caseSensitive || matchMode == "phrase" || len(terms) == 0 {
+		return false
+	}
+	for _, term := range terms {
+		if !isExactFTSTerm(term) {
+			return false
+		}
+	}
+	return true
+}
+
+func isExactFTSTerm(term string) bool {
+	if term == "" {
+		return false
+	}
+	allASCIIWord := len(term) >= 2 && len(term) <= maxWordTokenRunes
+	if allASCIIWord {
+		for i := 0; i < len(term); i++ {
+			c := term[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+				allASCIIWord = false
+				break
+			}
+		}
+		if allASCIIWord {
+			return true
+		}
+	}
+	hanCount := 0
+	for _, r := range term {
+		if !unicode.Is(unicode.Han, r) {
+			return false
+		}
+		hanCount++
+		if hanCount > 2 {
+			return false
+		}
+	}
+	return hanCount == 2
+}
+
 // headTailRunes returns text unchanged if it fits within head+tail runes;
 // otherwise it joins the first head runes and last tail runes with a newline
 // separator so FTS indexes both command/path headers and trailing errors.

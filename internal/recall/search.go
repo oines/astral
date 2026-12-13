@@ -414,9 +414,9 @@ SELECT ` + textColumns + `,r.score,r.session_matches,ss.session_id,ss.head_id,co
  CROSS JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id
  JOIN snapshot_sessions ss ON ss.snapshot_id=? AND ss.session_id=r.session_id`)
 		args = append(args, position.Snapshot)
-		if ftsExpr != "" {
+		if ftsExpr != "" && ftsQueryIsExact(terms, parameters.Match, parameters.CaseSensitive) {
 			query.WriteString(" WHERE r.session_rank<=?")
-			args = append(args, parameters.MaxPerSession*4)
+			args = append(args, parameters.MaxPerSession)
 		}
 		query.WriteString(" ORDER BY " + outerOrder)
 		return query.String(), args

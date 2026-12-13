@@ -2105,6 +2105,9 @@ export type AstralInternalRecallHit = {
     role: string;
     sender?: string;
     session_id: string;
+    /**
+     * Matching blocks in this Session when group_by=session (exact for standard word/2-char-CJK queries; candidate count for phrase or case-sensitive queries).
+     */
     session_match_count?: number;
     session_title: string;
     source_session_id: string;
@@ -2197,11 +2200,11 @@ export type AstralInternalRecallSearchRequest = {
      */
     max_per_session?: number;
     /**
-     * Default relevance (BM25 + dialogue weighting). Use newest or oldest for chronological order.
+     * Default relevance (BM25 + dialogue weighting; best-effort ranking across pages if concurrent writes update corpus statistics). Use newest or oldest for strictly deterministic chronological pagination.
      */
     order?: 'relevance' | 'newest' | 'oldest';
     /**
-     * Plain text, not an FTS expression. Required on the first page. Words are ANDed by default; phrase treats the entire query literally.
+     * Plain text, not an FTS expression. Required on the first page. Words are ANDed by default; ASCII/Latin terms match by word prefix, separator-delimited segments and camelCase sub-tokens (not arbitrary mid-word suffixes), while Chinese terms of 2+ characters match contiguous substrings via 2-grams. phrase requires the entire query to match consecutively.
      */
     query?: string;
     /**

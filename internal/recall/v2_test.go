@@ -390,3 +390,194 @@ func TestV1DatabaseRebuildsAutomaticallyToV2(t *testing.T) {
 	}
 	_ = fmt.Sprintf("rebuilt cleanly to v%d", version)
 }
+
+func TestOutlineParallelInterleavedCrossPageAndAroundToolResult(t *testing.T) {
+	f := newFixture(t)
+	f.session(t, "par", "agent")
+
+	u0 := message(core.RoleUser, "并行执行三项检查")
+	tc1 := core.ToolCall{ID: "c1", Name: "exec_command", Arguments: json.RawMessage(`{"cmd":"check-1"}`)}
+	tc2 := core.ToolCall{ID: "c2", Name: "exec_command", Arguments: json.RawMessage(`{"cmd":"check-2"}`)}
+	tc3 := core.ToolCall{ID: "c3", Name: "spawn_agent", Arguments: json.RawMessage(`{"name":"worker","task":"inspect"}`)}
+	parCall := core.Entry{
+		ID:   "asst_par",
+		Kind: core.EntryMessage,
+		Message: &core.Message{
+			Role:         core.RoleAssistant,
+			FinishReason: core.FinishToolCalls,
+			Content: []core.Content{
+				{Type: "tool_call", ToolCall: &tc1},
+				{Type: "tool_call", ToolCall: &tc2},
+				{Type: "tool_call", ToolCall: &tc3},
+			},
+		},
+	}
+	// Results arrive interleaved (c2 first with error, then c1, then c3 with child_session_id).
+	mkRes := func(tc core.ToolCall, body string, isErr bool) core.Entry {
+		return core.Entry{
+			Kind: core.EntryToolResult,
+			Tool: &core.ToolRecord{
+				Invocation: core.Invocation{SessionID: "par", AssistantID: "asst_par", ExecutionID: "exec_" + tc.ID, Call: tc},
+				Result:     &core.ToolResult{Content: core.Text(body), Outcome: core.OutcomeSucceeded, IsError: isErr},
+			},
+		}
+	}
+	r2 := mkRes(tc2, "check-2 failed: exit 1", true)
+	r1 := mkRes(tc1, "check-1 ok", false)
+	r3 := mkRes(tc3, `{"session_id":"child_par_3","name":"worker"}`, false)
+	aEnd := message(core.RoleAssistant, "全部检查汇总完成。")
+
+	eU0 := f.append(t, "par", u0)[0]
+	eBatch := f.append(t, "par", parCall, r2, r1, r3)
+	_ = f.append(t, "par", aEnd)
+
+	// 1. Forward pagination (limit=2) across parallel/interleaved tool calls must
+	// visit every step exactly once with all results paired.
+	start := eU0.Time.Add(-time.Millisecond)
+	var forward []OutlineItem
+	page, err := f.recall.Outline(f.ctx, "agent", "par", OutlineRequest{View: "steps", After: &start, Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward = append(forward, page.Items...)
+	for page.NewerCursor != "" {
+		page, err = f.recall.Outline(f.ctx, "agent", "par", OutlineRequest{View: "steps", Cursor: page.NewerCursor, Limit: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		forward = append(forward, page.Items...)
+		if len(forward) > 10 {
+			t.Fatalf("forward pagination looped: %+v", forward)
+		}
+	}
+	if len(forward) != 5 {
+		t.Fatalf("expected 5 steps (u0, c1, c2, c3, aEnd), got %d: %+v", len(forward), forward)
+	}
+	if forward[1].Preview != "check-1" || forward[1].ResultRef == "" || forward[1].IsError {
+		t.Fatalf("c1 pairing mismatch: %+v", forward[1])
+	}
+	if !strings.HasPrefix(forward[2].Preview, "check-2 | ERR:") || !forward[2].IsError || forward[2].ResultRef == "" {
+		t.Fatalf("c2 pairing mismatch: %+v", forward[2])
+	}
+	if forward[3].ToolName != "spawn_agent" || forward[3].ChildSessionID != "child_par_3" || forward[3].ResultRef == "" {
+		t.Fatalf("c3 pairing mismatch: %+v", forward[3])
+	}
+
+	// 2. Backward pagination (limit=2) produces the exact same 5 steps with all results paired.
+	var chunks [][]OutlineItem
+	page, err = f.recall.Outline(f.ctx, "agent", "par", OutlineRequest{View: "steps", Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks = append(chunks, page.Items)
+	for page.OlderCursor != "" {
+		page, err = f.recall.Outline(f.ctx, "agent", "par", OutlineRequest{View: "steps", Cursor: page.OlderCursor, Limit: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chunks = append(chunks, page.Items)
+		if len(chunks) > 10 {
+			t.Fatalf("backward pagination looped")
+		}
+	}
+	var backward []OutlineItem
+	for i := len(chunks) - 1; i >= 0; i-- {
+		backward = append(backward, chunks[i]...)
+	}
+	if len(backward) != 5 {
+		t.Fatalf("backward pagination expected 5 steps, got %d: %+v", len(backward), backward)
+	}
+	for i := range forward {
+		if backward[i].Ref != forward[i].Ref || backward[i].ResultRef != forward[i].ResultRef {
+			t.Fatalf("step %d differs between forward and backward paging:\nforward=%+v\nbackward=%+v", i, forward[i], backward[i])
+		}
+	}
+
+	// 3. around=<tool_result_ref> with before_count=0, after_count=0 still resolves to
+	// the paired tool_call step (both call Preview and ResultRef populated).
+	zero, one := 0, 1
+	c1ResRef := forward[1].ResultRef
+	c2ResRef := forward[2].ResultRef
+	aroundZero, err := f.recall.Outline(f.ctx, "agent", "par", OutlineRequest{View: "steps", Around: c1ResRef, BeforeCount: &zero, AfterCount: &zero})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(aroundZero.Items) != 1 || aroundZero.Items[0].Preview != "check-1" || aroundZero.Items[0].ResultRef != c1ResRef {
+		t.Fatalf("around tool_result (0,0) failed to pair: %+v", aroundZero.Items)
+	}
+	aroundMid, err := f.recall.Outline(f.ctx, "agent", "par", OutlineRequest{View: "steps", Around: c2ResRef, BeforeCount: &one, AfterCount: &one})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(aroundMid.Items) != 3 || aroundMid.Items[0].Preview != "check-1" || aroundMid.Items[2].ChildSessionID != "child_par_3" {
+		t.Fatalf("around interleaved c2 (1,1) failed: %+v", aroundMid.Items)
+	}
+
+	// 4. Time range ending between tool_call and its tool_results still attaches results.
+	cutBefore := eBatch[1].Time // eBatch[0] is parCall, eBatch[1] is r2
+	ranged, err := f.recall.Outline(f.ctx, "agent", "par", OutlineRequest{View: "steps", After: &start, Before: &cutBefore, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ranged.Items) != 4 || ranged.Items[1].ResultRef == "" || ranged.Items[2].ResultRef == "" || ranged.Items[3].ChildSessionID != "child_par_3" {
+		t.Fatalf("time-range cross-boundary pairing failed: %+v", ranged.Items)
+	}
+
+	// 5. Shared-fork isolation: a sibling branch forked at u0 with a colliding
+	// call_id="c1" must pair only with its own branch's tool_result, never parent's.
+	f.fork(t, "par", "fork_sibling", eU0.ID)
+	sibCall, sibRes := toolPair("fork_sibling", "sib_asst", "c1", "exec_command", map[string]any{"cmd": "sib-check"}, "sibling-only-error", true)
+	f.append(t, "fork_sibling", sibCall, sibRes)
+	parAfter, err := f.recall.Outline(f.ctx, "agent", "par", OutlineRequest{View: "steps", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parAfter.Items[1].IsError || strings.Contains(parAfter.Items[1].Preview, "sibling-only-error") {
+		t.Fatalf("parent attached sibling branch tool_result: %+v", parAfter.Items[1])
+	}
+	sibOut, err := f.recall.Outline(f.ctx, "agent", "fork_sibling", OutlineRequest{View: "steps", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sibOut.Items) != 2 || !sibOut.Items[1].IsError || !strings.Contains(sibOut.Items[1].Preview, "sibling-only-error") {
+		t.Fatalf("sibling failed to pair its own branch tool_result: %+v", sibOut.Items)
+	}
+}
+
+func TestGroupedSearchDoesNotTruncateBehindFalsePositivesAndPrefixContract(t *testing.T) {
+	f := newFixture(t)
+	f.session(t, "s_fp", "agent")
+
+	// 12 FTS false positives for phrase "error timeout" + 1 real consecutive phrase hit.
+	for i := range 12 {
+		f.append(t, "s_fp", message(core.RoleAssistant, fmt.Sprintf("error report #%d: unrelated notes before timeout recovery", i)))
+	}
+	f.append(t, "s_fp", message(core.RoleAssistant, "root cause confirmed: error timeout on upstream socket"))
+
+	phrasePage := search(t, f, SearchRequest{Query: "error timeout", Match: "phrase", GroupBy: "session", MaxPerSession: 1, Limit: 10})
+	if len(phrasePage.Hits) != 1 || !strings.Contains(phrasePage.Hits[0].Text, "error timeout on upstream socket") {
+		t.Fatalf("grouped phrase search truncated real hit behind false positives: %+v", phrasePage.Hits)
+	}
+
+	// 12 lowercase false positives + 1 case-sensitive "Needle" hit.
+	for i := range 12 {
+		f.append(t, "s_fp", message(core.RoleAssistant, fmt.Sprintf("lowercase needle entry %d", i)))
+	}
+	f.append(t, "s_fp", message(core.RoleAssistant, "exact uppercase Needle match"))
+	csPage := search(t, f, SearchRequest{Query: "Needle", CaseSensitive: true, GroupBy: "session", MaxPerSession: 1, Limit: 10})
+	if len(csPage.Hits) != 1 || !strings.Contains(csPage.Hits[0].Text, "exact uppercase Needle match") {
+		t.Fatalf("grouped case-sensitive search truncated real hit: %+v", csPage.Hits)
+	}
+
+	// Verify explicit FTS recall contract: word prefix, camelCase sub-tokens, and
+	// 2+ char CJK substrings match; arbitrary mid-word ASCII suffixes do not.
+	f.append(t, "s_fp", message(core.RoleAssistant, "authentication parseTokenBudget 认证系统"))
+	for _, q := range []string{"auth", "authenticat", "token", "budget", "证系", "认"} {
+		if hits := search(t, f, SearchRequest{Query: q}).Hits; len(hits) == 0 {
+			t.Fatalf("expected query %q to match per contract", q)
+		}
+	}
+	if hits := search(t, f, SearchRequest{Query: "tication"}).Hits; len(hits) != 0 {
+		t.Fatalf("mid-word ASCII suffix %q unexpectedly matched word-prefix FTS: %+v", "tication", hits)
+	}
+}

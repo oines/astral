@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS blocks (
  UNIQUE(rollout_id,entry_id,part)
 );
 CREATE INDEX IF NOT EXISTS blocks_send_msg ON blocks(rollout_id,entry_id) WHERE tool_name='send_message';
+CREATE INDEX IF NOT EXISTS blocks_tool_call_id ON blocks(rollout_id,call_id) WHERE kind='tool_call';
+CREATE INDEX IF NOT EXISTS blocks_tool_result_call ON blocks(rollout_id,call_id) WHERE kind='tool_result';
 CREATE VIRTUAL TABLE IF NOT EXISTS blocks_fts USING fts5(
  tokens,
  content='',
@@ -285,7 +287,7 @@ func extract(e core.Entry) []block {
 					})
 					continue
 				}
-				ftsIn := tc.Name + "\n" + headTailRunes(rawArgs, toolFTSHeadRunes, toolFTSTailRunes)
+				ftsIn := headTailRunes(rawArgs, toolFTSHeadRunes, toolFTSTailRunes)
 				add(block{
 					kind: "tool_call", role: string(m.Role), tool: tc.Name, callID: tc.ID,
 					scope: "tool", text: rawArgs, ftsInput: ftsIn,
@@ -315,7 +317,7 @@ func extract(e core.Entry) []block {
 			if toolName == "web_search" {
 				ftsIn = extractWebSearchFTS(part.Text)
 			} else {
-				ftsIn = toolName + "\n" + headTailRunes(part.Text, toolFTSHeadRunes, toolFTSTailRunes)
+				ftsIn = headTailRunes(part.Text, toolFTSHeadRunes, toolFTSTailRunes)
 			}
 			add(block{
 				kind: "tool_result", role: "tool", tool: toolName, callID: callID,
@@ -426,20 +428,21 @@ func extractWebSearchFTS(raw string) string {
 		} `json:"results"`
 	}
 	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-		return "web_search\n" + headTailRunes(raw, webSearchFTSMax, 0)
+		return headTailRunes(raw, webSearchFTSMax, 0)
 	}
 	var b strings.Builder
-	b.WriteString("web_search")
-	if payload.Query != "" {
-		b.WriteByte('\n')
-		b.WriteString(payload.Query)
-	}
-	for _, r := range payload.Results {
-		if r.Title == "" {
-			continue
+	writePart := func(s string) {
+		if s == "" {
+			return
 		}
-		b.WriteByte('\n')
-		b.WriteString(r.Title)
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(s)
+	}
+	writePart(payload.Query)
+	for _, r := range payload.Results {
+		writePart(r.Title)
 		if b.Len() >= webSearchFTSMax*2 {
 			break
 		}

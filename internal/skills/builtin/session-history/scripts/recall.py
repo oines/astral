@@ -371,6 +371,9 @@ def build_parser():
 
 
 def main():
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     args = build_parser().parse_args()
     token = os.environ.get("ASTRAL_API_TOKEN", "")
     if not token:

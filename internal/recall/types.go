@@ -38,7 +38,7 @@ type SessionPage struct {
 }
 
 type SearchRequest struct {
-	Query          string     `json:"query,omitempty" description:"Plain text, not an FTS expression. Required on the first page. Words are ANDed by default; phrase treats the entire query literally."`
+	Query          string     `json:"query,omitempty" description:"Plain text, not an FTS expression. Required on the first page. Words are ANDed by default; ASCII/Latin terms match by word prefix, separator-delimited segments and camelCase sub-tokens (not arbitrary mid-word suffixes), while Chinese terms of 2+ characters match contiguous substrings via 2-grams. phrase requires the entire query to match consecutively."`
 	Match          string     `json:"match,omitempty" enum:"all,any,phrase" description:"Default all. all/any split on Unicode whitespace and match within one text part, not across a whole Session."`
 	CaseSensitive  bool       `json:"case_sensitive,omitempty"`
 	Scope          string     `json:"scope,omitempty" enum:"dialogue,all,tool,event" description:"Default dialogue (conversation messages, external IM messages, send_message replies, attachments; excludes tool logs and system events) unless kinds or tool role are specified explicitly. Use all to include tool calls/results and system events."`
@@ -53,7 +53,7 @@ type SearchRequest struct {
 	ToolNames      []string   `json:"tool_names,omitempty" description:"Optional tool name filter for tool_call/tool_result blocks."`
 	After          *time.Time `json:"after,omitempty" description:"Inclusive original entry time, RFC3339."`
 	Before         *time.Time `json:"before,omitempty" description:"Exclusive original entry time, RFC3339."`
-	Order          string     `json:"order,omitempty" enum:"relevance,newest,oldest" description:"Default relevance (BM25 + dialogue weighting). Use newest or oldest for chronological order."`
+	Order          string     `json:"order,omitempty" enum:"relevance,newest,oldest" description:"Default relevance (BM25 + dialogue weighting; best-effort ranking across pages if concurrent writes update corpus statistics). Use newest or oldest for strictly deterministic chronological pagination."`
 	GroupBy        string     `json:"group_by,omitempty" enum:"session" description:"Optional session folding. When set to session, returns at most max_per_session top passages per Session ordered by each Session's best score, with session_match_count."`
 	MaxPerSession  int        `json:"max_per_session,omitempty" description:"Passages kept per Session when group_by=session. Default 2; 1–10."`
 	ContextChars   int        `json:"context_chars,omitempty" description:"Target passage width in Unicode code points, including the match. Default 600; 32–4096."`
@@ -89,7 +89,7 @@ type Excerpt struct {
 type Hit struct {
 	SessionID         string `json:"session_id"`
 	SessionTitle      string `json:"session_title"`
-	SessionMatchCount int    `json:"session_match_count,omitempty"`
+	SessionMatchCount int    `json:"session_match_count,omitempty" description:"Matching blocks in this Session when group_by=session (exact for standard word/2-char-CJK queries; candidate count for phrase or case-sensitive queries)."`
 	Excerpt
 	MatchCount int `json:"match_count"`
 }

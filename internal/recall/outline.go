@@ -158,14 +158,23 @@ func (s *Service) Outline(ctx context.Context, agentID, sessionID string, reques
 			return page, readErr
 		}
 		anchor = &item
+		if request.Around != "" && view == "steps" && anchor.Kind == "tool_result" && anchor.CallID != "" {
+			if pairedCall, ok, findErr := findPairedToolCall(ctx, db, ref.RolloutID, anchor.EntryID, anchor.CallID); findErr != nil {
+				return page, findErr
+			} else if ok {
+				anchor = &pairedCall
+			}
+		}
 	}
 
 	// Fetch a bounded raw window filtered by view in SQL so user/dialogue views
-	// skip tool logs before counting limits. In steps view (tool_call+result)
-	// and IM user/dialogue views (possible legacy self-echoes), fetch 2x raw
-	// blocks so trimming/pairing still fills the requested limit.
+	// skip tool logs before counting limits. In steps view, tool_result blocks
+	// with a call_id are excluded from pagination and batch-attached onto their
+	// paired tool_call below, keeping parallel/interleaved tool turns strictly
+	// ordered by (sequence, part). Only IM user/dialogue views over-fetch 2x to
+	// absorb legacy self-echoes.
 	rawScale := 1
-	if view == "steps" || (session.Source == "im" && (view == "user" || view == "dialogue")) {
+	if session.Source == "im" && (view == "user" || view == "dialogue") {
 		rawScale = 2
 	}
 	var rawBlocks []outlineBlock
@@ -198,7 +207,7 @@ func (s *Service) Outline(ctx context.Context, agentID, sessionID string, reques
 	// In IM sessions, suppress legacy self-echo observations (written before
 	// metadata.Self existed) that duplicate an assistant send_message within 30s.
 	var recentSent []sentMessage
-	if session.Source == "im" && view == "user" && len(rawBlocks) > 0 {
+	if session.Source == "im" && (view == "user" || view == "dialogue") && len(rawBlocks) > 0 {
 		recentSent, err = loadRecentSendMessages(ctx, db, ref.RolloutID, rawBlocks[0].Time-legacyEchoWindowNs, rawBlocks[len(rawBlocks)-1].Time+int64(5*time.Second))
 		if err != nil {
 			return page, err
@@ -209,8 +218,8 @@ func (s *Service) Outline(ctx context.Context, agentID, sessionID string, reques
 	if request.Around != "" && anchor != nil {
 		anchorEntryID, anchorPart = anchor.EntryID, anchor.Part
 	}
-	items, anchorIdx := buildOutlineItems(rawBlocks, ref, view, recentSent, anchorEntryID, anchorPart)
-	// Trim paired steps if rawScale over-fetched beyond the requested limit.
+	items, itemCallIDs, anchorIdx := buildOutlineItems(rawBlocks, ref, view, recentSent, anchorEntryID, anchorPart)
+	// Trim if rawScale over-fetched beyond the requested limit.
 	if request.Around != "" && anchor != nil {
 		if anchorIdx >= 0 {
 			start := 0
@@ -224,14 +233,22 @@ func (s *Service) Outline(ctx context.Context, agentID, sessionID string, reques
 				hasNewer = true
 			}
 			items = items[start:end]
+			itemCallIDs = itemCallIDs[start:end]
 		}
 	} else if len(items) > limit {
 		if request.After != nil || ref.Direction == "newer" {
 			items = items[:limit]
+			itemCallIDs = itemCallIDs[:limit]
 			hasNewer = true
 		} else {
 			items = items[len(items)-limit:]
+			itemCallIDs = itemCallIDs[len(itemCallIDs)-limit:]
 			hasOlder = true
+		}
+	}
+	if view == "steps" && len(items) > 0 {
+		if err = attachToolResults(ctx, db, ref, items, itemCallIDs); err != nil {
+			return page, err
 		}
 	}
 	page.Items = items
@@ -244,12 +261,8 @@ func (s *Service) Outline(ctx context.Context, agentID, sessionID string, reques
 			}
 		}
 		if hasNewer {
-			lastToken := items[len(items)-1].ResultRef
-			if lastToken == "" {
-				lastToken = items[len(items)-1].Ref
-			}
 			var r reference
-			if decode(lastToken, &r) == nil {
+			if decode(items[len(items)-1].Ref, &r) == nil {
 				r.Start, r.End, r.Direction = 0, 0, "newer"
 				page.NewerCursor = encode(r)
 			}
@@ -274,8 +287,167 @@ func outlineViewFilter(view string) string {
 	case "dialogue":
 		return "b.is_self=0 AND b.scope='dialogue' AND b.kind IN ('message','observation','tool_call','summary')"
 	default:
-		return "b.is_self=0"
+		return "b.is_self=0 AND (b.kind<>'tool_result' OR b.call_id='')"
 	}
+}
+
+func findPairedToolCall(ctx context.Context, db *sql.DB, rolloutID, resultEntryID, callID string) (outlineBlock, bool, error) {
+	rows, err := db.QueryContext(ctx, "SELECT "+outlineColumns+` FROM blocks b
+ JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id
+ WHERE b.rollout_id=? AND b.kind='tool_call' AND b.call_id=?
+ ORDER BY e.sequence DESC,b.part DESC`, rolloutID, callID)
+	if err != nil {
+		return outlineBlock{}, false, err
+	}
+	var candidates []outlineBlock
+	for rows.Next() {
+		item, scanErr := scanOutlineBlock(rows)
+		if scanErr != nil {
+			rows.Close()
+			return outlineBlock{}, false, scanErr
+		}
+		candidates = append(candidates, item)
+	}
+	rowErr := rows.Err()
+	rows.Close()
+	if rowErr != nil {
+		return outlineBlock{}, false, rowErr
+	}
+	for _, cand := range candidates {
+		visible, checkErr := onPath(ctx, db, rolloutID, resultEntryID, cand.EntryID)
+		if checkErr != nil {
+			return outlineBlock{}, false, checkErr
+		}
+		if visible {
+			return cand, true, nil
+		}
+	}
+	return outlineBlock{}, false, nil
+}
+
+func attachToolResults(ctx context.Context, db *sql.DB, baseRef reference, items []OutlineItem, itemCallIDs []string) error {
+	callIdx := map[string][]int{}
+	uniqueCalls := make([]string, 0, len(itemCallIDs))
+	for i, cid := range itemCallIDs {
+		if cid == "" {
+			continue
+		}
+		if _, seen := callIdx[cid]; !seen {
+			uniqueCalls = append(uniqueCalls, cid)
+		}
+		callIdx[cid] = append(callIdx[cid], i)
+	}
+	if len(uniqueCalls) == 0 {
+		return nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(uniqueCalls)), ",")
+	args := make([]any, 0, 1+len(uniqueCalls))
+	args = append(args, baseRef.RolloutID)
+	for _, cid := range uniqueCalls {
+		args = append(args, cid)
+	}
+	rows, err := db.QueryContext(ctx, "SELECT "+outlineColumns+` FROM blocks b
+ JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id
+ WHERE b.rollout_id=? AND b.kind='tool_result' AND b.call_id IN (`+placeholders+`)
+ ORDER BY e.sequence ASC,b.part ASC`, args...)
+	if err != nil {
+		return err
+	}
+	var candidates []outlineBlock
+	for rows.Next() {
+		tr, scanErr := scanOutlineBlock(rows)
+		if scanErr != nil {
+			rows.Close()
+			return scanErr
+		}
+		candidates = append(candidates, tr)
+	}
+	rowErr := rows.Err()
+	rows.Close()
+	if rowErr != nil || len(candidates) == 0 {
+		return rowErr
+	}
+
+	// Verify candidate tool_result entries sit on baseRef.HeadID's branch in one
+	// bounded ancestry walk (prevents cross-branch leakage on shared rollouts).
+	minSeq := candidates[0].Sequence
+	entrySeen := map[string]bool{}
+	uniqueEntries := make([]string, 0, len(candidates))
+	for _, tr := range candidates {
+		if tr.Sequence < minSeq {
+			minSeq = tr.Sequence
+		}
+		if !entrySeen[tr.EntryID] {
+			entrySeen[tr.EntryID] = true
+			uniqueEntries = append(uniqueEntries, tr.EntryID)
+		}
+	}
+	entryPlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(uniqueEntries)), ",")
+	branchArgs := make([]any, 0, 4+len(uniqueEntries))
+	branchArgs = append(branchArgs, baseRef.RolloutID, baseRef.HeadID, baseRef.RolloutID, minSeq)
+	for _, eid := range uniqueEntries {
+		branchArgs = append(branchArgs, eid)
+	}
+	bRows, err := db.QueryContext(ctx, `WITH RECURSIVE branch(id,parent_id,sequence) AS (
+ SELECT id,parent_id,sequence FROM entries WHERE rollout_id=? AND id=?
+ UNION ALL
+ SELECT e.id,e.parent_id,e.sequence FROM branch c
+ JOIN entries e ON e.rollout_id=? AND e.id=c.parent_id WHERE c.sequence>?
+)
+SELECT id FROM branch WHERE id IN (`+entryPlaceholders+`)`, branchArgs...)
+	if err != nil {
+		return err
+	}
+	visibleEntries := make(map[string]bool, len(uniqueEntries))
+	for bRows.Next() {
+		var eid string
+		if err = bRows.Scan(&eid); err != nil {
+			bRows.Close()
+			return err
+		}
+		visibleEntries[eid] = true
+	}
+	bErr := bRows.Err()
+	bRows.Close()
+	if bErr != nil {
+		return bErr
+	}
+
+	for _, tr := range candidates {
+		if !visibleEntries[tr.EntryID] {
+			continue
+		}
+		indices := callIdx[tr.CallID]
+		if len(indices) == 0 {
+			continue
+		}
+		trRef := reference{
+			Version: 1, SessionID: baseRef.SessionID, RolloutID: tr.RolloutID, HeadID: baseRef.HeadID,
+			EntryID: tr.EntryID, Part: tr.Part, Start: 0, End: min(tr.Chars, 4000),
+		}
+		token := encode(trRef)
+		readURL := "/v1/sessions/" + url.PathEscape(baseRef.SessionID) + "/history?around=" + url.QueryEscape(token)
+		for _, idx := range indices {
+			existing := &items[idx]
+			existing.IsError = existing.IsError || tr.IsError
+			existing.ResultChars += tr.Chars
+			if existing.ResultRef == "" {
+				existing.ResultRef = token
+				existing.ResultReadURL = readURL
+			}
+			if existing.ToolName == "spawn_agent" && existing.ChildSessionID == "" {
+				if child := extractChildSessionID(tr.Body); child != "" {
+					existing.ChildSessionID = child
+				}
+			}
+			if tr.IsError && !strings.Contains(existing.Preview, " | ERR: ") {
+				if errLine := compactSnippet(tr.Body, outlineErrorRunes); errLine != "" {
+					existing.Preview += " | ERR: " + errLine
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func outlineAdjacent(ctx context.Context, db *sql.DB, ref reference, anchor *outlineBlock, direction, view string, limit int) ([]outlineBlock, bool, error) {
@@ -452,9 +624,9 @@ func isLegacyEcho(item outlineBlock, sent []sentMessage) bool {
 	return false
 }
 
-func buildOutlineItems(blocks []outlineBlock, baseRef reference, view string, externalSent []sentMessage, anchorEntryID string, anchorPart int) ([]OutlineItem, int) {
+func buildOutlineItems(blocks []outlineBlock, baseRef reference, view string, externalSent []sentMessage, anchorEntryID string, anchorPart int) ([]OutlineItem, []string, int) {
 	items := make([]OutlineItem, 0, len(blocks))
-	byCallID := map[string]int{}
+	itemCallIDs := make([]string, 0, len(blocks))
 	sent := append([]sentMessage{}, externalSent...)
 	anchorIdx := -1
 
@@ -476,30 +648,6 @@ func buildOutlineItems(blocks []outlineBlock, baseRef reference, view string, ex
 		token := encode(itemRef)
 		readURL := "/v1/sessions/" + url.PathEscape(baseRef.SessionID) + "/history?around=" + url.QueryEscape(token)
 
-		if view == "steps" && b.Kind == "tool_result" && b.CallID != "" {
-			if idx, ok := byCallID[b.CallID]; ok {
-				existing := &items[idx]
-				existing.IsError = existing.IsError || b.IsError
-				existing.ResultChars = chars
-				existing.ResultRef = token
-				existing.ResultReadURL = readURL
-				if existing.ToolName == "spawn_agent" {
-					if child := extractChildSessionID(b.Body); child != "" {
-						existing.ChildSessionID = child
-					}
-				}
-				if b.IsError {
-					if errLine := compactSnippet(b.Body, outlineErrorRunes); errLine != "" {
-						existing.Preview += " | ERR: " + errLine
-					}
-				}
-				if isAnchor {
-					anchorIdx = idx
-				}
-				continue
-			}
-		}
-
 		outlineKind := b.Scope
 		if b.Kind == "summary" || b.Kind == "attachment" {
 			outlineKind = b.Kind
@@ -515,15 +663,17 @@ func buildOutlineItems(blocks []outlineBlock, baseRef reference, view string, ex
 			Kind: outlineKind, Role: b.Role, Sender: b.Sender, ToolName: b.ToolName, IsError: b.IsError,
 			Preview: preview, Chars: chars, Ref: token, ReadURL: readURL,
 		}
+		callID := ""
 		if view == "steps" && b.Kind == "tool_call" && b.CallID != "" {
-			byCallID[b.CallID] = len(items)
+			callID = b.CallID
 		}
 		if isAnchor {
 			anchorIdx = len(items)
 		}
 		items = append(items, entry)
+		itemCallIDs = append(itemCallIDs, callID)
 	}
-	return items, anchorIdx
+	return items, itemCallIDs, anchorIdx
 }
 
 func compactSnippet(text string, maxRunes int) string {

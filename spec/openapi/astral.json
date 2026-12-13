@@ -6885,6 +6885,7 @@
             "type": "string"
           },
           "session_match_count": {
+            "description": "Matching blocks in this Session when group_by=session (exact for standard word/2-char-CJK queries; candidate count for phrase or case-sensitive queries).",
             "type": "integer"
           },
           "session_title": {
@@ -7111,7 +7112,7 @@
             "type": "integer"
           },
           "order": {
-            "description": "Default relevance (BM25 + dialogue weighting). Use newest or oldest for chronological order.",
+            "description": "Default relevance (BM25 + dialogue weighting; best-effort ranking across pages if concurrent writes update corpus statistics). Use newest or oldest for strictly deterministic chronological pagination.",
             "enum": [
               "relevance",
               "newest",
@@ -7120,7 +7121,7 @@
             "type": "string"
           },
           "query": {
-            "description": "Plain text, not an FTS expression. Required on the first page. Words are ANDed by default; phrase treats the entire query literally.",
+            "description": "Plain text, not an FTS expression. Required on the first page. Words are ANDed by default; ASCII/Latin terms match by word prefix, separator-delimited segments and camelCase sub-tokens (not arbitrary mid-word suffixes), while Chinese terms of 2+ characters match contiguous substrings via 2-grams. phrase requires the entire query to match consecutively.",
             "type": "string"
           },
           "roles": {
@@ -20769,7 +20770,7 @@
     },
     "/v1/sessions/search": {
       "post": {
-        "description": "Search committed text across this Agent's Sessions. Defaults: scope=dialogue (user messages, assistant replies, IM observations and send_message; pass scope=all or scope=tool or tool_names to include tool calls/results), order=relevance (BM25 weighted by scope; or newest/oldest), all whitespace-separated terms, case-insensitive, 600 characters per passage, 50 passages per page. Pass group_by=session (with max_per_session 1–10, default 2) to fold hits by Session and return session_match_count. Supports computer_id, cwd, source, conversation_id, session_ids, roles, kinds, tool_names and after/before filters. Two-character Chinese terms, camelCase identifiers and punctuation match accurately. Independent Fork copies remain distinct; shared-rollout ancestors are deduplicated; pre-compaction originals remain searchable. Use each hit's read_url or /v1/sessions/{id}/outline to expand context.",
+        "description": "Search committed text across this Agent's Sessions. Defaults: scope=dialogue (user messages, assistant replies, IM observations and send_message; pass scope=all or scope=tool or tool_names to include tool calls/results), order=relevance (BM25 weighted by scope; best-effort ranking across pages under concurrent writes—use newest/oldest for strictly deterministic exhaustive pagination), all whitespace-separated terms, case-insensitive, 600 characters per passage, 50 passages per page. Pass group_by=session (with max_per_session 1–10, default 2) to fold hits by Session and return session_match_count. Supports computer_id, cwd, source, conversation_id, session_ids, roles, kinds, tool_names and after/before filters. ASCII/Latin terms match by word prefix, separator-delimited segments and camelCase sub-tokens (not arbitrary mid-word suffixes); Chinese 2+ character terms match contiguous substrings via 2-grams, with exact-scan fallback for single-character or punctuation queries. Independent Fork copies remain distinct; shared-rollout ancestors are deduplicated; pre-compaction originals remain searchable. Use each hit's read_url or /v1/sessions/{id}/outline to expand context.",
         "operationId": "agentSearchSessions",
         "requestBody": {
           "content": {

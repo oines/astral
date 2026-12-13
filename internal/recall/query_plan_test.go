@@ -48,4 +48,31 @@ func TestSearchPlansFTSCandidatesBeforeBlockLookups(t *testing.T) {
 			}
 		})
 	}
+
+	// Verify Outline tool_result batch pairing uses the partial call_id index.
+	rows, err := db.QueryContext(f.ctx, `EXPLAIN QUERY PLAN SELECT b.id FROM blocks b
+ WHERE b.rollout_id=? AND b.kind='tool_result' AND b.call_id IN (?,?)`, "r1", "c1", "c2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var outlinePlan []string
+	usesPartial := false
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err = rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		outlinePlan = append(outlinePlan, detail)
+		if strings.Contains(detail, "blocks_tool_result_call") {
+			usesPartial = true
+		}
+	}
+	if err = rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !usesPartial {
+		t.Fatalf("expected outline tool_result lookup to use blocks_tool_result_call: %s", strings.Join(outlinePlan, " | "))
+	}
 }
