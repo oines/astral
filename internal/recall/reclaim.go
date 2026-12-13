@@ -46,5 +46,6 @@ func (s *Service) Reclaim(ctx context.Context) error {
 	if _, err = conn.ExecContext(ctx, "VACUUM"); err != nil {
 		return err
 	}
+	s.clearHeadCache()
 	return checkpoint()
 }

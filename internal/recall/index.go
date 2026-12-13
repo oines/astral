@@ -23,33 +23,96 @@ import (
 )
 
 const (
-	recallSchemaVersion = 2
+	recallSchemaVersion = 3
 	toolFTSHeadRunes    = 1536
 	toolFTSTailRunes    = 512
 	webSearchFTSMax     = 512
+	maxHeadCacheEntries = 8192
 )
 
+type headKey struct {
+	rollout string
+	head    string
+}
+
 type Service struct {
-	store      *persistence.Store
-	core       core.Store
-	mu         sync.RWMutex
-	db         *sql.DB
-	closed     bool
-	rollouts   keylock.Locks
-	indexSlots chan struct{}
-	snapshots  sync.Mutex // Serializes publication with erasure of Recall snapshots.
+	store       *persistence.Store
+	core        core.Store
+	mu          sync.RWMutex
+	db          *sql.DB
+	closed      bool
+	rollouts    keylock.Locks
+	indexSlots  chan struct{}
+	publishLock chan struct{} // Serializes SQLite publish transactions without busy-timeout contention.
+	snapshots   sync.Mutex    // Serializes publication with erasure of Recall snapshots.
+
+	headsMu      sync.RWMutex
+	indexedHeads map[headKey]int64
+
+	bgMu      sync.Mutex
+	bgStarted bool
+	bgCancel  context.CancelFunc
+	bgWG      sync.WaitGroup
+	bgDirty   map[string]struct{}
+	bgWake    chan struct{}
 }
 
 func New(store *persistence.Store, history core.Store) *Service {
-	// Each staging job leases one connection. Keep the other two available
-	// for indexed reads, snapshot writes and deletion during a cold backfill.
-	return &Service{store: store, core: history, indexSlots: make(chan struct{}, 2)}
+	// Each staging job leases one connection. Keep extra connections available
+	// for concurrent indexed reads, snapshot writes and deletion during backfill.
+	return &Service{
+		store:        store,
+		core:         history,
+		indexSlots:   make(chan struct{}, 4),
+		publishLock:  make(chan struct{}, 1),
+		indexedHeads: make(map[headKey]int64),
+	}
+}
+
+func (s *Service) cachedHeadSeq(rollout, head string) (int64, bool) {
+	s.headsMu.RLock()
+	seq, ok := s.indexedHeads[headKey{rollout: rollout, head: head}]
+	s.headsMu.RUnlock()
+	return seq, ok
+}
+
+func (s *Service) cacheHeadSeq(rollout, head string, seq int64) {
+	if rollout == "" || head == "" {
+		return
+	}
+	s.headsMu.Lock()
+	if len(s.indexedHeads) >= maxHeadCacheEntries {
+		clear(s.indexedHeads)
+	}
+	s.indexedHeads[headKey{rollout: rollout, head: head}] = seq
+	s.headsMu.Unlock()
+}
+
+func (s *Service) invalidateRolloutHeads(rollout string) {
+	if rollout == "" {
+		return
+	}
+	s.headsMu.Lock()
+	for k := range s.indexedHeads {
+		if k.rollout == rollout {
+			delete(s.indexedHeads, k)
+		}
+	}
+	s.headsMu.Unlock()
+}
+
+func (s *Service) clearHeadCache() {
+	s.headsMu.Lock()
+	clear(s.indexedHeads)
+	s.headsMu.Unlock()
 }
 
 func (s *Service) Close() error {
+	s.stopBackground()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = true
+	s.clearHeadCache()
 	if s.db != nil {
 		return s.db.Close()
 	}
@@ -61,6 +124,13 @@ CREATE TABLE IF NOT EXISTS entries (
  rollout_id TEXT NOT NULL, id TEXT NOT NULL, parent_id TEXT NOT NULL,
  writer_id TEXT NOT NULL, sequence INTEGER NOT NULL, time INTEGER NOT NULL,
  activity_at INTEGER NOT NULL, PRIMARY KEY(rollout_id,id)
+);
+CREATE INDEX IF NOT EXISTS entries_rollout_seq ON entries(rollout_id,sequence,id);
+CREATE TABLE IF NOT EXISTS rollout_meta (
+ rollout_id TEXT PRIMARY KEY,
+ head_id TEXT NOT NULL,
+ head_seq INTEGER NOT NULL,
+ min_fork_seq INTEGER
 );
 CREATE TABLE IF NOT EXISTS blocks (
  id INTEGER PRIMARY KEY,
@@ -83,7 +153,9 @@ CREATE INDEX IF NOT EXISTS blocks_send_msg ON blocks(rollout_id,entry_id) WHERE 
 CREATE INDEX IF NOT EXISTS blocks_tool_call_id ON blocks(rollout_id,call_id) WHERE kind='tool_call';
 CREATE INDEX IF NOT EXISTS blocks_tool_result_call ON blocks(rollout_id,call_id) WHERE kind='tool_result';
 CREATE VIRTUAL TABLE IF NOT EXISTS blocks_fts USING fts5(
- tokens,
+ dialogue,
+ tool,
+ event,
  content='',
  contentless_delete=1,
  tokenize='unicode61 remove_diacritics 0'
@@ -101,13 +173,13 @@ CREATE TABLE IF NOT EXISTS catalog_heads (
 CREATE TABLE IF NOT EXISTS snapshot_sessions (
  snapshot_id TEXT NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
  session_id TEXT NOT NULL, rollout_id TEXT NOT NULL, head_id TEXT NOT NULL,
- activity_at INTEGER NOT NULL, data BLOB NOT NULL,
+ head_seq INTEGER NOT NULL, activity_at INTEGER NOT NULL, data BLOB NOT NULL,
  PRIMARY KEY(snapshot_id,session_id)
 );
 CREATE INDEX IF NOT EXISTS snapshot_session ON snapshot_sessions(session_id);
 CREATE INDEX IF NOT EXISTS snapshot_rollout ON snapshot_sessions(rollout_id);
 CREATE INDEX IF NOT EXISTS snapshot_snap_rollout ON snapshot_sessions(snapshot_id,rollout_id);
-PRAGMA user_version=2;
+PRAGMA user_version=3;
 `
 
 // Keep the connection pool available throughout an operation, excluding Close
@@ -140,15 +212,15 @@ func openRecallSQLite(path string) (*sql.DB, error) {
 	uri := url.URL{Scheme: "file", Path: uriPath}
 	options := url.Values{}
 	options.Set("_txlock", "immediate")
-	for _, pragma := range []string{"journal_mode(WAL)", "synchronous(NORMAL)", "busy_timeout(5000)", "foreign_keys(ON)", "cache_size(-2048)"} {
+	for _, pragma := range []string{"journal_mode(WAL)", "synchronous(NORMAL)", "busy_timeout(15000)", "foreign_keys(ON)", "cache_size(-4096)"} {
 		options.Add("_pragma", pragma)
 	}
 	db, err := sql.Open("sqlite", uri.String()+"?"+options.Encode())
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(1)
+	db.SetMaxOpenConns(6)
+	db.SetMaxIdleConns(2)
 	db.SetConnMaxIdleTime(3 * time.Minute)
 	return db, nil
 }
@@ -171,8 +243,8 @@ func (s *Service) database(ctx context.Context) (*sql.DB, error) {
 	if err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fail(err)
 	}
-	if version == 1 {
-		// Disposable v1 index: recreate cleanly on disk so old trigram/folded pages
+	if version > 0 && version < recallSchemaVersion {
+		// Disposable older index: recreate cleanly on disk so old pages
 		// are immediately reclaimed without paying a full VACUUM copy.
 		if err = db.Close(); err != nil {
 			return nil, err
@@ -182,6 +254,7 @@ func (s *Service) database(ctx context.Context) (*sql.DB, error) {
 				return nil, rmErr
 			}
 		}
+		s.clearHeadCache()
 		db, err = openRecallSQLite(path)
 		if err != nil {
 			return nil, err

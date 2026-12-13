@@ -113,7 +113,7 @@ func (r *runtime) collectEnvironmentContext(ctx context.Context, boundary core.C
 	if latest.Version == metadata.Version && latest.SessionID == metadata.SessionID && latest.Fingerprint == metadata.Fingerprint && latest.CompactionID == metadata.CompactionID {
 		return modelChange(previousModel, model), nil
 	}
-	visible := modelEnvironment(snapshot, latest, metadata)
+	visible := modelEnvironment(snapshot, latest, metadata, boundary.Reason == "after_compact")
 	visible["current_model"] = model
 	message := core.Message{Role: core.RoleUser, ContextKind: environmentKind, Metadata: encode(metadata), Content: core.Text(environmentSnapshotHeading + "\n" + string(encode(visible)))}
 	return []core.Message{message}, nil
@@ -148,7 +148,7 @@ func environmentState(messages []core.Message) (environmentMetadata, modelbridge
 
 // The scanner and execution binding retain their full internal data. Only this
 // projection becomes model text; fingerprints are computed before projecting.
-func modelEnvironment(snapshot map[string]any, previous, current environmentMetadata) map[string]any {
+func modelEnvironment(snapshot map[string]any, previous, current environmentMetadata, afterCompact bool) map[string]any {
 	visible := maps.Clone(snapshot)
 	delete(visible, "search_provider_id")
 	visible["web_search"] = map[string]bool{"configured": snapshot["search_provider_id"] != ""}
@@ -235,6 +235,11 @@ func modelEnvironment(snapshot map[string]any, previous, current environmentMeta
 		sort.Strings(removedIDs)
 		for _, id := range removedIDs {
 			updates = append(updates, temporaryComputerNotice(previous.TemporaryComputers[id], id, false))
+		}
+	}
+	if afterCompact {
+		if api, _ := snapshot["local_api"].(map[string]string); len(api) > 0 {
+			updates = append(updates, "Earlier turns in this Session were compacted; if exact pre-compaction details are needed, use history recall (the session-history skill).")
 		}
 	}
 	if len(updates) > 0 {

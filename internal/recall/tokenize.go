@@ -280,6 +280,18 @@ func buildFTSQuery(terms []string, matchMode string) string {
 	return strings.Join(clauses, " AND ")
 }
 
+func scopedFTSQuery(ftsExpr, scope string) string {
+	if ftsExpr == "" {
+		return ""
+	}
+	switch scope {
+	case "dialogue", "tool", "event":
+		return scope + " : (" + ftsExpr + ")"
+	default:
+		return ftsExpr
+	}
+}
+
 // ftsQueryIsExact reports whether every FTS5 candidate returned by
 // buildFTSQuery(terms, matchMode) is guaranteed to satisfy matchesTerms.
 // Because blocks_fts only stores tokens extracted directly from blocks.text,

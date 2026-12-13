@@ -376,6 +376,7 @@ func (s *Service) Compact(ctx context.Context, id, instructions string) error {
 	// may wait, while the operation is tied to the service rather than its client.
 	_, err = r.core.Load().Compact(s.ctx, instructions)
 	s.notify(id)
+	s.Recall.NotifySession(id)
 	s.wakeModelFallback(id)
 	r.applyModelPriorityAtRunEnd(s.ctx)
 	if err == nil {

@@ -132,7 +132,7 @@ func (s *Service) Outline(ctx context.Context, agentID, sessionID string, reques
 	if _, err = s.authorize(ctx, agentID, sessionID); err != nil {
 		return page, err
 	}
-	if err = s.indexHead(ctx, db, state.RolloutID, state.Branch.HeadID); err != nil {
+	if _, err = s.indexHead(ctx, db, state.RolloutID, state.Branch.HeadID); err != nil {
 		return page, err
 	}
 
@@ -368,49 +368,65 @@ func attachToolResults(ctx context.Context, db *sql.DB, baseRef reference, items
 		return rowErr
 	}
 
-	// Verify candidate tool_result entries sit on baseRef.HeadID's branch in one
-	// bounded ancestry walk (prevents cross-branch leakage on shared rollouts).
-	minSeq := candidates[0].Sequence
+	// Verify candidate tool_result entries sit on baseRef.HeadID's branch.
+	// Candidates in the rollout's linear prefix verify in O(1) via rollout_meta;
+	// only post-fork candidates need a bounded ancestry walk.
+	headSeq, ceiling, hasCeiling, err := rolloutLinearCeiling(ctx, db, baseRef.RolloutID, baseRef.HeadID)
+	if err != nil {
+		return err
+	}
+	visibleEntries := make(map[string]bool, len(candidates))
 	entrySeen := map[string]bool{}
-	uniqueEntries := make([]string, 0, len(candidates))
+	var needWalk []string
+	var minSeq int64
 	for _, tr := range candidates {
-		if tr.Sequence < minSeq {
-			minSeq = tr.Sequence
+		if hasCeiling {
+			if tr.Sequence > headSeq {
+				continue
+			}
+			if tr.Sequence <= ceiling {
+				visibleEntries[tr.EntryID] = true
+				continue
+			}
 		}
 		if !entrySeen[tr.EntryID] {
 			entrySeen[tr.EntryID] = true
-			uniqueEntries = append(uniqueEntries, tr.EntryID)
+			if len(needWalk) == 0 || tr.Sequence < minSeq {
+				minSeq = tr.Sequence
+			}
+			needWalk = append(needWalk, tr.EntryID)
 		}
 	}
-	entryPlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(uniqueEntries)), ",")
-	branchArgs := make([]any, 0, 4+len(uniqueEntries))
-	branchArgs = append(branchArgs, baseRef.RolloutID, baseRef.HeadID, baseRef.RolloutID, minSeq)
-	for _, eid := range uniqueEntries {
-		branchArgs = append(branchArgs, eid)
-	}
-	bRows, err := db.QueryContext(ctx, `WITH RECURSIVE branch(id,parent_id,sequence) AS (
+	if len(needWalk) > 0 {
+		entryPlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(needWalk)), ",")
+		branchArgs := make([]any, 0, 4+len(needWalk))
+		branchArgs = append(branchArgs, baseRef.RolloutID, baseRef.HeadID, baseRef.RolloutID, minSeq)
+		for _, eid := range needWalk {
+			branchArgs = append(branchArgs, eid)
+		}
+		bRows, err := db.QueryContext(ctx, `WITH RECURSIVE branch(id,parent_id,sequence) AS (
  SELECT id,parent_id,sequence FROM entries WHERE rollout_id=? AND id=?
  UNION ALL
  SELECT e.id,e.parent_id,e.sequence FROM branch c
  JOIN entries e ON e.rollout_id=? AND e.id=c.parent_id WHERE c.sequence>?
 )
 SELECT id FROM branch WHERE id IN (`+entryPlaceholders+`)`, branchArgs...)
-	if err != nil {
-		return err
-	}
-	visibleEntries := make(map[string]bool, len(uniqueEntries))
-	for bRows.Next() {
-		var eid string
-		if err = bRows.Scan(&eid); err != nil {
-			bRows.Close()
+		if err != nil {
 			return err
 		}
-		visibleEntries[eid] = true
-	}
-	bErr := bRows.Err()
-	bRows.Close()
-	if bErr != nil {
-		return bErr
+		for bRows.Next() {
+			var eid string
+			if err = bRows.Scan(&eid); err != nil {
+				bRows.Close()
+				return err
+			}
+			visibleEntries[eid] = true
+		}
+		bErr := bRows.Err()
+		bRows.Close()
+		if bErr != nil {
+			return bErr
+		}
 	}
 
 	for _, tr := range candidates {
@@ -483,6 +499,42 @@ SELECT ` + outlineColumns + ` FROM chain c
 		if anchor == nil {
 			return nil, false, nil
 		}
+		headSeq, ceiling, ok, err := rolloutLinearCeiling(ctx, db, ref.RolloutID, ref.HeadID)
+		if err != nil {
+			return nil, false, err
+		}
+		if ok && anchor.Sequence <= ceiling {
+			linQuery := `SELECT ` + outlineColumns + ` FROM entries e
+ CROSS JOIN blocks b ON b.rollout_id=e.rollout_id AND b.entry_id=e.id
+ WHERE e.rollout_id=? AND e.sequence>=? AND e.sequence<=?
+ AND ` + filter + ` AND (e.id<>? OR b.part>?)
+ ORDER BY e.sequence,b.part LIMIT ?`
+			rows, qErr := db.QueryContext(ctx, linQuery, ref.RolloutID, anchor.Sequence, ceiling, anchorID, part, limit+1)
+			if qErr != nil {
+				return nil, false, qErr
+			}
+			items := []outlineBlock{}
+			for rows.Next() {
+				item, readErr := scanOutlineBlock(rows)
+				if readErr != nil {
+					rows.Close()
+					return nil, false, readErr
+				}
+				items = append(items, item)
+			}
+			rowErr := rows.Err()
+			rows.Close()
+			if rowErr != nil {
+				return nil, false, rowErr
+			}
+			if ceiling == headSeq || len(items) > limit {
+				more := len(items) > limit
+				if more {
+					items = items[:limit]
+				}
+				return items, more, nil
+			}
+		}
 		query = `WITH RECURSIVE chain(id,parent_id,sequence) AS (
  SELECT id,parent_id,sequence FROM entries WHERE rollout_id=? AND id=?
  UNION ALL
@@ -521,10 +573,18 @@ SELECT ` + outlineColumns + ` FROM chain c
 
 func outlineTimeRange(ctx context.Context, db *sql.DB, ref reference, anchor *outlineBlock, view string, after, before *time.Time, limit int) ([]outlineBlock, bool, bool, error) {
 	filter := outlineViewFilter(view)
+	headSeq, ceiling, hasCeiling, err := rolloutLinearCeiling(ctx, db, ref.RolloutID, ref.HeadID)
+	if err != nil {
+		return nil, false, false, err
+	}
+	linear := hasCeiling && ceiling == headSeq
 	var timeFilter string
 	var args []any
-	args = append(args, ref.RolloutID, ref.HeadID, ref.RolloutID)
-	args = append(args, ref.RolloutID)
+	if linear {
+		args = append(args, ref.RolloutID, headSeq)
+	} else {
+		args = append(args, ref.RolloutID, ref.HeadID, ref.RolloutID, ref.RolloutID)
+	}
 	if after != nil {
 		timeFilter += " AND e.time>=?"
 		args = append(args, after.UnixNano())
@@ -548,10 +608,17 @@ func outlineTimeRange(ctx context.Context, db *sql.DB, ref reference, anchor *ou
 		orderSQL = "ORDER BY e.sequence ASC,b.part ASC"
 	}
 	args = append(args, limit+1)
-	query := branchPath + `SELECT ` + outlineColumns + ` FROM chain c
+	var query string
+	if linear {
+		query = `SELECT ` + outlineColumns + ` FROM entries e
+ CROSS JOIN blocks b ON b.rollout_id=e.rollout_id AND b.entry_id=e.id
+ WHERE e.rollout_id=? AND e.sequence<=? AND ` + filter + timeFilter + ` ` + orderSQL + ` LIMIT ?`
+	} else {
+		query = branchPath + `SELECT ` + outlineColumns + ` FROM chain c
  CROSS JOIN blocks b ON b.rollout_id=? AND b.entry_id=c.id
  JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id
  WHERE ` + filter + timeFilter + ` ` + orderSQL + ` LIMIT ?`
+	}
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, false, false, err

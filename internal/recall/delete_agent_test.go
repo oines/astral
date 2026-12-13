@@ -48,8 +48,8 @@ func TestDeleteAgentErasesEmptySnapshotsAndPreservesOtherBots(t *testing.T) {
 		t.Fatal(err)
 	}
 	var empty int
-	if err = f.recall.db.QueryRowContext(f.ctx, "SELECT count(*) FROM snapshots WHERE agent_id='agent'").Scan(&empty); err != nil || empty != 2 {
-		t.Fatalf("empty snapshots must survive per-Session cleanup: %d, %v", empty, err)
+	if err = f.recall.db.QueryRowContext(f.ctx, "SELECT count(*) FROM snapshots WHERE agent_id='agent'").Scan(&empty); err != nil || empty != 1 {
+		t.Fatalf("empty List snapshot must survive per-Session cleanup (single-page Search writes 0): %d, %v", empty, err)
 	}
 	for range 2 {
 		if err = f.recall.DeleteAgent(f.ctx, "agent"); err != nil {
@@ -112,7 +112,7 @@ func TestDeletedAgentCannotRebuildRecallAfterRestart(t *testing.T) {
 			if err := f.recall.DeleteAgent(f.ctx, "agent"); err != nil {
 				t.Fatal("restart cleanup retry:", err)
 			}
-			for _, table := range []string{"snapshots", "snapshot_sessions", "blocks", "entries", "catalog_heads"} {
+			for _, table := range []string{"snapshots", "snapshot_sessions", "blocks", "entries", "rollout_meta", "catalog_heads"} {
 				var count int
 				if err := f.recall.db.QueryRowContext(f.ctx, "SELECT count(*) FROM "+table).Scan(&count); err != nil || count != 0 {
 					t.Fatalf("deleted Bot rebuilt %s: %d, %v", table, count, err)

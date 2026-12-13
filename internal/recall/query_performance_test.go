@@ -81,11 +81,16 @@ func BenchmarkRecallIndexedQueries(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer addBlock.Close()
-	addFTS, err := tx.PrepareContext(ctx, "INSERT INTO blocks_fts(rowid,tokens) VALUES(?,?)")
+	addFTS, err := tx.PrepareContext(ctx, "INSERT INTO blocks_fts(rowid,dialogue,tool,event) VALUES(?,?,'','')")
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer addFTS.Close()
+	addMeta, err := tx.PrepareContext(ctx, "INSERT INTO rollout_meta(rollout_id,head_id,head_seq,min_fork_seq) VALUES(?,?,?,NULL)")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer addMeta.Close()
 	text := strings.Repeat("A retained observation with an everyday subject. 会话记录。 ", 3)
 	textChars := utf8.RuneCountInString(text)
 	needleText := text + " performance-needle"
@@ -117,6 +122,9 @@ func BenchmarkRecallIndexedQueries(b *testing.B) {
 			}
 			previous = id
 		}
+		if _, err = addMeta.ExecContext(ctx, session, previous, recordsPerSession); err != nil {
+			b.Fatal(err)
+		}
 		history.states[session] = core.RuntimeState{RolloutID: session, Branch: core.Projection{HeadID: previous}}
 	}
 	if err = tx.Commit(); err != nil {
@@ -128,6 +136,24 @@ func BenchmarkRecallIndexedQueries(b *testing.B) {
 			page, err := service.Search(ctx, agentID, SearchRequest{Query: "performance-needle", Limit: 20})
 			if err != nil || len(page.Hits) != 20 || page.NextCursor == "" {
 				b.Fatalf("search: hits=%d cursor=%t err=%v", len(page.Hits), page.NextCursor != "", err)
+			}
+		}
+	})
+	b.Run("SearchSinglePage", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			page, err := service.Search(ctx, agentID, SearchRequest{Query: "performance-needle", Limit: 50})
+			if err != nil || len(page.Hits) != 25 || page.NextCursor != "" {
+				b.Fatalf("search single page: hits=%d cursor=%t err=%v", len(page.Hits), page.NextCursor != "", err)
+			}
+		}
+	})
+	b.Run("SearchGrouped", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			page, err := service.Search(ctx, agentID, SearchRequest{Query: "performance-needle", GroupBy: "session", MaxPerSession: 2, Limit: 20})
+			if err != nil || len(page.Hits) != 10 || page.NextCursor != "" {
+				b.Fatalf("search grouped: hits=%d cursor=%t err=%v", len(page.Hits), page.NextCursor != "", err)
 			}
 		}
 	})
@@ -322,6 +348,244 @@ func BenchmarkRecallMixedCorpus(b *testing.B) {
 			page, err := service.Outline(ctx, agentID, sampleSID, OutlineRequest{View: "steps", Around: sampleRef, BeforeCount: &b5, AfterCount: &a40})
 			if err != nil || len(page.Items) == 0 {
 				b.Fatalf("outline around: items=%d err=%v", len(page.Items), err)
+			}
+		}
+	})
+}
+
+// Mirror production topology observed on live server:
+// 140 linear sessions + 1 giant 20,000-entry forked rollout with 6 branches,
+// with 75% of common-term occurrences living in tool logs (not dialogue).
+func BenchmarkRecallProductionTopology(b *testing.B) {
+	store, err := persistence.Open(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = store.Close() })
+	history := indexedBenchmarkHistory{states: map[string]core.RuntimeState{}}
+	service := New(store, history)
+	b.Cleanup(func() { _ = service.Close() })
+
+	const (
+		agentID            = "prod-topo"
+		linearSessions     = 140
+		linearEntries      = 200
+		giantRollout       = "giant-forked-rollout"
+		giantPrefixEntries = 20000
+		forkBranches       = 6
+		branchEntries      = 200
+	)
+	ctx := b.Context()
+	if err = store.Update(ctx, func(tx *persistence.Tx) error {
+		agent := domain.Agent{Meta: domain.Meta{ID: agentID}, Name: agentID}
+		if err := tx.Save(ctx, "agents", &agent.Meta, &agent); err != nil {
+			return err
+		}
+		for i := range linearSessions {
+			id := fmt.Sprintf("lin-%03d", i)
+			item := domain.Session{Meta: domain.Meta{ID: id}, AgentID: agentID, Title: id, Source: "web"}
+			if err := tx.Save(ctx, "sessions", &item.Meta, &item); err != nil {
+				return err
+			}
+		}
+		for i := range forkBranches {
+			id := fmt.Sprintf("fork-%02d", i)
+			item := domain.Session{Meta: domain.Meta{ID: id}, AgentID: agentID, Title: id, Source: "im"}
+			if err := tx.Save(ctx, "sessions", &item.Meta, &item); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		b.Fatal(err)
+	}
+
+	db, release, err := service.acquireDatabase(ctx)
+	if err != nil {
+		b.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		release()
+		b.Fatal(err)
+	}
+	defer tx.Rollback()
+	defer release()
+
+	addEntry, err := tx.PrepareContext(ctx, "INSERT INTO entries VALUES(?,?,?,?,?,?,?)")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer addEntry.Close()
+	addBlock, err := tx.PrepareContext(ctx, "INSERT INTO blocks VALUES(NULL,?,?,0,?,?,?,?,?,0,0,?,?,?)")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer addBlock.Close()
+	addFTS, err := tx.PrepareContext(ctx, "INSERT INTO blocks_fts(rowid,dialogue,tool,event) VALUES(?,?,?,?)")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer addFTS.Close()
+	addMeta, err := tx.PrepareContext(ctx, "INSERT INTO rollout_meta(rollout_id,head_id,head_seq,min_fork_seq) VALUES(?,?,?,?)")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer addMeta.Close()
+
+	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC).UnixNano()
+	plainDlg := "常规会话内容讨论与状态确认，检查服务运行正常。"
+	hitDlg := "这是一份重要的架构方案调研文档，涵盖部署与容灾策略。"
+	toolNoise := "exec_command output: 部署 方案 调研 检查日志 status=ok duration_ms=15"
+	plainTok := tokenizeForIndex(plainDlg)
+	hitTok := tokenizeForIndex(hitDlg)
+	toolTok := tokenizeForIndex(toolNoise)
+	postForkHit := "分支专属部署方案验收结论 post-fork-marker"
+	postForkTok := tokenizeForIndex(postForkHit)
+
+	insertRow := func(rollout, entryID, parentID, writerID string, seq int, at int64, isTool bool, body, toks string) {
+		if _, err = addEntry.ExecContext(ctx, rollout, entryID, parentID, writerID, seq, at, at); err != nil {
+			b.Fatal(err)
+		}
+		kind, role, toolName, scope := "message", "user", "", "dialogue"
+		dTok, tTok := toks, ""
+		if isTool {
+			kind, role, toolName, scope = "tool_result", "tool", "exec_command", "tool"
+			dTok, tTok = "", toks
+		}
+		res, execErr := addBlock.ExecContext(ctx, rollout, entryID, kind, role, toolName, "", "", scope, utf8.RuneCountInString(body), body)
+		if execErr != nil {
+			b.Fatal(execErr)
+		}
+		rowID, _ := res.LastInsertId()
+		if _, err = addFTS.ExecContext(ctx, rowID, dTok, tTok, ""); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	// 140 linear sessions
+	for i := range linearSessions {
+		sid := fmt.Sprintf("lin-%03d", i)
+		var prev string
+		for j := range linearEntries {
+			eid := fmt.Sprintf("%s-e%04d", sid, j)
+			at := base + int64(i*linearEntries+j)*int64(time.Millisecond)
+			if j%10 == 0 {
+				insertRow(sid, eid, prev, sid, j+1, at, true, toolNoise, toolTok)
+			} else if i%10 == 0 && j == 100 {
+				insertRow(sid, eid, prev, sid, j+1, at, false, hitDlg, hitTok)
+			} else {
+				insertRow(sid, eid, prev, sid, j+1, at, false, plainDlg, plainTok)
+			}
+			prev = eid
+		}
+		if _, err = addMeta.ExecContext(ctx, sid, prev, linearEntries, nil); err != nil {
+			b.Fatal(err)
+		}
+		history.states[sid] = core.RuntimeState{RolloutID: sid, Branch: core.Projection{HeadID: prev}}
+	}
+
+	// 1 giant 20,000-entry forked rollout with 6 branches after seq=20000
+	var prev string
+	var earlyEntryID string
+	for j := range giantPrefixEntries {
+		eid := fmt.Sprintf("gp-%05d", j)
+		at := base + int64(100000+j)*int64(time.Millisecond)
+		if j == 50 {
+			earlyEntryID = eid
+			insertRow(giantRollout, eid, prev, "fork-00", j+1, at, false, hitDlg, hitTok)
+		} else if j%20 == 0 {
+			insertRow(giantRollout, eid, prev, "fork-00", j+1, at, true, toolNoise, toolTok)
+		} else if j%2000 == 0 {
+			insertRow(giantRollout, eid, prev, "fork-00", j+1, at, false, hitDlg, hitTok)
+		} else {
+			insertRow(giantRollout, eid, prev, "fork-00", j+1, at, false, plainDlg, plainTok)
+		}
+		prev = eid
+	}
+	forkParentID := prev
+	seqCounter := giantPrefixEntries
+	var lastHead string
+	for f := range forkBranches {
+		sid := fmt.Sprintf("fork-%02d", f)
+		branchPrev := forkParentID
+		for j := range branchEntries {
+			seqCounter++
+			eid := fmt.Sprintf("fb-%02d-%04d", f, j)
+			at := base + int64(200000+seqCounter)*int64(time.Millisecond)
+			if j == branchEntries-5 {
+				insertRow(giantRollout, eid, branchPrev, sid, seqCounter, at, false, postForkHit, postForkTok)
+			} else if j%5 == 0 {
+				insertRow(giantRollout, eid, branchPrev, sid, seqCounter, at, true, toolNoise, toolTok)
+			} else {
+				insertRow(giantRollout, eid, branchPrev, sid, seqCounter, at, false, plainDlg, plainTok)
+			}
+			branchPrev = eid
+		}
+		lastHead = branchPrev
+		history.states[sid] = core.RuntimeState{RolloutID: giantRollout, Branch: core.Projection{HeadID: branchPrev}}
+	}
+	if _, err = addMeta.ExecContext(ctx, giantRollout, lastHead, seqCounter, giantPrefixEntries); err != nil {
+		b.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		b.Fatal(err)
+	}
+
+	// Warm head cache once (simulating steady-state running server)
+	warmPage, err := service.Search(ctx, agentID, SearchRequest{Query: "方案", GroupBy: "session", MaxPerSession: 2, Limit: 20})
+	if err != nil || len(warmPage.Hits) == 0 {
+		b.Fatalf("warmup search failed: hits=%d err=%v", len(warmPage.Hits), err)
+	}
+	earlyRef := encode(reference{
+		Version: 1, SessionID: "fork-00", RolloutID: giantRollout,
+		HeadID: history.states["fork-00"].Branch.HeadID, EntryID: earlyEntryID, Part: 0, Start: 0, End: 10,
+	})
+
+	b.Run("SearchCommonDialogueGrouped", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			page, err := service.Search(ctx, agentID, SearchRequest{Query: "方案", GroupBy: "session", MaxPerSession: 2, Limit: 30})
+			if err != nil || len(page.Hits) == 0 {
+				b.Fatalf("search grouped: hits=%d err=%v", len(page.Hits), err)
+			}
+		}
+	})
+	b.Run("SearchCommonDialogueFlat", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			page, err := service.Search(ctx, agentID, SearchRequest{Query: "调研", Limit: 30})
+			if err != nil || len(page.Hits) == 0 {
+				b.Fatalf("search flat: hits=%d err=%v", len(page.Hits), err)
+			}
+		}
+	})
+	b.Run("SearchPostForkMarker", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			page, err := service.Search(ctx, agentID, SearchRequest{Query: "post-fork-marker", Limit: 20})
+			if err != nil || len(page.Hits) != forkBranches {
+				b.Fatalf("search post-fork: hits=%d err=%v", len(page.Hits), err)
+			}
+		}
+	})
+	b5, a20 := 5, 20
+	b.Run("OutlineAroundEarlyInGiantFork", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			page, err := service.Outline(ctx, agentID, "fork-00", OutlineRequest{View: "steps", Around: earlyRef, BeforeCount: &b5, AfterCount: &a20})
+			if err != nil || len(page.Items) == 0 {
+				b.Fatalf("outline around early: items=%d err=%v", len(page.Items), err)
+			}
+		}
+	})
+	b2, a2 := 2, 2
+	b.Run("ReadAroundEarlyInGiantFork", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			page, err := service.Read(ctx, agentID, "fork-00", ReadRequest{Around: earlyRef, Before: &b2, After: &a2})
+			if err != nil || len(page.Items) != 5 {
+				b.Fatalf("read around early: items=%d err=%v", len(page.Items), err)
 			}
 		}
 	})

@@ -466,8 +466,11 @@ func TestEnvironmentAfterCompactScansAgainAndAppendsFullSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := view.Request.Messages[len(view.Request.Messages)-1]
-	if view.Request.Messages[0].ContextKind != "summary" || last.ContextKind != environmentKind || !strings.Contains(last.Content[0].Text, "changed during compaction") {
-		t.Fatal("post-compaction request did not end with a fresh full environment")
+	if len(view.Request.Messages) < 3 || view.Request.Messages[0].ContextKind != "summary" ||
+		view.Request.Messages[1].ContextKind != "compaction.boundary" || view.Request.Messages[1].Content[0].Text != core.DefaultCompactionBoundaryNotice ||
+		last.ContextKind != environmentKind || !strings.Contains(last.Content[0].Text, "changed during compaction") ||
+		!strings.Contains(last.Content[0].Text, "session-history") {
+		t.Fatalf("post-compaction request missing boundary notice or fresh environment recall update: %+v", view.Request.Messages)
 	}
 	var metadata environmentMetadata
 	_ = json.Unmarshal(last.Metadata, &metadata)

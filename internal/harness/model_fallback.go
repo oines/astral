@@ -738,6 +738,7 @@ func (r *runtime) observeModelFallbackRun(run *core.Run) {
 		defer s.wakeExternal(r.id)
 		defer s.wakeModelFallback(r.id)
 		defer r.applyModelPriorityAtRunEnd(s.ctx)
+		defer s.Recall.NotifySession(r.id)
 		r.mu.Lock()
 		var session domain.Session
 		readErr := s.Store.Get(s.ctx, "sessions", r.id, &session)

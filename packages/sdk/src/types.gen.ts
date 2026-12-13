@@ -49,6 +49,7 @@ export type AstralCoreAttemptStatus = {
 
 export type AstralCoreCompactionRecord = {
     attempt_id?: string;
+    boundary_notice?: string;
     input_tokens: number;
     instructions?: string;
     model_id: string;

@@ -139,6 +139,9 @@
           "attempt_id": {
             "type": "string"
           },
+          "boundary_notice": {
+            "type": "string"
+          },
           "input_tokens": {
             "type": "integer"
           },
