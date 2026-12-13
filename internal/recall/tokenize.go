@@ -305,7 +305,7 @@ func isExactFTSTerm(term string) bool {
 	if allASCIIWord {
 		for i := 0; i < len(term); i++ {
 			c := term[i]
-			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') {
 				allASCIIWord = false
 				break
 			}
