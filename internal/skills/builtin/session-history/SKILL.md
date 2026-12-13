@@ -1,8 +1,6 @@
 ---
 name: session-history
-description: >-
-  Search this Astral Bot's past sessions, inspect execution outlines, and expand complete original history on demand.
-  Use when the user asks how something was done or fixed last time, to follow a previous methodology, what was decided, to review tasks in a time range, or to resume earlier work. Also use for 上次怎么做的、按上次方法论做、上次怎么修的、之前怎么决定的、查历史会话、梳理聊了什么、继续之前的工作.
+description: Search this Astral Bot's past sessions, inspect execution outlines, and expand complete original history on demand. Use when the user asks how something was done or fixed last time, to follow a previous methodology, what was decided, to review tasks or conversations in a time range, or to resume earlier work.
 ---
 
 # Session History
