@@ -27,6 +27,11 @@ func TestRecallCodeActRunnerWorkflowsAndRedaction(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.Method == "GET" && r.URL.Path == "/v1/context":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"session": map[string]any{"id": "s1", "title": "WMS Research", "source": "im"},
+				"cwd":     "/repo/wms",
+			})
 		case r.Method == "GET" && r.URL.Path == "/v1/sessions":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"items": []map[string]any{
@@ -39,8 +44,13 @@ func TestRecallCodeActRunnerWorkflowsAndRedaction(t *testing.T) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			if body["group_by"] != "session" {
-				t.Errorf("expected default group_by=session, got %v", body["group_by"])
+			sids, _ := body["session_ids"].([]any)
+			if len(sids) == 1 {
+				if _, hasGroup := body["group_by"]; hasGroup {
+					t.Errorf("single-session search should auto-default to flat (no group_by), got %v", body["group_by"])
+				}
+			} else if body["group_by"] != "session" {
+				t.Errorf("expected default group_by=session for global search, got %v", body["group_by"])
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"hits": []map[string]any{
@@ -118,10 +128,14 @@ func TestRecallCodeActRunnerWorkflowsAndRedaction(t *testing.T) {
 		return string(out), runErr
 	}
 
-	// 1. CodeAct composite run: search -> outline -> concurrent read + read_full.
+	// 1. CodeAct composite run: context/current_session -> global & single-session search -> outline -> concurrent read + read_full.
 	code := `
+me = current_session()
+assert me == "s1", me
 res = search("WMS 调研", limit=5)
-show_hits(res)
+show_hits(res, current_sid=me)
+flat = search("WMS 调研", session_ids=[me], limit=5)
+assert len(flat["hits"]) == 1
 out = outline(res["hits"][0]["session_id"], around=res["hits"][0]["ref"], view="steps")
 show_outline(out)
 pages = read([out["items"][0]["read_url"], out["items"][1]["result_read_url"]], length=60)
@@ -133,13 +147,16 @@ print("FULL_LEN", len(full["text"]), "HAS_MID", "MIDDLE_EXACT" in full["text"], 
 	if err != nil {
 		t.Fatalf("codeact run failed: %v\n%s", err, out)
 	}
-	for _, want := range []string{"s1 (3x)", "ref=ref_e1", "child=child_42", "entry:ref_e1", "FULL_LEN 252 HAS_MID True TRUNC False"} {
+	for _, want := range []string{"s1 [current] (3x)", "ref=ref_e1", "child=child_42", "entry:ref_e1", "FULL_LEN 252 HAS_MID True TRUNC False"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in codeact output:\n%s", want, out)
 		}
 	}
 
 	// 2. CLI subcommands work too.
+	if out, err = run("", "context"); err != nil || !strings.Contains(out, "session_id=s1") {
+		t.Fatalf("context CLI failed: %v\n%s", err, out)
+	}
 	if out, err = run("", "sessions", "--limit", "5"); err != nil || !strings.Contains(out, "WMS Research") {
 		t.Fatalf("sessions CLI failed: %v\n%s", err, out)
 	}

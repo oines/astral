@@ -16,6 +16,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 
 ERROR_LIMIT = 8 * 1024
+_AUTO = object()
 
 
 class RecallError(Exception):
@@ -70,6 +71,16 @@ def make_client(port, token, timeout):
             # http.client may include a malformed Authorization header in ValueError.
             raise RecallError("Invalid HTTP request or header.") from None
 
+    cached_ctx = [None]
+
+    def context():
+        if cached_ctx[0] is None:
+            cached_ctx[0] = api("GET", "/v1/context")
+        return cached_ctx[0]
+
+    def current_session():
+        return (context().get("session") or {}).get("id", "")
+
     def sessions(*, limit=20, source=None, computer_id=None, cwd=None,
                  conversation_id=None, archived=None, title=None, cursor=None):
         params = {}
@@ -89,7 +100,7 @@ def make_client(port, token, timeout):
         qs = urlencode(params)
         return api("GET", "/v1/sessions" + ("?" + qs if qs else ""))
 
-    def search(query=None, *, scope=None, group_by="session", max_per_session=2, order=None,
+    def search(query=None, *, scope=None, group_by=_AUTO, max_per_session=2, order=None,
                limit=10, session_ids=None, source=None, computer_id=None, cwd=None,
                conversation_id=None, archived=None, roles=None, kinds=None, tool_names=None,
                after=None, before=None, match=None, case_sensitive=False,
@@ -101,6 +112,8 @@ def make_client(port, token, timeout):
             return api("POST", "/v1/sessions/search", body)
         if not query:
             raise RecallError("query is required unless cursor is set")
+        if group_by is _AUTO:
+            group_by = None if (session_ids and len(session_ids) == 1) else "session"
         body = {"query": query}
         if limit:
             body["limit"] = limit
@@ -229,7 +242,7 @@ def make_client(port, token, timeout):
             "text": text,
         }
 
-    return api, sessions, search, outline, read, read_full
+    return api, context, current_session, sessions, search, outline, read, read_full
 
 
 def _short_time(iso):
@@ -250,16 +263,17 @@ def show_sessions(page):
         print(f"[{i}] {s['id']} | {' | '.join(m for m in meta if m)} | {s.get('title', '')}")
 
 
-def show_hits(page, max_text=240):
+def show_hits(page, max_text=240, current_sid=None):
     hits = page.get("hits") or []
     print(f"hits: {len(hits)}" + (" (has next_cursor)" if page.get("next_cursor") else ""))
     for i, h in enumerate(hits):
         who = h.get("tool_name") or h.get("sender") or h.get("role", "")
         cnt = f" ({h['session_match_count']}x)" if h.get("session_match_count") else ""
+        cur = " [current]" if current_sid and h.get("session_id") == current_sid else ""
         text = " ".join((h.get("text") or "").split())
         if len(text) > max_text:
             text = text[:max_text] + "…"
-        print(f"[{i}] {h['session_id']}{cnt} | {_short_time(h.get('time'))} | {who} | {h.get('session_title', '')}")
+        print(f"[{i}] {h['session_id']}{cur}{cnt} | {_short_time(h.get('time'))} | {who} | {h.get('session_title', '')}")
         print(f"    {text}")
         if h.get("ref"):
             print(f"    ref={h['ref']}")
@@ -317,6 +331,9 @@ def build_parser():
     run_p = sub.add_parser("run", help="execute a CodeAct Python script with recall helpers preloaded")
     run_p.add_argument("script", help="path to Python script or '-' for stdin")
 
+    ctx_p = sub.add_parser("context", help="show current Bot, session, and Computer context")
+    ctx_p.add_argument("--json", action="store_true")
+
     sess_p = sub.add_parser("sessions", help="list sessions")
     sess_p.add_argument("--limit", type=int, default=20)
     sess_p.add_argument("--source")
@@ -331,7 +348,7 @@ def build_parser():
     search_p = sub.add_parser("search", help="search history")
     search_p.add_argument("query", nargs="?")
     search_p.add_argument("--scope", choices=("dialogue", "all", "tool", "event"))
-    search_p.add_argument("--group-by", choices=("session", "none"), default="session")
+    search_p.add_argument("--group-by", choices=("session", "none"), default=None)
     search_p.add_argument("--max-per-session", type=int, default=2)
     search_p.add_argument("--order", choices=("relevance", "newest", "oldest"))
     search_p.add_argument("--match", choices=("all", "any", "phrase"))
@@ -379,7 +396,7 @@ def main():
     if not token:
         print("Use this script inside an authorized Astral exec_command with ASTRAL_API_TOKEN.", file=sys.stderr)
         return 1
-    api, sessions, search, outline, read, read_full = make_client(args.base_url, token, args.timeout)
+    api, context, current_session, sessions, search, outline, read, read_full = make_client(args.base_url, token, args.timeout)
 
     try:
         if args.command == "run":
@@ -392,7 +409,8 @@ def main():
                 filename = args.script
             env = {
                 "__name__": "__main__",
-                "api": api, "sessions": sessions, "search": search,
+                "api": api, "context": context, "current_session": current_session,
+                "sessions": sessions, "search": search,
                 "outline": outline, "read": read, "read_full": read_full,
                 "show_sessions": show_sessions, "show_hits": show_hits,
                 "show_outline": show_outline, "show_reads": show_reads,
@@ -401,6 +419,15 @@ def main():
                 "ThreadPoolExecutor": ThreadPoolExecutor,
             }
             exec(compile(code, filename, "exec"), env, env)
+            return 0
+
+        if args.command == "context":
+            res = context()
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                sess = res.get("session") or {}
+                print(f"session_id={sess.get('id', '')} title={sess.get('title', '')!r} source={sess.get('source', '')} cwd={res.get('cwd', '')}")
             return 0
 
         if args.command == "sessions":
@@ -412,7 +439,7 @@ def main():
             return 0
 
         if args.command == "search":
-            gb = None if args.group_by == "none" else args.group_by
+            gb = _AUTO if args.group_by is None else (None if args.group_by == "none" else args.group_by)
             res = search(args.query, scope=args.scope, group_by=gb, max_per_session=args.max_per_session,
                          order=args.order, match=args.match, limit=args.limit, context_chars=args.context_chars,
                          session_ids=args.session_ids, tool_names=args.tool_names,
