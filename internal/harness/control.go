@@ -291,6 +291,7 @@ func (r *runtime) continueRunLocked(ctx context.Context, accepted bool) error {
 	}
 	run, err := r.core.Load().Continue(ctx)
 	if err == nil {
+		r.activateAfterMaintenance.Store(false)
 		if admission, ok := ctx.Value(acpPromptKey{}).(*acpPromptAdmission); ok {
 			admission.runID = run.ID()
 			r.acpRun.Store(run)
@@ -368,17 +369,34 @@ func (s *Service) Compact(ctx context.Context, id, instructions string) error {
 	if err == nil {
 		err = r.syncBusinessConfig(ctx)
 	}
+	if err == nil {
+		r.compacting++
+	}
 	r.mu.Unlock()
 	if err != nil {
 		return err
 	}
+	completed := false
+	defer func() {
+		if !completed {
+			r.mu.Lock()
+			r.compacting--
+			r.finishMaintenanceLocked(s.ctx, false)
+			r.mu.Unlock()
+		}
+	}()
 	// Core exposes maintenance state and owns cancellation. The HTTP handler
 	// may wait, while the operation is tied to the service rather than its client.
 	_, err = r.core.Load().Compact(s.ctx, instructions)
-	s.notify(id)
 	s.Recall.NotifySession(id)
-	s.wakeModelFallback(id)
 	r.applyModelPriorityAtRunEnd(s.ctx)
+	r.mu.Lock()
+	r.compacting--
+	completed = true
+	r.finishMaintenanceLocked(s.ctx, err == nil)
+	r.mu.Unlock()
+	s.notify(id)
+	s.wakeModelFallback(id)
 	if err == nil {
 		err = s.resumeIMSession(ctx, id)
 	}
@@ -404,6 +422,9 @@ func (s *Service) ClearPending(ctx context.Context, id, kind string) error {
 		err = r.core.Load().ClearQueuedInputs(ctx)
 	default:
 		return domain.Invalid("unknown pending-input kind")
+	}
+	if err == nil {
+		r.clearPendingActivationIfQueueEmptyLocked()
 	}
 	s.notify(id)
 	return err

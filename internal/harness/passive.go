@@ -40,15 +40,55 @@ func (r *runtime) preparePassiveLocked(ctx context.Context, childID string, exte
 	return admission, nil
 }
 
-func (r *runtime) finishPassiveLocked(admission *passiveAdmission) {
+func (r *runtime) maintenanceTrackedLocked() bool {
+	return len(r.passiveInputs) > 0 || r.compacting > 0
+}
+
+func (r *runtime) clearPendingActivationIfQueueEmptyLocked() {
+	if !r.activateAfterMaintenance.Load() {
+		return
+	}
+	session, err := r.readableCore()
+	if err != nil {
+		return
+	}
+	state := session.State()
+	if state.PendingInputs[core.InputSteer]+state.PendingInputs[core.InputFollowUp] == 0 {
+		r.activateAfterMaintenance.Store(false)
+	}
+}
+
+// finishMaintenanceLocked completes a Host-tracked maintenance boundary and
+// starts any driving input accepted while Core was only in maintenance.
+// Returns true when a pending post-maintenance activation was consumed.
+func (r *runtime) finishMaintenanceLocked(ctx context.Context, activate bool) bool {
+	if r.maintenanceTrackedLocked() || !r.activateAfterMaintenance.Load() {
+		return false
+	}
+	if activate && ctx.Err() == nil {
+		_ = r.continueRunLocked(ctx, true)
+	}
+	r.activateAfterMaintenance.Store(false)
+	return true
+}
+
+func (r *runtime) finishPassiveLocked(ctx context.Context, admission *passiveAdmission, activate bool) bool {
 	admission.cancel()
 	delete(r.passiveInputs, admission)
+	if activate {
+		current, err := r.readableCore()
+		activate = err == nil && current == admission.session
+	}
+	return r.finishMaintenanceLocked(ctx, activate)
 }
 
 // Cancel first, then cross Core's commit lock. A write already started can
 // finish before the Host seals admission, and later writes see cancellation.
 // Neither step awaits the model request.
 func (r *runtime) cancelPassiveLocked(matches func(*passiveAdmission) bool) {
+	if matches == nil {
+		r.activateAfterMaintenance.Store(false)
+	}
 	var sessions map[*core.Session]struct{}
 	for admission := range r.passiveInputs {
 		if matches == nil || matches(admission) {
@@ -82,8 +122,8 @@ func (r *runtime) injectPassiveLocked(ctx context.Context, input core.Input, ext
 	r.mu.Unlock()
 	receipt, err := admission.inject(input)
 	r.mu.Lock()
-	r.finishPassiveLocked(admission)
-	if err == nil {
+	cleared := r.finishPassiveLocked(ctx, admission, err == nil)
+	if err == nil || cleared {
 		r.service.notify(r.id)
 	}
 	return r.receiptView(receipt), err

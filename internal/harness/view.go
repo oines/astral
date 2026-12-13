@@ -62,6 +62,7 @@ func (s *Service) View(ctx context.Context, id string) (View, error) {
 	var snapshot sessions.SessionSnapshot
 	var usage *ContextUsage
 	var pending []sessions.InputRecord
+	var pendingActivation bool
 	err = func() error {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -77,6 +78,7 @@ func (s *Service) View(ctx context.Context, id string) (View, error) {
 		if err != nil {
 			return err
 		}
+		pendingActivation = r.activateAfterMaintenance.Load()
 		if usage, err = r.reportedContextUsage(ctx, snapshot.State.Branch.HeadID); err != nil {
 			return err
 		}
@@ -163,6 +165,8 @@ func (s *Service) View(ctx context.Context, id string) (View, error) {
 		if view.RunID == "" && state.LastRun != nil {
 			view.RunID = state.LastRun.ID
 		}
+	} else if pendingActivation && !snapshot.Running && !deliveryPaused && !snapshot.Stopping && !snapshot.Maintenance && len(view.Unresolved) == 0 && len(view.Approvals) == 0 {
+		view.Status, view.Error, view.CanContinue = "running", "", false
 	}
 	for _, input := range pending {
 		var metadata messages.Metadata

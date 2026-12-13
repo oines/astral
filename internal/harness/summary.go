@@ -130,11 +130,16 @@ func (s *Service) summary(ctx context.Context, record domain.Session, modelAvail
 	s.mu.Unlock()
 	var state core.RuntimeState
 	var snapshot *core.SessionSnapshot
+	var pendingActivation bool
 	var err error
 	if r != nil {
 		select {
 		case <-r.ready:
 			if r.openErr == nil {
+				// Read pendingActivation before snapshot: finishMaintenanceLocked starts
+				// Core's Run before clearing the flag, so reading in reverse order avoids
+				// observing a transient idle gap between maintenance and Run startup.
+				pendingActivation = r.activateAfterMaintenance.Load()
 				// The short lifecycle gate excludes closed windows without waiting
 				// for Host admission/compaction. Unavailable handles use cold state.
 				value, snapshotErr := r.snapshot()
@@ -190,6 +195,8 @@ func (s *Service) summary(ctx context.Context, record domain.Session, modelAvail
 		}
 		if snapshot.Running {
 			view.Status, view.RunID, view.Error = "running", snapshot.RunID, ""
+		} else if pendingActivation && !snapshot.Maintenance && !snapshot.Stopping {
+			view.Status, view.Error = "running", ""
 		}
 		if snapshot.Maintenance {
 			view.Status = "compacting"
@@ -202,7 +209,7 @@ func (s *Service) summary(ctx context.Context, record domain.Session, modelAvail
 	if resolved {
 		view.Error = ""
 	}
-	working := snapshot != nil && (snapshot.Running || snapshot.Maintenance)
+	working := snapshot != nil && (snapshot.Running || snapshot.Maintenance || pendingActivation)
 	if !working && view.Error == "" {
 		if view.Error, err = s.imDeliveryError(ctx, id); err != nil {
 			return view, err
