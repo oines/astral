@@ -40,6 +40,7 @@ type Metadata struct {
 	DisplayText        string                `json:"display_text"`
 	AcceptedAt         *time.Time            `json:"accepted_at,omitempty"`
 	Sender             domain.Sender         `json:"sender"`
+	Self               bool                  `json:"self,omitempty"`
 	Files              []domain.FileRef      `json:"files,omitempty"`
 	Attachments        []domain.Attachment   `json:"attachments,omitempty"`
 	ForwardOrigin      *domain.ForwardOrigin `json:"forward_origin,omitempty"`
@@ -233,7 +234,7 @@ func Observation(event domain.Observation, connection domain.Connection, convers
 		body.WriteString("\n</message>")
 	}
 	_, images := AttachmentParts(files)
-	metadata, _ := json.Marshal(Metadata{Source: "im", Platform: connection.Platform, DeliveryID: event.ID, EventID: event.ID, ConversationID: conversation.ID, DisplayText: observationDisplayText(event), Sender: event.Sender, Files: files, Attachments: event.Attachments, ForwardOrigin: event.ForwardOrigin, ReplyForwardOrigin: event.ReplyForwardOrigin})
+	metadata, _ := json.Marshal(Metadata{Source: "im", Platform: connection.Platform, DeliveryID: event.ID, EventID: event.ID, ConversationID: conversation.ID, DisplayText: observationDisplayText(event), Sender: event.Sender, Self: event.Self, Files: files, Attachments: event.Attachments, ForwardOrigin: event.ForwardOrigin, ReplyForwardOrigin: event.ReplyForwardOrigin})
 	return core.Message{Role: core.RoleUser, ContextKind: "im.observation", Content: append(core.Text(body.String()), images...), Metadata: metadata}
 }
 

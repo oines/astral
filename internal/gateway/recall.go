@@ -3,6 +3,7 @@ package gateway
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/httpcontract"
@@ -14,6 +15,8 @@ func (s *Service) recallRoutes() {
 		{Name: "cursor", Description: "Resume a fixed catalog snapshot; cursors expire after 24 hours. Pass cursor and optional limit, or repeat the same filters."},
 		{Name: "limit", Type: "integer", Description: "Sessions per page, default 50; 1–200."},
 		{Name: "source", Description: "Filter Session source, such as web or im."},
+		{Name: "computer_id", Description: "Filter Sessions bound to a specific Computer."},
+		{Name: "cwd", Description: "Filter Sessions whose working directory matches or sits under this path prefix."},
 		{Name: "conversation_id", Description: "Filter by the originating IM conversation."},
 		{Name: "archived", Type: "boolean", Description: "Omit to include both archived and active Sessions."},
 		{Name: "title", Description: "Case-insensitive literal substring of the Session title."},
@@ -38,15 +41,64 @@ func (s *Service) recallRoutes() {
 				archived = &value
 			}
 			return s.Harness.Recall.List(r.Context(), binding(r).AgentID, recall.ListRequest{Cursor: values.Get("cursor"), Limit: integerValue(limit),
-				Source: values.Get("source"), ConversationID: values.Get("conversation_id"), Archived: archived, Title: values.Get("title")})
+				Source: values.Get("source"), ComputerID: values.Get("computer_id"), CWD: values.Get("cwd"),
+				ConversationID: values.Get("conversation_id"), Archived: archived, Title: values.Get("title")})
 		})
 	httpcontract.Register(s.Contract, s.mux, httpcontract.Operation{Method: "POST", Path: "/v1/sessions/search", ID: "agentSearchSessions", Tag: "Agent Gateway", CommandAuth: true,
-		Description: "Search committed text across this Agent's Sessions. Returns flat passages around real keyword matches; multiple passages from one Session are allowed. Filters precede pagination. Defaults: all whitespace-separated terms, case-insensitive, newest first, 600 characters per passage, 50 passages per page. Short Chinese words, code identifiers and punctuation match literally. No hidden per-Session quota, semantic summarization or global output budget. Independent Fork copies remain distinct. Shared-rollout ancestors are deduplicated, each Session exposes only its own history path, and pre-compaction originals remain searchable. The first request catches the index up to captured heads or fails; an empty page is not an unindexed-history result. Resume with cursor and optional limit. Use each hit's read_url to expand it."},
+		Description: "Search committed text across this Agent's Sessions. Defaults: scope=dialogue (user messages, assistant replies, IM observations and send_message; pass scope=all or scope=tool or tool_names to include tool calls/results), order=relevance (BM25 weighted by scope; or newest/oldest), all whitespace-separated terms, case-insensitive, 600 characters per passage, 50 passages per page. Pass group_by=session (with max_per_session 1–10, default 2) to fold hits by Session and return session_match_count. Supports computer_id, cwd, source, conversation_id, session_ids, roles, kinds, tool_names and after/before filters. Two-character Chinese terms, camelCase identifiers and punctuation match accurately. Independent Fork copies remain distinct; shared-rollout ancestors are deduplicated; pre-compaction originals remain searchable. Use each hit's read_url or /v1/sessions/{id}/outline to expand context."},
 		func(_ http.ResponseWriter, r *http.Request, request recall.SearchRequest) (recall.SearchPage, error) {
 			if len(r.URL.Query()) != 0 {
 				return recall.SearchPage{}, domain.Invalid("search parameters belong in the JSON body")
 			}
 			return s.Harness.Recall.Search(r.Context(), binding(r).AgentID, request)
+		})
+	outlineParameters := []httpcontract.Parameter{
+		{Name: "view", Description: "Outline granularity: steps (default, user/assistant/paired tool_call+tool_result), dialogue (user/assistant/send_message), or user (only user turns)."},
+		{Name: "around", Description: "Stable source ref returned by search/outline/history. Centers the outline on this step."},
+		{Name: "cursor", Description: "older_cursor or newer_cursor returned by outline. Mutually exclusive with around."},
+		{Name: "after", Description: "RFC3339 lower bound (inclusive) on entry time. Mutually exclusive with around."},
+		{Name: "before", Description: "RFC3339 upper bound (exclusive) on entry time. Mutually exclusive with around."},
+		{Name: "before_count", Type: "integer", Description: "Outline items before around, default 10; 0–200."},
+		{Name: "after_count", Type: "integer", Description: "Outline items after around, default 40 (steps) or 20 (dialogue/user); 0–200."},
+		{Name: "limit", Type: "integer", Description: "Outline items per page, default 100; 1–500. Omit with around."},
+	}
+	httpcontract.Register(s.Contract, s.mux, httpcontract.Operation{Method: "GET", Path: "/v1/sessions/{id}/outline", ID: "agentSessionOutline", Tag: "Agent Gateway", CommandAuth: true, Query: outlineParameters,
+		Description: "Return a compact chronological skeleton of a Session: user/assistant previews, paired tool_call+tool_result steps with error markers and spawn_agent child_session_id, character sizes, and exact ref/result_ref/read_url handles for on-demand full expansion via /v1/sessions/{id}/history. Supports view=steps|dialogue|user, anchoring around a ref, or filtering by after/before timestamps."},
+		func(_ http.ResponseWriter, r *http.Request, _ httpcontract.Empty) (recall.OutlinePage, error) {
+			if err := validateRecallQuery(r, outlineParameters); err != nil {
+				return recall.OutlinePage{}, err
+			}
+			values := r.URL.Query()
+			request := recall.OutlineRequest{
+				View:   values.Get("view"),
+				Around: values.Get("around"),
+				Cursor: values.Get("cursor"),
+			}
+			after, err := recallTime(r, "after")
+			if err != nil {
+				return recall.OutlinePage{}, err
+			}
+			before, err := recallTime(r, "before")
+			if err != nil {
+				return recall.OutlinePage{}, err
+			}
+			request.After, request.Before = after, before
+			for _, parameter := range []struct {
+				name   string
+				target **int
+			}{{"before_count", &request.BeforeCount}, {"after_count", &request.AfterCount}} {
+				value, parseErr := recallInteger(r, parameter.name)
+				if parseErr != nil {
+					return recall.OutlinePage{}, parseErr
+				}
+				*parameter.target = value
+			}
+			limit, err := recallInteger(r, "limit")
+			if err != nil {
+				return recall.OutlinePage{}, err
+			}
+			request.Limit = integerValue(limit)
+			return s.Harness.Recall.Outline(r.Context(), binding(r).AgentID, r.PathValue("id"), request)
 		})
 	readParameters := []httpcontract.Parameter{
 		{Name: "around", Description: "Stable source ref returned by search/history. Expands its precise text location on the captured branch."},
@@ -111,6 +163,18 @@ func recallInteger(r *http.Request, name string) (*int, error) {
 		return nil, domain.Invalid("invalid integer history parameter: " + name)
 	}
 	return &value, nil
+}
+
+func recallTime(r *http.Request, name string) (*time.Time, error) {
+	if !r.URL.Query().Has(name) {
+		return nil, nil
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, r.URL.Query().Get(name))
+	if err != nil {
+		return nil, domain.Invalid("invalid RFC3339 time parameter: " + name)
+	}
+	utc := parsed.UTC()
+	return &utc, nil
 }
 
 func integerValue(value *int) int {

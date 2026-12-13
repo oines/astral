@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ type cursor struct {
 	Kind     string `json:"kind"`
 	Snapshot string `json:"snapshot"`
 	Offset   int    `json:"offset"`
+	Score    int64  `json:"score,omitempty"`
 	Time     int64  `json:"time,omitempty"`
 	Block    int64  `json:"block,omitempty"`
 }
@@ -54,9 +56,34 @@ func pageLimit(n, fallback int) (int, error) {
 type scope struct {
 	ids            []string
 	source         string
+	computerID     string
+	cwd            string
 	conversationID string
 	archived       *bool
 	title          string
+}
+
+func normalizeDirFilter(path string) string {
+	path = strings.TrimSpace(filepath.ToSlash(path))
+	if path == "" || path == "/" {
+		return path
+	}
+	return strings.TrimRight(path, "/")
+}
+
+func matchesCWD(sessionCWD, filter string) bool {
+	if filter == "" {
+		return true
+	}
+	if sessionCWD == "" {
+		return false
+	}
+	got := normalizeDirFilter(sessionCWD)
+	want := normalizeDirFilter(filter)
+	if want == "/" {
+		return strings.HasPrefix(got, "/")
+	}
+	return got == want || strings.HasPrefix(got, want+"/")
 }
 
 // Capture records and their durable heads once. Future pages use the same
@@ -75,8 +102,12 @@ func (s *Service) snapshot(ctx context.Context, db *sql.DB, agentID, kind string
 	sessions := make([]captured, 0, len(records))
 	ids := make([]string, 0, len(records))
 	for _, record := range records {
-		if filter.source != "" && record.Source != filter.source || filter.conversationID != "" && record.ConversationID != filter.conversationID ||
-			filter.archived != nil && record.Archived != *filter.archived || filter.title != "" && !strings.Contains(fold(record.Title), fold(filter.title)) {
+		if filter.source != "" && record.Source != filter.source ||
+			filter.computerID != "" && record.ComputerID != filter.computerID ||
+			!matchesCWD(record.CWD, filter.cwd) ||
+			filter.conversationID != "" && record.ConversationID != filter.conversationID ||
+			filter.archived != nil && record.Archived != *filter.archived ||
+			filter.title != "" && !strings.Contains(fold(record.Title), fold(filter.title)) {
 			continue
 		}
 		state, readErr := s.core.LoadState(ctx, record.ID)
@@ -119,10 +150,23 @@ func (s *Service) snapshot(ctx context.Context, db *sql.DB, agentID, kind string
 	if _, err = tx.ExecContext(ctx, "INSERT INTO snapshots VALUES(?,?,?,?,?)", id, agentID, kind, raw, time.Now().Add(snapshotLifetime).Unix()); err != nil {
 		return "", err
 	}
+	var checkIndexed *sql.Stmt
+	if kind == "search" {
+		checkIndexed, err = tx.PrepareContext(ctx, indexEntryExists)
+		if err != nil {
+			return "", err
+		}
+		defer checkIndexed.Close()
+	}
+	insertSession, err := tx.PrepareContext(ctx, "INSERT INTO snapshot_sessions VALUES(?,?,?,?,?,?)")
+	if err != nil {
+		return "", err
+	}
+	defer insertSession.Close()
 	for _, item := range sessions {
-		if kind == "search" && item.view.HeadID != "" {
+		if checkIndexed != nil && item.view.HeadID != "" {
 			var indexed bool
-			if err = tx.QueryRowContext(ctx, indexEntryExists, item.rollout, item.view.HeadID).Scan(&indexed); err != nil {
+			if err = checkIndexed.QueryRowContext(ctx, item.rollout, item.view.HeadID).Scan(&indexed); err != nil {
 				return "", err
 			}
 			if !indexed {
@@ -138,7 +182,7 @@ func (s *Service) snapshot(ctx context.Context, db *sql.DB, agentID, kind string
 		if marshalErr != nil {
 			return "", marshalErr
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO snapshot_sessions VALUES(?,?,?,?,?,?)", id, item.view.ID, item.rollout, item.view.HeadID, item.view.LastActivityAt.UnixNano(), data); err != nil {
+		if _, err = insertSession.ExecContext(ctx, id, item.view.ID, item.rollout, item.view.HeadID, item.view.LastActivityAt.UnixNano(), data); err != nil {
 			return "", err
 		}
 	}
@@ -226,7 +270,10 @@ func (s *Service) List(ctx context.Context, agentID string, request ListRequest)
 	defer release()
 	position := cursor{Version: 1, Kind: "list"}
 	if request.Cursor == "" {
-		position.Snapshot, err = s.snapshot(ctx, db, agentID, "list", parameters, scope{source: request.Source, conversationID: request.ConversationID, archived: request.Archived, title: request.Title})
+		position.Snapshot, err = s.snapshot(ctx, db, agentID, "list", parameters, scope{
+			source: request.Source, computerID: request.ComputerID, cwd: request.CWD,
+			conversationID: request.ConversationID, archived: request.Archived, title: request.Title,
+		})
 	} else {
 		var saved ListRequest
 		position, err = s.resume(ctx, db, agentID, "list", request.Cursor, &saved)

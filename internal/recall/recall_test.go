@@ -492,14 +492,18 @@ func TestToolEvidenceAndContextAreIndexedOnce(t *testing.T) {
 	if _, err := f.core.Commit(f.ctx, "one", core.Commit{ID: "attempt-failed", ExpectedVersion: state.Version + 1, Attempts: []core.AttemptMutation{{ID: attempt.ID, Finish: &core.AttemptOutcome{Status: "failed", FinishedAt: f.clock, Error: "request failed", Reply: &failed}}}}); err != nil {
 		t.Fatal(err)
 	}
-	page := search(t, f, SearchRequest{Query: "needle"})
+	dialogue := search(t, f, SearchRequest{Query: "needle"})
+	if len(dialogue.Hits) != 1 || dialogue.Hits[0].Kind != "message" {
+		t.Fatalf("default dialogue scope should only return conversation hits: %+v", dialogue)
+	}
+	page := search(t, f, SearchRequest{Query: "needle", Scope: "all"})
 	if len(page.Hits) != 3 {
 		t.Fatalf("duplicate request/lifecycle/environment content: %+v", page)
 	}
-	if hits := search(t, f, SearchRequest{Query: "environment-only"}).Hits; len(hits) != 0 {
+	if hits := search(t, f, SearchRequest{Query: "environment-only", Scope: "all"}).Hits; len(hits) != 0 {
 		t.Fatal("environment indexed")
 	}
-	if hits := search(t, f, SearchRequest{Query: "needle-audit-only"}).Hits; len(hits) != 0 {
+	if hits := search(t, f, SearchRequest{Query: "needle-audit-only", Scope: "all"}).Hits; len(hits) != 0 {
 		t.Fatal("attempt output indexed")
 	}
 	if hits := search(t, f, SearchRequest{Query: "needle", Roles: []string{"tool"}}).Hits; len(hits) != 1 || hits[0].ToolName != "exec_command" {

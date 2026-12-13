@@ -58,7 +58,7 @@ func (s *Service) DeleteSession(ctx context.Context, id, rollout string) error {
 		return err
 	}
 	if rollout != "" {
-		if _, err = tx.ExecContext(ctx, "INSERT INTO blocks_fts(blocks_fts,rowid,folded) SELECT 'delete',id,folded FROM blocks WHERE rollout_id=?", rollout); err != nil {
+		if _, err = tx.ExecContext(ctx, "DELETE FROM blocks_fts WHERE rowid IN (SELECT id FROM blocks WHERE rollout_id=?)", rollout); err != nil {
 			return err
 		}
 		for _, table := range []string{"blocks", "entries", "catalog_heads"} {

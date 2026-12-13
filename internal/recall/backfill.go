@@ -18,12 +18,21 @@ CREATE TEMP TABLE recall_stage_entries (
 );
 CREATE TEMP TABLE recall_stage_blocks (
  ordinal INTEGER NOT NULL, part INTEGER NOT NULL, kind TEXT NOT NULL,
- role TEXT NOT NULL, tool_name TEXT NOT NULL, text TEXT NOT NULL, folded TEXT NOT NULL,
+ role TEXT NOT NULL, tool_name TEXT NOT NULL, call_id TEXT NOT NULL,
+ sender TEXT NOT NULL, is_error INTEGER NOT NULL, is_self INTEGER NOT NULL,
+ scope TEXT NOT NULL, chars INTEGER NOT NULL, text TEXT NOT NULL, tokens TEXT NOT NULL,
  PRIMARY KEY(ordinal,part)
 ) WITHOUT ROWID;`
 
 const indexEntryExists = "SELECT EXISTS(SELECT 1 FROM entries WHERE rollout_id=? AND id=?)"
 const indexPageSize = 32
+
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
 
 // Core reads ancestors newest-first. Stage only the text projection on a
 // connection's private TEMP tables so source reads never hold the Recall
@@ -83,7 +92,7 @@ func (s *Service) stageIndex(ctx context.Context, conn *sql.Conn, rollout, head 
 		return nil, err
 	}
 	defer entries.Close()
-	blocks, err := conn.PrepareContext(ctx, "INSERT INTO temp.recall_stage_blocks VALUES(?,?,?,?,?,?,?)")
+	blocks, err := conn.PrepareContext(ctx, "INSERT INTO temp.recall_stage_blocks VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +142,8 @@ func (s *Service) stageIndex(ctx context.Context, conn *sql.Conn, rollout, head 
 				return nil, err
 			}
 			for _, part := range extract(e) {
-				if _, err = blocks.ExecContext(ctx, count, part.part, part.kind, part.role, part.tool, part.text, fold(part.text)); err != nil {
+				tokens := tokenizeForIndex(part.ftsInput)
+				if _, err = blocks.ExecContext(ctx, count, part.part, part.kind, part.role, part.tool, part.callID, part.sender, boolInt(part.isError), boolInt(part.isSelf), part.scope, part.chars, part.text, tokens); err != nil {
 					return nil, err
 				}
 			}
@@ -167,16 +177,19 @@ INSERT INTO entries SELECT ?,s.id,s.parent_id,s.writer_id,s.sequence,s.time,a.at
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO blocks(rollout_id,entry_id,part,kind,role,tool_name,text,folded)
- SELECT ?,s.id,b.part,b.kind,b.role,b.tool_name,b.text,b.folded
+	_, err = tx.ExecContext(ctx, `INSERT INTO blocks(rollout_id,entry_id,part,kind,role,tool_name,call_id,sender,is_error,is_self,scope,chars,text)
+ SELECT ?,s.id,b.part,b.kind,b.role,b.tool_name,b.call_id,b.sender,b.is_error,b.is_self,b.scope,b.chars,b.text
  FROM temp.recall_stage_blocks b JOIN temp.recall_stage_entries s USING(ordinal)
  WHERE b.ordinal BETWEEN ? AND ?`, rollout, first, last)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO blocks_fts(rowid,folded)
- SELECT b.id,b.folded FROM temp.recall_stage_entries s JOIN blocks b ON b.rollout_id=? AND b.entry_id=s.id
- WHERE s.ordinal BETWEEN ? AND ?`, rollout, first, last)
+	_, err = tx.ExecContext(ctx, `INSERT INTO blocks_fts(rowid,tokens)
+ SELECT b.id,sb.tokens
+ FROM temp.recall_stage_blocks sb
+ JOIN temp.recall_stage_entries s USING(ordinal)
+ JOIN blocks b ON b.rollout_id=? AND b.entry_id=s.id AND b.part=sb.part
+ WHERE sb.ordinal BETWEEN ? AND ? AND sb.tokens<>''`, rollout, first, last)
 	if err != nil {
 		return err
 	}

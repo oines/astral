@@ -1,0 +1,158 @@
+package skills
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestRecallCodeActRunnerWorkflowsAndRedaction(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("Python 3 is required to run recall.py")
+	}
+	const token = "secret-recall-token-xyz"
+	t.Setenv("ASTRAL_API_TOKEN", token)
+
+	longText := strings.Repeat("A", 120) + "MIDDLE_EXACT" + strings.Repeat("Z", 120)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/v1/sessions":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{
+					{"id": "s1", "title": "WMS Research", "source": "im", "cwd": "/repo/wms", "last_activity_at": "2026-04-01T10:00:00Z"},
+				},
+			})
+		case r.Method == "POST" && r.URL.Path == "/v1/sessions/search":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if body["group_by"] != "session" {
+				t.Errorf("expected default group_by=session, got %v", body["group_by"])
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"hits": []map[string]any{
+					{
+						"session_id":          "s1",
+						"session_title":       "WMS Research",
+						"session_match_count": 3,
+						"entry_id":            "e1",
+						"role":                "user",
+						"time":                "2026-04-01T10:00:00Z",
+						"text":                "帮我调研 WMS 架构",
+						"ref":                 "ref_e1",
+						"read_url":            "/v1/sessions/s1/history?around=ref_e1",
+					},
+				},
+			})
+		case r.Method == "GET" && r.URL.Path == "/v1/sessions/s1/outline":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"session_id":    "s1",
+				"session_title": "WMS Research",
+				"view":          r.URL.Query().Get("view"),
+				"items": []map[string]any{
+					{
+						"entry_id": "e1", "time": "2026-04-01T10:00:00Z", "kind": "dialogue", "role": "user",
+						"preview": "帮我调研 WMS 架构", "chars": 11, "ref": "ref_e1", "read_url": "/v1/sessions/s1/history?around=ref_e1",
+					},
+					{
+						"entry_id": "e2", "time": "2026-04-01T10:01:00Z", "kind": "tool", "role": "assistant",
+						"tool_name": "spawn_agent", "child_session_id": "child_42", "preview": "scout: inspect repos",
+						"chars": 40, "result_chars": len(longText),
+						"ref": "ref_e2", "read_url": "/v1/sessions/s1/history?around=ref_e2",
+						"result_ref": "ref_r2", "result_read_url": "/v1/sessions/s1/history?around=ref_r2",
+					},
+				},
+			})
+		case r.Method == "GET" && r.URL.Path == "/v1/sessions/s1/history":
+			around := r.URL.Query().Get("around")
+			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			length, _ := strconv.Atoi(r.URL.Query().Get("length"))
+			if length <= 0 {
+				length = 4000
+			}
+			text := "entry:" + around
+			if around == "ref_r2" {
+				text = longText
+			}
+			runes := []rune(text)
+			if offset > len(runes) {
+				offset = len(runes)
+			}
+			end := min(offset+length, len(runes))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{
+					{
+						"entry_id": around, "role": "tool", "tool_name": "spawn_agent",
+						"time": "2026-04-01T10:01:00Z", "text": string(runes[offset:end]),
+						"start": offset, "end": end, "total_chars": len(runes),
+					},
+				},
+			})
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	script := filepath.Join("builtin", "session-history", "scripts", "recall.py")
+	run := func(stdin string, args ...string) (string, error) {
+		cmd := exec.Command(python, append([]string{script, "--base-url", server.URL}, args...)...)
+		cmd.Stdin = strings.NewReader(stdin)
+		out, runErr := cmd.CombinedOutput()
+		if strings.Contains(string(out), token) {
+			t.Fatalf("token leaked in output: %s", out)
+		}
+		return string(out), runErr
+	}
+
+	// 1. CodeAct composite run: search -> outline -> concurrent read + read_full.
+	code := `
+res = search("WMS 调研", limit=5)
+show_hits(res)
+out = outline(res["hits"][0]["session_id"], around=res["hits"][0]["ref"], view="steps")
+show_outline(out)
+pages = read([out["items"][0]["read_url"], out["items"][1]["result_read_url"]], length=60)
+show_reads(pages)
+full = read_full(out["items"][1]["result_read_url"], chunk_size=100)
+print("FULL_LEN", len(full["text"]), "HAS_MID", "MIDDLE_EXACT" in full["text"], "TRUNC", full["truncated"])
+`
+	out, err := run(code, "run", "-")
+	if err != nil {
+		t.Fatalf("codeact run failed: %v\n%s", err, out)
+	}
+	for _, want := range []string{"s1 (3x)", "ref=ref_e1", "child=child_42", "entry:ref_e1", "FULL_LEN 252 HAS_MID True TRUNC False"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in codeact output:\n%s", want, out)
+		}
+	}
+
+	// 2. CLI subcommands work too.
+	if out, err = run("", "sessions", "--limit", "5"); err != nil || !strings.Contains(out, "WMS Research") {
+		t.Fatalf("sessions CLI failed: %v\n%s", err, out)
+	}
+	if out, err = run("", "outline", "s1", "--view", "user"); err != nil || !strings.Contains(out, "view=user") {
+		t.Fatalf("outline CLI failed: %v\n%s", err, out)
+	}
+
+	// 3. Reject non-loopback base URL and malformed token without leaking token.
+	if _, err = exec.Command(python, script, "--base-url", "http://example.com:8080", "sessions").CombinedOutput(); err == nil {
+		t.Fatal("non-loopback base URL should be rejected")
+	}
+	t.Setenv("ASTRAL_API_TOKEN", token+"\nbad")
+	if out, err = run("sessions()", "run", "-"); err == nil || strings.Contains(out, token) {
+		t.Fatalf("malformed token should fail safely: err=%v out=%s", err, out)
+	}
+}

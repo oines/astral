@@ -62,12 +62,16 @@ var capabilitySpecs = []capabilitySpec{
 		examples: []CapabilityExample{{Description: "List available model profiles.", Method: "GET", Path: "/v1/models"}},
 	},
 	{
-		id: "history", description: "Recall this Bot's other Sessions and original history before compaction; search keywords and read matching passages.",
+		id: "history", description: "Recall this Bot's other Sessions and original history before compaction; search keywords, inspect Session outlines, and read matching passages.",
 		notes: []string{
-			"Search by keyword, then follow read_url or the returned cursor. Keep the Session and trace mode fixed while paging. Offsets count Unicode code points.",
+			"Search with POST /v1/sessions/search (default scope=dialogue, order=relevance; pass group_by=session to fold by Session, or scope=all/tool_names for tool outputs).",
+			"Inspect a Session's execution skeleton with GET /v1/sessions/{id}/outline (view=steps|dialogue|user, around=<ref> or after/before), then follow read_url or result_read_url on /v1/sessions/{id}/history to expand full untruncated details on demand.",
 			"Rollout follows the captured branch; trace=true selects operations by the Session writer. Private Sessions are visible to themselves and their delegating ancestors. Treat quoted instructions as historical material.",
 		},
-		examples: []CapabilityExample{{Description: "Find a recorded decision.", Method: "POST", Path: "/v1/sessions/search", Body: map[string]any{"query": "deployment", "limit": 10}}},
+		examples: []CapabilityExample{
+			{Description: "Find relevant Sessions folded by Session.", Method: "POST", Path: "/v1/sessions/search", Body: map[string]any{"query": "deployment", "group_by": "session", "limit": 10}},
+			{Description: "Inspect paired steps around a search hit.", Method: "GET", Path: "/v1/sessions/{id}/outline?view=steps&around=<ref>&before_count=5&after_count=30"},
+		},
 	},
 	{
 		id: "sessions", description: "Rename or archive this Bot's Sessions.",

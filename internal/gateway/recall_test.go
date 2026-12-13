@@ -133,6 +133,21 @@ func TestRecallThroughComputerGatewayWithoutUsableModel(t *testing.T) {
 	if len(hits.Hits) != 1 || hits.Hits[0].Start < 4000 || hits.NextCursor == "" {
 		t.Fatalf("deep match missing: %+v", hits)
 	}
+	var grouped recall.SearchPage
+	call("POST", "/v1/sessions/search", recall.SearchRequest{Query: "电脑", GroupBy: "session", MaxPerSession: 1, Limit: 10}, &grouped, 200)
+	if len(grouped.Hits) != 1 || grouped.Hits[0].SessionMatchCount < 1 {
+		t.Fatalf("grouped search: %+v", grouped)
+	}
+	var outline recall.OutlinePage
+	call("GET", "/v1/sessions/"+p.Session.ID+"/outline?view=steps&around="+url.QueryEscape(hits.Hits[0].Ref)+"&before_count=5&after_count=5", nil, &outline, 200)
+	if len(outline.Items) < 2 || outline.View != "steps" {
+		t.Fatalf("outline around ref: %+v", outline)
+	}
+	var userOutline recall.OutlinePage
+	call("GET", "/v1/sessions/"+p.Session.ID+"/outline?view=user&limit=10", nil, &userOutline, 200)
+	if len(userOutline.Items) != 1 || userOutline.Items[0].Role != "user" {
+		t.Fatalf("user outline: %+v", userOutline)
+	}
 	var more recall.SearchPage
 	call("POST", "/v1/sessions/search", map[string]any{"cursor": hits.NextCursor}, &more, 200)
 	if len(more.Hits) != 1 || more.NextCursor != "" || more.Hits[0].Start <= hits.Hits[0].Start {
@@ -150,8 +165,9 @@ func TestRecallThroughComputerGatewayWithoutUsableModel(t *testing.T) {
 	}
 	call("POST", "/v1/sessions/search", recall.SearchRequest{Query: "电脑", SessionIDs: []string{foreign.ID}}, nil, 403)
 	call("GET", "/v1/sessions/"+foreign.ID+"/history", nil, nil, 403)
+	call("GET", "/v1/sessions/"+foreign.ID+"/outline", nil, nil, 403)
 	call("POST", "/v1/sessions/search", map[string]any{"query": "电脑", "agent_id": other.ID}, nil, 400)
-	for _, path := range []string{"/v1/sessions?limit=bad", "/v1/sessions?archived=1", "/v1/sessions?limit=1&limit=2", "/v1/sessions/" + p.Session.ID + "/history?after=2", "/v1/sessions/" + p.Session.ID + "/history?trace=true"} {
+	for _, path := range []string{"/v1/sessions?limit=bad", "/v1/sessions?archived=1", "/v1/sessions?limit=1&limit=2", "/v1/sessions/" + p.Session.ID + "/history?after=2", "/v1/sessions/" + p.Session.ID + "/history?trace=true", "/v1/sessions/" + p.Session.ID + "/outline?view=bogus", "/v1/sessions/" + p.Session.ID + "/outline?after=not-a-time"} {
 		call("GET", path, nil, nil, 400)
 	}
 	var capabilities Capabilities
@@ -173,7 +189,7 @@ func TestRecallThroughComputerGatewayWithoutUsableModel(t *testing.T) {
 	var contract map[string]any
 	call("GET", "/v1/openapi.json", nil, &contract, 200)
 	paths := contract["paths"].(map[string]any)
-	for _, path := range []string{"/v1/sessions", "/v1/sessions/search", "/v1/sessions/{id}/history"} {
+	for _, path := range []string{"/v1/sessions", "/v1/sessions/search", "/v1/sessions/{id}/outline", "/v1/sessions/{id}/history"} {
 		if paths[path] == nil {
 			t.Fatalf("missing live contract: %s", path)
 		}

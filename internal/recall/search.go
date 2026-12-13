@@ -2,6 +2,7 @@ package recall
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"reflect"
 	"slices"
@@ -12,7 +13,7 @@ import (
 	"github.com/oines/astral/internal/domain"
 )
 
-// Restrict the ancestry walk to rollouts with exact candidate blocks. Keep
+// Restrict the ancestry walk to rollouts with candidate blocks. Keep
 // the writer as the reading Session when it can reach the matching entry.
 const searchPaths = `
 ), matching_rollouts AS (
@@ -26,12 +27,11 @@ const searchPaths = `
  JOIN entries e ON e.rollout_id=p.rollout_id AND e.id=p.entry_id
  WHERE e.parent_id<>'' AND e.sequence>p.first_sequence
 ), visible AS (
- SELECT m.id,m.time,coalesce(min(CASE WHEN p.session_id=e.writer_id THEN p.session_id END),min(p.session_id)) AS session_id
+ SELECT m.id,m.time,m.score,coalesce(min(CASE WHEN p.session_id=e.writer_id THEN p.session_id END),min(p.session_id)) AS session_id
  FROM paths p JOIN matches m ON m.rollout_id=p.rollout_id AND m.entry_id=p.entry_id
  JOIN entries e ON e.rollout_id=p.rollout_id AND e.id=p.entry_id
  GROUP BY m.id
-), page_blocks AS (
- SELECT id,time,session_id FROM visible`
+)`
 
 func normalizeSearch(request SearchRequest) (SearchRequest, []string, error) {
 	request.Cursor, request.Limit = "", 0
@@ -60,10 +60,27 @@ func normalizeSearch(request SearchRequest) (SearchRequest, []string, error) {
 	slices.Sort(terms)
 	terms = slices.Compact(terms)
 	if request.Order == "" {
-		request.Order = "newest"
+		request.Order = "relevance"
 	}
-	if request.Order != "newest" && request.Order != "oldest" {
-		return request, nil, domain.Invalid("order must be newest or oldest")
+	if !slices.Contains([]string{"relevance", "newest", "oldest"}, request.Order) {
+		return request, nil, domain.Invalid("order must be relevance, newest or oldest")
+	}
+	if request.Scope != "" && !slices.Contains([]string{"dialogue", "all", "tool", "event"}, request.Scope) {
+		return request, nil, domain.Invalid("scope must be dialogue, all, tool or event")
+	}
+	if request.GroupBy != "" && request.GroupBy != "session" {
+		return request, nil, domain.Invalid("group_by must be session")
+	}
+	if request.GroupBy == "" && request.MaxPerSession != 0 {
+		return request, nil, domain.Invalid("max_per_session requires group_by=session")
+	}
+	if request.GroupBy == "session" {
+		if request.MaxPerSession == 0 {
+			request.MaxPerSession = 2
+		}
+		if request.MaxPerSession < 1 || request.MaxPerSession > 10 {
+			return request, nil, domain.Invalid("max_per_session must be between 1 and 10")
+		}
 	}
 	if request.ContextChars == 0 {
 		request.ContextChars = 600
@@ -75,19 +92,22 @@ func normalizeSearch(request SearchRequest) (SearchRequest, []string, error) {
 		return request, nil, domain.Invalid("after must be earlier than before")
 	}
 	for _, role := range request.Roles {
-		if !slices.Contains([]string{"user", "assistant", "tool"}, role) {
-			return request, nil, domain.Invalid("roles must contain user, assistant or tool")
+		if !slices.Contains([]string{"user", "assistant", "tool", "system"}, role) {
+			return request, nil, domain.Invalid("roles must contain user, assistant, tool or system")
 		}
 	}
 	for _, kind := range request.Kinds {
-		if !slices.Contains([]string{"message", "observation", "tool_call", "tool_result", "attachment", "summary"}, kind) {
+		if !slices.Contains([]string{"message", "observation", "tool_call", "tool_result", "attachment", "summary", "event"}, kind) {
 			return request, nil, domain.Invalid("unsupported history content kind")
 		}
+	}
+	if len(request.ToolNames) > 50 {
+		return request, nil, domain.Invalid("tool_names supports at most 50 tool names")
 	}
 	if len(request.SessionIDs) > 200 {
 		return request, nil, domain.Invalid("session_ids supports at most 200 explicit Sessions; omit it to search all")
 	}
-	for _, values := range []*[]string{&request.SessionIDs, &request.Kinds, &request.Roles} {
+	for _, values := range []*[]string{&request.SessionIDs, &request.Kinds, &request.Roles, &request.ToolNames} {
 		if len(*values) == 0 {
 			*values = nil
 			continue
@@ -95,6 +115,13 @@ func normalizeSearch(request SearchRequest) (SearchRequest, []string, error) {
 		*values = slices.Clone(*values)
 		slices.Sort(*values)
 		*values = slices.Compact(*values)
+	}
+	if request.Scope == "" {
+		if len(request.Kinds) > 0 || len(request.ToolNames) > 0 || slices.Contains(request.Roles, "tool") || slices.Contains(request.Roles, "system") {
+			request.Scope = "all"
+		} else {
+			request.Scope = "dialogue"
+		}
 	}
 	return request, terms, nil
 }
@@ -123,12 +150,15 @@ func (s *Service) Search(ctx context.Context, agentID string, request SearchRequ
 	defer release()
 	position := cursor{Version: 1, Kind: "search"}
 	if request.Cursor == "" {
-		position.Snapshot, err = s.snapshot(ctx, db, agentID, "search", parameters, scope{ids: parameters.SessionIDs, source: parameters.Source, conversationID: parameters.ConversationID, archived: parameters.Archived})
+		position.Snapshot, err = s.snapshot(ctx, db, agentID, "search", parameters, scope{
+			ids: parameters.SessionIDs, source: parameters.Source,
+			computerID: parameters.ComputerID, cwd: parameters.CWD,
+			conversationID: parameters.ConversationID, archived: parameters.Archived,
+		})
 	} else {
 		position, err = s.resume(ctx, db, agentID, "search", request.Cursor, &parameters)
 		if err == nil {
-			var supplied SearchRequest
-			supplied = request
+			supplied := request
 			supplied.Cursor, supplied.Limit = "", 0
 			if !reflect.DeepEqual(supplied, SearchRequest{}) {
 				supplied, _, err = normalizeSearch(supplied)
@@ -144,121 +174,281 @@ func (s *Service) Search(ctx context.Context, agentID string, request SearchRequ
 	if err != nil {
 		return page, err
 	}
-	query, args := searchQuery(parameters, terms, position, limit)
+	if parameters.GroupBy == "session" {
+		return s.searchGrouped(ctx, db, parameters, terms, position, limit)
+	}
+	return s.searchFlat(ctx, db, parameters, terms, position, limit)
+}
+
+func (s *Service) searchFlat(ctx context.Context, db *sql.DB, parameters SearchRequest, terms []string, position cursor, limit int) (SearchPage, error) {
+	page := SearchPage{Hits: []Hit{}}
+	cur := position
+	strictAfter := false
+	batchLimit := min(max(limit*2, 32), 256)
+	for {
+		query, args := searchQuery(parameters, terms, cur, batchLimit, strictAfter, false)
+		rows, err := db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return page, err
+		}
+		fetched := 0
+		var lastScore, lastTime, lastBlock int64
+		for rows.Next() {
+			fetched++
+			var item indexedText
+			var isErr, isSelf int
+			var score int64
+			var sessionID, headID, title string
+			var titleJSON []byte
+			if err = rows.Scan(&item.ID, &item.RolloutID, &item.EntryID, &item.WriterID, &item.Sequence, &item.Time, &item.Part,
+				&item.Kind, &item.Role, &item.ToolName, &item.CallID, &item.Sender, &isErr, &isSelf, &item.Scope, &item.Body,
+				&score, &sessionID, &headID, &titleJSON); err != nil {
+				rows.Close()
+				return page, err
+			}
+			item.IsError = isErr != 0
+			item.IsSelf = isSelf != 0
+			lastScore, lastTime, lastBlock = score, item.Time, item.ID
+			matched, ok := matchesTerms(item.Body, terms, parameters.Match, parameters.CaseSensitive)
+			if !ok {
+				continue
+			}
+			if err = json.Unmarshal(titleJSON, &title); err != nil {
+				rows.Close()
+				return page, err
+			}
+			body := []rune(item.Body)
+			for _, window := range passages(body, matched, terms, parameters.ContextChars) {
+				if !strictAfter && item.ID == cur.Block && window.start < cur.Offset {
+					continue
+				}
+				if len(page.Hits) == limit {
+					page.NextCursor = encode(cursor{
+						Version: 1, Kind: "search", Snapshot: position.Snapshot,
+						Score: score, Time: item.Time, Block: item.ID, Offset: window.start,
+					})
+					rows.Close()
+					return page, nil
+				}
+				ref := reference{
+					Version: 1, SessionID: sessionID, RolloutID: item.RolloutID, HeadID: headID,
+					EntryID: item.EntryID, Part: item.Part, Start: window.focus.start, End: window.focus.end,
+				}
+				page.Hits = append(page.Hits, Hit{
+					SessionID: sessionID, SessionTitle: title,
+					Excerpt: sliceText(item, body, window.start, window.end, ref), MatchCount: window.count,
+				})
+			}
+		}
+		rowErr := rows.Err()
+		rows.Close()
+		if rowErr != nil {
+			return page, rowErr
+		}
+		if fetched < batchLimit {
+			return page, nil
+		}
+		cur.Score, cur.Time, cur.Block, cur.Offset = lastScore, lastTime, lastBlock, 0
+		strictAfter = true
+	}
+}
+
+func (s *Service) searchGrouped(ctx context.Context, db *sql.DB, parameters SearchRequest, terms []string, position cursor, limit int) (SearchPage, error) {
+	page := SearchPage{Hits: []Hit{}}
+	query, args := searchQuery(parameters, terms, position, 0, false, true)
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return page, err
 	}
 	defer rows.Close()
+
+	emitted := 0
+	sessionCounts := map[string]int{}
 	for rows.Next() {
 		var item indexedText
-		var folded, sessionID, headID, title string
+		var isErr, isSelf int
+		var score int64
+		var sessionMatches int
+		var sessionID, headID, title string
 		var titleJSON []byte
-		if err = rows.Scan(&item.ID, &item.RolloutID, &item.EntryID, &item.WriterID, &item.Sequence, &item.Time, &item.Part, &item.Kind, &item.Role, &item.ToolName, &item.Body, &folded, &sessionID, &headID, &titleJSON); err != nil {
+		if err = rows.Scan(&item.ID, &item.RolloutID, &item.EntryID, &item.WriterID, &item.Sequence, &item.Time, &item.Part,
+			&item.Kind, &item.Role, &item.ToolName, &item.CallID, &item.Sender, &isErr, &isSelf, &item.Scope, &item.Body,
+			&score, &sessionMatches, &sessionID, &headID, &titleJSON); err != nil {
 			return page, err
+		}
+		item.IsError = isErr != 0
+		item.IsSelf = isSelf != 0
+		if sessionCounts[sessionID] >= parameters.MaxPerSession {
+			continue
+		}
+		matched, ok := matchesTerms(item.Body, terms, parameters.Match, parameters.CaseSensitive)
+		if !ok {
+			continue
 		}
 		if err = json.Unmarshal(titleJSON, &title); err != nil {
 			return page, err
 		}
 		body := []rune(item.Body)
-		matched := folded
-		if parameters.CaseSensitive {
-			matched = item.Body
+		windows := passages(body, matched, terms, parameters.ContextChars)
+		if len(windows) == 0 {
+			continue
 		}
-		for _, window := range passages(body, matched, terms, parameters.ContextChars) {
-			if item.ID == position.Block && window.start < position.Offset {
-				continue
+		best := windows[0]
+		for _, w := range windows[1:] {
+			if w.count > best.count {
+				best = w
 			}
-			if len(page.Hits) == limit {
-				page.NextCursor = encode(cursor{Version: 1, Kind: "search", Snapshot: position.Snapshot, Time: item.Time, Block: item.ID, Offset: window.start})
-				return page, nil
-			}
-			ref := reference{Version: 1, SessionID: sessionID, RolloutID: item.RolloutID, HeadID: headID, EntryID: item.EntryID, Part: item.Part, Start: window.focus.start, End: window.focus.end}
-			page.Hits = append(page.Hits, Hit{SessionID: sessionID, SessionTitle: title,
-				Excerpt: sliceText(item, body, window.start, window.end, ref), MatchCount: window.count})
 		}
+		sessionCounts[sessionID]++
+		if emitted < position.Offset {
+			emitted++
+			continue
+		}
+		if len(page.Hits) == limit {
+			page.NextCursor = encode(cursor{
+				Version: 1, Kind: "search", Snapshot: position.Snapshot, Offset: position.Offset + limit,
+			})
+			return page, nil
+		}
+		ref := reference{
+			Version: 1, SessionID: sessionID, RolloutID: item.RolloutID, HeadID: headID,
+			EntryID: item.EntryID, Part: item.Part, Start: best.focus.start, End: best.focus.end,
+		}
+		page.Hits = append(page.Hits, Hit{
+			SessionID: sessionID, SessionTitle: title, SessionMatchCount: sessionMatches,
+			Excerpt: sliceText(item, body, best.start, best.end, ref), MatchCount: best.count,
+		})
+		emitted++
 	}
 	return page, rows.Err()
 }
 
-func searchQuery(parameters SearchRequest, terms []string, position cursor, limit int) (string, []any) {
-	join := " AND "
-	if parameters.Match == "any" {
-		join = " OR "
-	}
-	var trigrams []string
-	for _, term := range terms {
-		if utf8.RuneCountInString(term) >= 3 {
-			trigrams = append(trigrams, `"`+strings.ReplaceAll(fold(term), `"`, `""`)+`"`)
-		}
-	}
-	query := `WITH RECURSIVE matches AS MATERIALIZED (
- SELECT b.id,b.rollout_id,b.entry_id,e.sequence,e.time FROM `
+func searchQuery(parameters SearchRequest, terms []string, position cursor, limit int, strictAfter bool, grouped bool) (string, []any) {
+	ftsExpr := buildFTSQuery(terms, parameters.Match)
+	var query strings.Builder
 	var args []any
-	if len(trigrams) > 0 && (parameters.Match != "any" || len(trigrams) == len(terms)) {
-		// CROSS JOIN makes FTS the outer loop and each rowid a blocks lookup.
-		query += `blocks_fts CROSS JOIN blocks b ON b.id=blocks_fts.rowid
+	query.WriteString("WITH RECURSIVE matches AS MATERIALIZED (\n")
+	if ftsExpr != "" {
+		// CROSS JOIN makes FTS5 drive rowid probes against blocks primary key.
+		query.WriteString(` SELECT b.id,b.rollout_id,b.entry_id,e.sequence,e.time,
+  CAST(ROUND(bm25(blocks_fts)*CASE b.scope WHEN 'dialogue' THEN 1.5 WHEN 'tool' THEN 0.7 ELSE 0.5 END*1000000) AS INTEGER) AS score
+ FROM blocks_fts CROSS JOIN blocks b ON b.id=blocks_fts.rowid
  CROSS JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id
  WHERE blocks_fts MATCH ? AND EXISTS
- (SELECT 1 FROM snapshot_sessions ss WHERE ss.snapshot_id=? AND ss.rollout_id=b.rollout_id) AND `
-		args = append(args, strings.Join(trigrams, join), position.Snapshot)
+ (SELECT 1 FROM snapshot_sessions ss WHERE ss.snapshot_id=? AND ss.rollout_id=b.rollout_id)`)
+		args = append(args, ftsExpr, position.Snapshot)
 	} else {
-		// Trigrams cannot represent one- or two-rune terms.
-		query += `(SELECT DISTINCT rollout_id FROM snapshot_sessions WHERE snapshot_id=?) sr
+		// Fallback exact scan for single-character, emoji, or pure punctuation queries.
+		query.WriteString(` SELECT b.id,b.rollout_id,b.entry_id,e.sequence,e.time,
+  CASE b.scope WHEN 'dialogue' THEN -1500000 WHEN 'tool' THEN -700000 ELSE -500000 END AS score
+ FROM (SELECT DISTINCT rollout_id FROM snapshot_sessions WHERE snapshot_id=?) sr
  CROSS JOIN blocks b ON b.rollout_id=sr.rollout_id
- CROSS JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id WHERE `
+ CROSS JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id
+ WHERE 1=1`)
 		args = append(args, position.Snapshot)
 	}
-	column := "b.folded"
-	if parameters.CaseSensitive {
-		column = "b.text"
+	query.WriteString(" AND b.is_self=0")
+	if parameters.Scope != "" && parameters.Scope != "all" {
+		query.WriteString(" AND b.scope=?")
+		args = append(args, parameters.Scope)
 	}
-	conditions := make([]string, 0, len(terms))
-	for _, term := range terms {
-		conditions = append(conditions, "instr("+column+",?)>0")
-		args = append(args, term)
-	}
-	query += "(" + strings.Join(conditions, join) + ")"
 	filterValues := func(column string, values []string) {
 		if len(values) == 0 {
 			return
 		}
-		query += " AND " + column + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(values)), ",") + ")"
+		query.WriteString(" AND " + column + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(values)), ",") + ")")
 		for _, value := range values {
 			args = append(args, value)
 		}
 	}
 	filterValues("b.role", parameters.Roles)
 	filterValues("b.kind", parameters.Kinds)
+	filterValues("b.tool_name", parameters.ToolNames)
 	if len(parameters.Kinds) == 0 {
-		query += " AND b.kind<>'summary'"
+		query.WriteString(" AND b.kind<>'summary'")
 	}
 	if parameters.After != nil {
-		query += " AND e.time>=?"
+		query.WriteString(" AND e.time>=?")
 		args = append(args, parameters.After.UnixNano())
 	}
 	if parameters.Before != nil {
-		query += " AND e.time<?"
+		query.WriteString(" AND e.time<?")
 		args = append(args, parameters.Before.UnixNano())
 	}
-	order, comparison := "DESC", "<"
-	if parameters.Order == "oldest" {
-		order, comparison = "ASC", ">"
-	}
-	if position.Block != 0 {
-		query += " AND (e.time" + comparison + "? OR (e.time=? AND b.id" + comparison + "=?))"
+	if !grouped && position.Block != 0 && parameters.Order != "relevance" {
+		cmp, idCmp := "<", "<="
+		if parameters.Order == "oldest" {
+			cmp, idCmp = ">", ">="
+		}
+		if strictAfter {
+			idCmp = cmp
+		}
+		query.WriteString(" AND (e.time" + cmp + "? OR (e.time=? AND b.id" + idCmp + "?))")
 		args = append(args, position.Time, position.Time, position.Block)
 	}
-	// Every visible block has a match. Only the block named by the
-	// cursor may contribute no passage after skipping those already read.
-	query += searchPaths + " ORDER BY time " + order + ",id " + order + " LIMIT ?) " +
-		"SELECT " + textColumns + `,b.folded,ss.session_id,ss.head_id,coalesce(ss.data -> '$.title','""')
+	query.WriteString(searchPaths)
+	args = append(args, position.Snapshot)
+
+	if grouped {
+		innerOrder := "score ASC,time DESC,id DESC"
+		outerOrder := "r.session_best_score ASC,r.session_max_time DESC,r.session_id ASC,r.session_rank ASC"
+		switch parameters.Order {
+		case "newest":
+			innerOrder = "time DESC,id DESC"
+			outerOrder = "r.session_max_time DESC,r.session_id ASC,r.session_rank ASC"
+		case "oldest":
+			innerOrder = "time ASC,id ASC"
+			outerOrder = "r.session_min_time ASC,r.session_id ASC,r.session_rank ASC"
+		}
+		query.WriteString(`, ranked AS (
+ SELECT id,time,session_id,score,
+  ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY ` + innerOrder + `) AS session_rank,
+  COUNT(*) OVER (PARTITION BY session_id) AS session_matches,
+  MIN(score) OVER (PARTITION BY session_id) AS session_best_score,
+  MAX(time) OVER (PARTITION BY session_id) AS session_max_time,
+  MIN(time) OVER (PARTITION BY session_id) AS session_min_time
+ FROM visible
+)
+SELECT ` + textColumns + `,r.score,r.session_matches,ss.session_id,ss.head_id,coalesce(ss.data -> '$.title','""')
+ FROM ranked r CROSS JOIN blocks b ON b.id=r.id
+ CROSS JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id
+ JOIN snapshot_sessions ss ON ss.snapshot_id=? AND ss.session_id=r.session_id`)
+		args = append(args, position.Snapshot)
+		if ftsExpr != "" {
+			query.WriteString(" WHERE r.session_rank<=?")
+			args = append(args, parameters.MaxPerSession*4)
+		}
+		query.WriteString(" ORDER BY " + outerOrder)
+		return query.String(), args
+	}
+
+	var orderClause string
+	switch parameters.Order {
+	case "oldest":
+		orderClause = "time ASC,id ASC"
+	case "newest":
+		orderClause = "time DESC,id DESC"
+	default:
+		orderClause = "score ASC,time DESC,id DESC"
+	}
+	query.WriteString(", page_blocks AS (\n SELECT id,time,score,session_id FROM visible")
+	if position.Block != 0 && parameters.Order == "relevance" {
+		idCmp := "<="
+		if strictAfter {
+			idCmp = "<"
+		}
+		query.WriteString(" WHERE (score>? OR (score=? AND (time<? OR (time=? AND id" + idCmp + "?))))")
+		args = append(args, position.Score, position.Score, position.Time, position.Time, position.Block)
+	}
+	query.WriteString(" ORDER BY " + orderClause + " LIMIT ?)\n")
+	args = append(args, limit)
+	query.WriteString("SELECT " + textColumns + `,p.score,ss.session_id,ss.head_id,coalesce(ss.data -> '$.title','""')
  FROM page_blocks p CROSS JOIN blocks b ON b.id=p.id
  CROSS JOIN entries e ON e.rollout_id=b.rollout_id AND e.id=b.entry_id
  JOIN snapshot_sessions ss ON ss.snapshot_id=? AND ss.session_id=p.session_id
- ORDER BY p.time ` + order + ",p.id " + order
-	args = append(args, position.Snapshot, limit+2, position.Snapshot)
-	return query, args
+ ORDER BY p.` + strings.ReplaceAll(orderClause, ",", ",p."))
+	args = append(args, position.Snapshot)
+	return query.String(), args
 }
 
 type span struct{ start, end int }

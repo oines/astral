@@ -16,10 +16,10 @@ func activityTime(e core.Entry) int64 {
 		return e.Time.UnixNano()
 	}
 	if m := e.Message; m != nil && !m.Failed() && (m.Role == core.RoleUser || m.Role == core.RoleAssistant) &&
-		m.ContextKind != "astral.environment" && m.ContextKind != "im.trigger" {
+		!isIgnoredContextKind(m.ContextKind) {
 		var metadata messages.Metadata
 		_ = json.Unmarshal(m.Metadata, &metadata)
-		if metadata.Source != "im.trigger" {
+		if metadata.Source != "im.trigger" && metadata.Source != "external.trigger" {
 			return e.Time.UnixNano()
 		}
 	}

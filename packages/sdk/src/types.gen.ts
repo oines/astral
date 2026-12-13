@@ -2026,6 +2026,7 @@ export type AstralInternalMessagesMetadata = {
     platform?: string;
     reply_forward_origin?: AstralInternalDomainForwardOrigin;
     schedule?: AstralInternalMessagesScheduleMetadata;
+    self?: boolean;
     sender: AstralInternalDomainSender;
     source: string;
 };
@@ -2069,11 +2070,13 @@ export type AstralInternalModelbridgeRefreshResult = {
 export type AstralInternalRecallExcerpt = {
     end: number;
     entry_id: string;
+    is_error?: boolean;
     kind: string;
     part: number;
     read_url: string;
     ref: string;
     role: string;
+    sender?: string;
     source_session_id: string;
     start: number;
     text: string;
@@ -2093,13 +2096,16 @@ export type AstralInternalRecallHistoryPage = {
 export type AstralInternalRecallHit = {
     end: number;
     entry_id: string;
+    is_error?: boolean;
     kind: string;
     match_count: number;
     part: number;
     read_url: string;
     ref: string;
     role: string;
+    sender?: string;
     session_id: string;
+    session_match_count?: number;
     session_title: string;
     source_session_id: string;
     start: number;
@@ -2107,6 +2113,34 @@ export type AstralInternalRecallHit = {
     time: string;
     tool_name?: string;
     total_chars: number;
+};
+
+export type AstralInternalRecallOutlineItem = {
+    chars: number;
+    child_session_id?: string;
+    entry_id: string;
+    is_error?: boolean;
+    kind: string;
+    preview: string;
+    read_url: string;
+    ref: string;
+    result_chars?: number;
+    result_read_url?: string;
+    result_ref?: string;
+    role: string;
+    sender?: string;
+    time: string;
+    tool_name?: string;
+};
+
+export type AstralInternalRecallOutlinePage = {
+    head_id: string;
+    items: Array<AstralInternalRecallOutlineItem>;
+    newer_cursor?: string;
+    older_cursor?: string;
+    session_id: string;
+    session_title?: string;
+    view: string;
 };
 
 export type AstralInternalRecallSearchPage = {
@@ -2126,7 +2160,11 @@ export type AstralInternalRecallSearchRequest = {
     before?: string;
     case_sensitive?: boolean;
     /**
-     * Target passage width in Unicode code points, including the match. Default 600; 32–4096. No per-Session quota or overall model-context budget is applied.
+     * Filter Sessions bound to a specific Computer ID.
+     */
+    computer_id?: string;
+    /**
+     * Target passage width in Unicode code points, including the match. Default 600; 32–4096.
      */
     context_chars?: number;
     conversation_id?: string;
@@ -2135,7 +2173,15 @@ export type AstralInternalRecallSearchRequest = {
      */
     cursor?: string;
     /**
-     * message, observation, tool_call, tool_result, attachment, summary. Default excludes summary; original pre-compaction history remains searchable.
+     * Filter Sessions whose working directory equals or sits under this path.
+     */
+    cwd?: string;
+    /**
+     * Optional session folding. When set to session, returns at most max_per_session top passages per Session ordered by each Session's best score, with session_match_count.
+     */
+    group_by?: 'session';
+    /**
+     * message, observation, tool_call, tool_result, attachment, summary, event. Default excludes summary; original pre-compaction history remains searchable.
      */
     kinds?: Array<string>;
     /**
@@ -2147,34 +2193,49 @@ export type AstralInternalRecallSearchRequest = {
      */
     match?: 'all' | 'any' | 'phrase';
     /**
-     * Default newest. Within each text part, passages are in character-offset order.
+     * Passages kept per Session when group_by=session. Default 2; 1–10.
      */
-    order?: 'newest' | 'oldest';
+    max_per_session?: number;
+    /**
+     * Default relevance (BM25 + dialogue weighting). Use newest or oldest for chronological order.
+     */
+    order?: 'relevance' | 'newest' | 'oldest';
     /**
      * Plain text, not an FTS expression. Required on the first page. Words are ANDed by default; phrase treats the entire query literally.
      */
     query?: string;
     /**
-     * Optional user, assistant or tool role filter.
+     * Optional user, assistant, tool or system role filter.
      */
     roles?: Array<string>;
+    /**
+     * Default dialogue (conversation messages, external IM messages, send_message replies, attachments; excludes tool logs and system events) unless kinds or tool role are specified explicitly. Use all to include tool calls/results and system events.
+     */
+    scope?: 'dialogue' | 'all' | 'tool' | 'event';
     /**
      * Omit to search all Sessions owned by the current Agent, including archived Sessions and inherited Fork history.
      */
     session_ids?: Array<string>;
     source?: string;
+    /**
+     * Optional tool name filter for tool_call/tool_result blocks.
+     */
+    tool_names?: Array<string>;
 };
 
 export type AstralInternalRecallSession = {
     archived: boolean;
     channel_platform?: string;
+    computer_id?: string;
     conversation_id?: string;
     created_at: string;
+    cwd?: string;
     head_id?: string;
     id: string;
     last_activity_at: string;
     parent_session_id?: string;
     source: string;
+    subagent_parent_id?: string;
     title: string;
 };
 
@@ -8783,6 +8844,14 @@ export type AgentSessionsData = {
          */
         source?: string;
         /**
+         * Filter Sessions bound to a specific Computer.
+         */
+        computer_id?: string;
+        /**
+         * Filter Sessions whose working directory matches or sits under this path prefix.
+         */
+        cwd?: string;
+        /**
          * Filter by the originating IM conversation.
          */
         conversation_id?: string;
@@ -8923,6 +8992,66 @@ export type AgentHistoryResponses = {
 };
 
 export type AgentHistoryResponse = AgentHistoryResponses[keyof AgentHistoryResponses];
+
+export type AgentSessionOutlineData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        /**
+         * Outline granularity: steps (default, user/assistant/paired tool_call+tool_result), dialogue (user/assistant/send_message), or user (only user turns).
+         */
+        view?: string;
+        /**
+         * Stable source ref returned by search/outline/history. Centers the outline on this step.
+         */
+        around?: string;
+        /**
+         * older_cursor or newer_cursor returned by outline. Mutually exclusive with around.
+         */
+        cursor?: string;
+        /**
+         * RFC3339 lower bound (inclusive) on entry time. Mutually exclusive with around.
+         */
+        after?: string;
+        /**
+         * RFC3339 upper bound (exclusive) on entry time. Mutually exclusive with around.
+         */
+        before?: string;
+        /**
+         * Outline items before around, default 10; 0–200.
+         */
+        before_count?: number;
+        /**
+         * Outline items after around, default 40 (steps) or 20 (dialogue/user); 0–200.
+         */
+        after_count?: number;
+        /**
+         * Outline items per page, default 100; 1–500. Omit with around.
+         */
+        limit?: number;
+    };
+    url: '/v1/sessions/{id}/outline';
+};
+
+export type AgentSessionOutlineErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type AgentSessionOutlineError = AgentSessionOutlineErrors[keyof AgentSessionOutlineErrors];
+
+export type AgentSessionOutlineResponses = {
+    /**
+     * OK
+     */
+    200: AstralInternalRecallOutlinePage;
+};
+
+export type AgentSessionOutlineResponse = AgentSessionOutlineResponses[keyof AgentSessionOutlineResponses];
 
 export type AgentRolloutData = {
     body?: never;

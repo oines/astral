@@ -1062,20 +1062,21 @@ Telegram 贴纸的接收与 `sendSticker` 回执均保留原件的文件引用�
 
 | 接口 | 主要参数与返回 |
 | --- | --- |
-| `GET /v1/sessions` | `source`、`conversation_id`、`archived`、标题子串 `title`；`limit` 默认 50、最大 200；返回 `items` 与 `next_cursor`。元数据包含标题、来源、归档状态、创建时间、最近活动时间和当前 `head_id`。 |
-| `POST /v1/sessions/search` | JSON 中传 `query`，可限定 `session_ids`、来源、聊天、归档状态、`roles`、`kinds` 和原记录时间 `after`（包含）/`before`（不包含）；返回扁平 `hits` 与 `next_cursor`。`limit` 默认 50、最大 200，单位是片段。 |
+| `GET /v1/sessions` | `source`、`computer_id`、`cwd`、`conversation_id`、`archived`、标题子串 `title`；`limit` 默认 50、最大 200；返回 `items` 与 `next_cursor`。元数据包含标题、来源、关联电脑与工作目录、子代理父会话 ID、归档状态、创建时间、最近活动时间和当前 `head_id`。 |
+| `POST /v1/sessions/search` | JSON 中传 `query`，支持 `scope`（默认 `dialogue`；指定 `roles` 含 `tool`/`system` 或传 `kinds`/`tool_names` 时自动放宽至 `all`；可显式指定 `dialogue`/`all`/`tool`/`event`）、`order`（默认 `relevance` 按 scope 加权 BM25 排序，可选 `newest`/`oldest`）、`group_by=session` 与 `max_per_session`（1–10，默认 2）、`session_ids`、`source`、`computer_id`、`cwd`、`conversation_id`、`archived`、`roles`、`kinds`、`tool_names` 和原记录时间 `after`（包含）/`before`（不包含）；返回 `hits` 与 `next_cursor`。`limit` 默认 50、最大 200。 |
+| `GET /v1/sessions/{id}/outline` | 返回按时间顺序的会话骨架：`view=steps`（默认，将 `tool_call` 与 `tool_result` 按 `call_id` 配对，标注字数、错误摘要与 `spawn_agent` 的 `child_session_id`）、`dialogue`（用户/助手对话与 `send_message`）或 `user`（仅用户消息）。支持 `around=<ref>` 配合 `before_count`/`after_count`，或 `after`/`before`（RFC3339）配合 `limit`（默认 100、最大 500）与 `older_cursor`/`newer_cursor`。每条提供精确 `ref`/`read_url`（工具步骤额外提供 `result_ref`/`result_read_url`），供按需通过 `/v1/sessions/{id}/history` 展开完整未截断正文。 |
 | `GET /v1/sessions/{id}/history` | 默认返回最近 20 个文本部分；`limit` 最大 200。`around=<ref>` 精确定位，并用 `before`/`after` 指定前后各多少个文本部分（默认各 2、最大各 100）。返回按时间顺序的 `items`、`older_cursor`、`newer_cursor`。 |
 | `GET /v1/sessions/{id}/rollout` | 默认按目标分支读取原始 Core 持久记录，包含继承的祖先历史，不混入兄弟分支；`trace=true` 改读目标 Session 自身的操作记录，保留 Run 状态与错误。按新到旧返回 `HistoryPage {entries: Core.Entry[], next_cursor?: string, head_id: string}`；`limit` 默认 50，范围 1–200，使用不透明 `cursor` 继续分页。未初始化 Session 返回空 `entries` 和空 `head_id`。 |
 
 原始 Rollout 读取供代理核查子代理的消息、工具执行及运行错误，不经过文本投影、摘要或搜索索引。它直接读取持久记录，不打开 Session 运行时、不解析或调用模型、不采集环境，也不触发重试。默认分支历史和 `trace=true` 的 Session 操作轨迹是不同视图。签名不透明游标固定目标 Session、Rollout、head、读取模式及版本快照，跨服务重启可继续；后续请求保持相同 trace 模式，可调整 `limit`。调用方原样回传游标，不解析或将其当作记录序号。两种视图均执行同一读取授权：允许自身、同 Bot 非私密 Session 和调用会话委派的完整子代理树，包括私密后代；共享 Rollout 不扩大到无关私密会话。读取委派后代不改变 `agent_control` 仅可管理直属子代理的范围。
 
-目录按最后一条实际消息或工具结果的时间倒序；纯重命名、配置更新和环境快照不改变活动时间。没有消息的新会话以创建时间为准。目录只读取必要的末尾记录，不为列出会话建立全文索引。
+目录按最后一条实际消息或工具结果的时间倒序；纯重命名、配置更新和环境/身份/模型/触发快照不改变活动时间。没有消息的新会话以创建时间为准。目录只读取必要的末尾记录，不为列出会话建立全文索引。
 
-搜索使用字面子串匹配，默认不区分大小写。`match=all`（默认）要求所有以 Unicode 空白分隔的关键词命中同一文本部分；`any` 命中任意关键词，`phrase` 将整个查询作为连续字面文本。关键词不必在同一个返回片段内，不能把整段 Session 中分散的词当成同一条匹配。单字、两个字的中文、路径、标点和代码标识符均可查询，不暴露底层 FTS 表达式。查询最多 512 个 Unicode 字符、16 个关键词；`phrase` 不拆词。
+搜索使用 CJK 2-gram + 词与驼峰子词 FTS5（`content='', contentless_delete=1`）快速召回候选并结合 Go 侧精确匹配验证，默认不区分大小写。`match=all`（默认）要求所有以 Unicode 空白分隔的关键词命中同一文本部分；`any` 命中任意关键词，`phrase` 将整个查询作为连续字面文本。关键词不必在同一个返回片段内，不能把整段 Session 中分散的词当成同一条匹配。单字、两个字的中文、驼峰标识符、路径和标点均可查询，不暴露底层 FTS 表达式。查询最多 512 个 Unicode 字符、16 个关键词；`phrase` 不拆词。
 
-`context_chars` 指定命中附近片段的目标宽度，默认 600，范围 32–4096；关键词本身更长时保留完整关键词。相邻命中合并为片段，分散命中分别返回，同一 Session 可以占多条结果；密集命中也可继续分页。排序由 `order=newest|oldest` 指定，默认按原记录时间从新到旧，同一文本部分内按偏移顺序。分页能枚举全部匹配，不存在隐藏的每会话上限。
+`context_chars` 指定命中附近片段的目标宽度，默认 600，范围 32–4096；关键词本身更长时保留完整关键词。默认不折叠时相邻命中合并为片段、分散命中分别返回；传 `group_by=session` 时按 Session 折叠并附带 `session_match_count`。排序由 `order=relevance|newest|oldest` 指定，默认按 scope 加权 BM25 相关性排序（同分按时间倒序）。
 
-文本投影收录用户消息、模型回复、已应用的 IM 观察、工具调用参数、工具结果和附件的名称/类型/引用。默认搜索排除压缩摘要；用 `kinds=["summary"]` 显式检索摘要。压缩前的原始历史仍可搜索和读取。冻结模型请求、重试过程、环境快照、内部触发提示、reasoning 与图片编码不进入文本索引。附件正文不隐式下载、OCR 或全文索引。
+文本投影（schema v2）收录用户消息、模型回复、已应用的 IM 观察、工具调用参数、工具结果和附件的名称/类型/引用，并按 `dialogue` / `tool` / `event` 划分作用域；IM 出站 `send_message` 提取正文计入 `dialogue`，Bot 自身回声观察标记 `is_self=1` 不进入检索与大纲。默认搜索排除压缩摘要；用 `kinds=["summary"]` 显式检索摘要。压缩前的原始历史仍可搜索和读取。冻结模型请求、重试过程、环境/身份/模型快照、内部触发/回复提醒、IM 图片/贴纸提示占位与表情回执、reasoning 与图片编码不进入文本索引。超长工具输出仅对 FTS 截断索引（普通工具取首尾、网页搜索取查询与标题），`blocks.text` 始终保留完整未截断正文供按需读取。附件正文不隐式下载、OCR 或全文索引。
 
 每个命中包含可读取的 `session_id`、原写入者 `source_session_id`、`entry_id`、`part`、`kind`、`role`、工具名、原时间、`text`、`start`、`end`、`total_chars`、`match_count`、`ref` 和 `read_url`。`source_session_id` 在独立副本中仍可指向原写入者；读取使用命中的 `session_id`/`read_url`，不跳回原会话。不同独立 Rollout 的副本是各自的结果；已有共享 Rollout 的同一祖先记录只返回一次，限定 Session 时仍包含其祖先，不包含其他分支后续内容。
 
