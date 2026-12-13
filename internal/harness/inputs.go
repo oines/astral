@@ -99,6 +99,7 @@ func (s *Service) RemovePending(ctx context.Context, id, inputID string) error {
 	if err = r.core.Load().ClearQueuedInput(ctx, inputID); err != nil {
 		return err
 	}
+	r.clearPendingActivationIfQueueEmptyLocked()
 	s.notify(id)
 	return nil
 }
@@ -600,7 +601,21 @@ func (r *runtime) accept(ctx context.Context, input core.Input, kind core.InputK
 	value := r.receiptView(receipt)
 	// Acceptance is durable. An already active worker will reach the next
 	// eligible boundary; a completed/idle worker is explicitly activated here.
+	// When Core is busy only with Host-tracked maintenance (InjectContext or
+	// Compact), hand activation to that maintenance completion so accepted
+	// driving inputs are not stranded on an idle Session.
 	launchErr := r.continueRunLocked(ctx, true)
+	if errors.Is(launchErr, core.ErrBusy) {
+		if snapshot, snapErr := r.snapshot(); snapErr == nil && !snapshot.Running {
+			if pending, fbErr := r.service.ModelFallbackPending(ctx, r.id); fbErr == nil && !pending {
+				if r.maintenanceTrackedLocked() {
+					r.activateAfterMaintenance.Store(true)
+				} else if !snapshot.Maintenance {
+					launchErr = r.continueRunLocked(ctx, true)
+				}
+			}
+		}
+	}
 	if launchErr != nil && !errors.Is(launchErr, core.ErrBusy) && !errors.Is(launchErr, core.ErrNotContinuable) {
 		value.Error = launchErr.Error()
 	}

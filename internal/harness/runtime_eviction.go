@@ -107,7 +107,7 @@ func (r *runtime) eligibleForEviction() bool {
 	default:
 		return false
 	}
-	if r.openErr != nil || r.runtimeUsers.Load() != 0 || len(r.passiveInputs) != 0 || r.acpRun.Load() != nil {
+	if r.openErr != nil || r.runtimeUsers.Load() != 0 || len(r.passiveInputs) != 0 || r.compacting > 0 || r.activateAfterMaintenance.Load() || r.acpRun.Load() != nil {
 		return false
 	}
 	if r.titleDone != nil {

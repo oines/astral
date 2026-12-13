@@ -80,46 +80,48 @@ type Service struct {
 }
 
 type runtime struct {
-	service           *Service
-	id                string
-	agentID           string
-	prefixRootID      string
-	ready             chan struct{}
-	openErr           error
-	mu                sync.Mutex
-	lastActive        atomic.Int64
-	runtimeUsers      atomic.Int64
-	passiveInputs     map[*passiveAdmission]struct{}
-	preparingInputs   keylock.Locks
-	core              atomic.Pointer[core.Session]
-	snapshotMu        sync.RWMutex
-	corePhase         runtimeCorePhase
-	retired           bool
-	tools             *standardtools.Set
-	environmentMu     sync.Mutex
-	processMu         sync.Mutex
-	processes         map[string]standardtools.Process
-	processObservers  map[string]*processObserver
-	usageHead         string
-	messageTool       core.ToolDefinition
-	compactionPrompt  string
-	contextUsage      *ContextUsage
-	titleCancel       context.CancelFunc
-	titleDone         chan struct{}
-	subagent          *subagentSettings
-	imInspector       *IMInspector
-	externalInspector *IMInspector
-	externalBatchID   string
-	activityMu        sync.Mutex
-	activity          atomic.Pointer[activityObserver]
-	activityVersion   atomic.Uint64
-	eventsMu          sync.Mutex
-	events            *sessionEventFeed
-	eventOffset       uint64 // guarded by snapshotMu
-	mcpDefinitions    *mcpCatalog
-	mcpDirty          atomic.Bool
-	coreGeneration    atomic.Uint64
-	acpRun            atomic.Pointer[core.Run]
+	service                  *Service
+	id                       string
+	agentID                  string
+	prefixRootID             string
+	ready                    chan struct{}
+	openErr                  error
+	mu                       sync.Mutex
+	lastActive               atomic.Int64
+	runtimeUsers             atomic.Int64
+	passiveInputs            map[*passiveAdmission]struct{}
+	compacting               int
+	activateAfterMaintenance atomic.Bool
+	preparingInputs          keylock.Locks
+	core                     atomic.Pointer[core.Session]
+	snapshotMu               sync.RWMutex
+	corePhase                runtimeCorePhase
+	retired                  bool
+	tools                    *standardtools.Set
+	environmentMu            sync.Mutex
+	processMu                sync.Mutex
+	processes                map[string]standardtools.Process
+	processObservers         map[string]*processObserver
+	usageHead                string
+	messageTool              core.ToolDefinition
+	compactionPrompt         string
+	contextUsage             *ContextUsage
+	titleCancel              context.CancelFunc
+	titleDone                chan struct{}
+	subagent                 *subagentSettings
+	imInspector              *IMInspector
+	externalInspector        *IMInspector
+	externalBatchID          string
+	activityMu               sync.Mutex
+	activity                 atomic.Pointer[activityObserver]
+	activityVersion          atomic.Uint64
+	eventsMu                 sync.Mutex
+	events                   *sessionEventFeed
+	eventOffset              uint64 // guarded by snapshotMu
+	mcpDefinitions           *mcpCatalog
+	mcpDirty                 atomic.Bool
+	coreGeneration           atomic.Uint64
+	acpRun                   atomic.Pointer[core.Run]
 }
 
 func New(store *persistence.Store, coreStore core.Store, models *modelbridge.Bridge, hub *computers.Hub) *Service {

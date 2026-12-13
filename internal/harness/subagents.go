@@ -1053,8 +1053,11 @@ func (s *Service) deliverSubagentEntryLocked(ctx context.Context, child domain.S
 		_, injectErr := admission.inject(input)
 		lockErr := lease.resume(ctx)
 		parent.mu.Lock()
-		parent.finishPassiveLocked(admission)
+		cleared := parent.finishPassiveLocked(ctx, admission, injectErr == nil && lockErr == nil)
 		if injectErr != nil || lockErr != nil {
+			if cleared {
+				s.notify(parent.id)
+			}
 			return errors.Join(injectErr, lockErr)
 		}
 		if _, err = s.subagentRecord(ctx, child.SubagentParentID, child.ID); err != nil {

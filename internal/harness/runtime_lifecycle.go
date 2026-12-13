@@ -40,6 +40,7 @@ func (r *runtime) readableCore() (*core.Session, error) {
 // retire blocks new readers and prevents a concurrent binding reopen from
 // publishing another handle. Callers then drain existing admission callbacks.
 func (r *runtime) retire() {
+	r.activateAfterMaintenance.Store(false)
 	r.snapshotMu.Lock()
 	r.retired = true
 	session := r.core.Load()
