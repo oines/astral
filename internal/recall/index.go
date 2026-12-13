@@ -36,14 +36,15 @@ type headKey struct {
 }
 
 type Service struct {
-	store      *persistence.Store
-	core       core.Store
-	mu         sync.RWMutex
-	db         *sql.DB
-	closed     bool
-	rollouts   keylock.Locks
-	indexSlots chan struct{}
-	snapshots  sync.Mutex // Serializes publication with erasure of Recall snapshots.
+	store       *persistence.Store
+	core        core.Store
+	mu          sync.RWMutex
+	db          *sql.DB
+	closed      bool
+	rollouts    keylock.Locks
+	indexSlots  chan struct{}
+	publishLock chan struct{} // Serializes SQLite publish transactions without busy-timeout contention.
+	snapshots   sync.Mutex    // Serializes publication with erasure of Recall snapshots.
 
 	headsMu      sync.RWMutex
 	indexedHeads map[headKey]int64
@@ -63,6 +64,7 @@ func New(store *persistence.Store, history core.Store) *Service {
 		store:        store,
 		core:         history,
 		indexSlots:   make(chan struct{}, 4),
+		publishLock:  make(chan struct{}, 1),
 		indexedHeads: make(map[headKey]int64),
 	}
 }
@@ -210,7 +212,7 @@ func openRecallSQLite(path string) (*sql.DB, error) {
 	uri := url.URL{Scheme: "file", Path: uriPath}
 	options := url.Values{}
 	options.Set("_txlock", "immediate")
-	for _, pragma := range []string{"journal_mode(WAL)", "synchronous(NORMAL)", "busy_timeout(5000)", "foreign_keys(ON)", "cache_size(-4096)"} {
+	for _, pragma := range []string{"journal_mode(WAL)", "synchronous(NORMAL)", "busy_timeout(15000)", "foreign_keys(ON)", "cache_size(-4096)"} {
 		options.Add("_pragma", pragma)
 	}
 	db, err := sql.Open("sqlite", uri.String()+"?"+options.Encode())

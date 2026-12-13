@@ -89,7 +89,7 @@ func (s *Service) indexHead(ctx context.Context, db *sql.DB, rollout, head strin
 		return 0, err
 	}
 	for i := len(batches) - 1; i > 0; i-- {
-		if err = publishIndexBatch(ctx, conn, rollout, batches[i-1]+1, batches[i]); err != nil {
+		if err = s.publishIndexBatch(ctx, conn, rollout, batches[i-1]+1, batches[i]); err != nil {
 			return 0, err
 		}
 	}
@@ -173,7 +173,13 @@ func (s *Service) stageIndex(ctx context.Context, conn *sql.Conn, rollout, head 
 	return batches, headSeq, nil
 }
 
-func publishIndexBatch(ctx context.Context, conn *sql.Conn, rollout string, first, last int) error {
+func (s *Service) publishIndexBatch(ctx context.Context, conn *sql.Conn, rollout string, first, last int) error {
+	select {
+	case s.publishLock <- struct{}{}:
+		defer func() { <-s.publishLock }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
