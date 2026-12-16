@@ -252,7 +252,12 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .activity-line, .tool-call-heading { display: flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 0; border: 0; background: transparent; color: var(--muted); font-size: 13px; line-height: 21px; text-align: left; }
 .activity-line, .tool-call-heading, .reasoning-heading { -webkit-user-select: none; user-select: none; }
 .activity-line > .spinner, .activity-line > .disclosure-chevron, .tool-call-heading > .spinner, .tool-call-heading > .disclosure-chevron, .tool-name { flex-shrink: 0; }
-.activity-line:disabled { cursor: default; }
+.activity-line:disabled { cursor: default; opacity: 1; }
+@container chat (max-width: 480px) {
+  :is(.activity-line, .tool-call-heading):has(.run-progress) { width: 100%; flex-wrap: wrap; row-gap: 0; }
+  .activity-line:has(.run-progress) .activity-label-viewport,
+  .tool-call-heading:has(.run-progress) .tool-target { flex: 1 1 0; }
+}
 .tool-call-static { cursor: default; }
 .tool-call-file:hover .tool-target { text-decoration: underline; text-underline-offset: 3px; }
 .activity-label-viewport { display: grid; min-width: 0; overflow: hidden; }

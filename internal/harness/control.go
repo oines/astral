@@ -403,6 +403,9 @@ func (s *Service) Compact(ctx context.Context, id, instructions string) error {
 	return err
 }
 func (s *Service) ClearPending(ctx context.Context, id, kind string) error {
+	if kind != "steer" && kind != "follow_up" && kind != "all" {
+		return domain.Invalid("unknown pending-input kind")
+	}
 	r, err := s.openRunnableAcquired(ctx, id)
 	if err != nil {
 		return err
@@ -413,15 +416,38 @@ func (s *Service) ClearPending(ctx context.Context, id, kind string) error {
 	if err := r.requireRunnable(ctx); err != nil {
 		return err
 	}
-	switch kind {
-	case "steer":
-		err = r.core.Load().ClearSteering(ctx)
-	case "follow_up":
-		err = r.core.Load().ClearFollowUps(ctx)
-	case "all":
-		err = r.core.Load().ClearQueuedInputs(ctx)
+	// All Host drivers enter under r.mu. Core may consume items meanwhile,
+	// but no new driver can enter the checked kinds before the atomic clear.
+	session := r.core.Load()
+	queued, err := session.PeekQueuedInputs(ctx)
+	if err != nil {
+		return err
+	}
+	owner, internal := map[core.InputKind]bool{}, map[core.InputKind]bool{}
+	for _, input := range queued {
+		if kind != "all" && string(input.Kind) != kind {
+			continue
+		}
+		if _, ok := pendingOwnerMetadata(input); ok {
+			owner[input.Kind] = true
+		} else {
+			internal[input.Kind] = true
+		}
+	}
+	for k := range owner {
+		if internal[k] {
+			return domain.Conflict("remove queued messages individually while other work is pending")
+		}
+	}
+	switch {
+	case owner[core.InputSteer] && owner[core.InputFollowUp]:
+		err = session.ClearQueuedInputs(ctx)
+	case owner[core.InputSteer]:
+		err = session.ClearSteering(ctx)
+	case owner[core.InputFollowUp]:
+		err = session.ClearFollowUps(ctx)
 	default:
-		return domain.Invalid("unknown pending-input kind")
+		return nil
 	}
 	if err == nil {
 		r.clearPendingActivationIfQueueEmptyLocked()

@@ -9,6 +9,7 @@ import (
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/modelbridge"
 )
 
 func titleRequest(request map[string]any) bool {
@@ -123,6 +124,8 @@ func TestManualSessionTitleWinsDuringGeneration(t *testing.T) {
 			return textReply("模型生成标题")
 		}
 	})
+	records := make(auxiliaryRecords, 4)
+	f.service.Models.UsageRecorder = records
 	session, err := f.service.CreateSession(f.ctx, f.agent.ID, "")
 	if err != nil {
 		t.Fatal(err)
@@ -140,6 +143,17 @@ func TestManualSessionTitleWinsDuringGeneration(t *testing.T) {
 	if err = f.service.SaveSessionPresentation(f.ctx, session.ID, &manual, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
+	// The discarded title still belongs to the model used when it was sent.
+	var original domain.ModelProfile
+	if err := f.store.Get(f.ctx, "models", f.agent.DefaultModelID, &original); err != nil {
+		t.Fatal(err)
+	}
+	edited := original
+	edited.ModelID = "different-model"
+	declareFixtureModelRecommendations(t, f, &edited)
+	if err := f.service.Models.SaveProfile(f.ctx, &edited); err != nil {
+		t.Fatal(err)
+	}
 	unblock()
 	f.service.workers.Wait()
 	if err = f.store.Get(f.ctx, "sessions", session.ID, &session); err != nil {
@@ -147,6 +161,10 @@ func TestManualSessionTitleWinsDuringGeneration(t *testing.T) {
 	}
 	if session.Title != manual || session.TitleSource != domain.TitleManual {
 		t.Fatalf("manual rename was lost: %+v", session)
+	}
+	usage := records.check(t, modelbridge.PurposeTitle, session.ID, f.agent.ID, original)
+	if usage.InputTokens != 20 || usage.OutputTokens != 5 {
+		t.Fatalf("discarded title did not retain usage: %+v", usage)
 	}
 }
 

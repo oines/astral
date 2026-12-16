@@ -18,6 +18,7 @@ import (
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/harness"
 	"github.com/oines/astral/internal/modelbridge"
+	"github.com/oines/astral/internal/modelusage"
 	"github.com/oines/astral/internal/persistence"
 	"github.com/oines/astral/internal/securetransport"
 )
@@ -128,6 +129,8 @@ func NewWithHub(t *testing.T, computerCount int, generate func(context.Context, 
 	if _, err = bridge.Verify(ctx, p.Profile.ID); err != nil {
 		t.Fatal(err)
 	}
+	// Exclude the fixture's setup verification from each test's usage.
+	bridge.UsageRecorder = modelusage.Recorder{Store: p.Store}
 	p.Harness = harness.New(p.Store, p.CoreStore, bridge, p.Hub)
 	t.Cleanup(func() {
 		cleanup, done := context.WithTimeout(context.Background(), 5*time.Second)

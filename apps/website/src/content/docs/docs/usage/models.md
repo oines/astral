@@ -24,6 +24,14 @@ Go to **Settings → Models → Add** and choose a preset or **Custom provider**
 - If a model is marked as not supporting images, Astral substitutes a text placeholder so text turns still work while keeping original images in history for vision-capable models.
 - Reasoning defaults to the model's setting and can be tuned per model, per row in a Bot's priority list, or per session.
 
+## Check model usage
+
+Open **Settings → Model usage** to check today’s hourly usage or daily totals for the last 7 or 30 days. The bar under each Bot or model shows its share of total tokens. The hit rate shows the share of input tokens read from cache.
+
+Totals include context compaction, subagents, chat titles, activity summaries, group participation checks, and model recovery checks. A Bot can use tokens to decide whether to join a group conversation even when it stays silent. These calls count toward the Bot and the model that handled each request. Usage from verifying a model in Settings appears under **System**.
+
+The hit rate includes only inputs with a reported cache count. Earlier auxiliary calls without usage records cannot be reconstructed, so totals may differ from your provider’s bill.
+
 ## Configure web search (optional)
 
 Web search is separate from model providers:

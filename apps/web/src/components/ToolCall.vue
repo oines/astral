@@ -39,10 +39,13 @@ const result = computed(() => tool.value?.result)
 const details = computed(() => object(result.value?.details))
 const toolName = computed(() => tool.value?.invocation.call.name)
 const presentation = computed(() => toolPresentation(props.entry, toolName.value === 'switch_computer' ? app.computers : undefined))
-const label = computed(() => presentation.value.label ? t(presentation.value.label) : presentation.value.name)
 const fileTarget = computed(() => fileToolTarget(props.entry))
 
 const syncActive = computed(() => Boolean(props.live?.started && !props.live?.ended))
+const label = computed(() => {
+  if (syncActive.value && toolName.value === 'exec_command') return t('waitingCommand')
+  return presentation.value.label ? t(presentation.value.label) : presentation.value.name
+})
 const subscribeProcess = computed(() => open.value && Boolean(props.process) && !syncActive.value)
 const proc = useProcessOutput({
   sessionID: computed(() => props.sessionID),
@@ -160,6 +163,7 @@ const showFallbackText = computed(() => {
           class="tool-target"
           :title="presentation.target"
         >{{ presentation.target }}</span>
+        <slot name="progress" />
         <ChevronRight
           class="disclosure-chevron"
           :class="{ expanded: open }"

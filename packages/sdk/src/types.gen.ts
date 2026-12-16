@@ -1531,6 +1531,12 @@ export type AstralInternalHarnessProcessStatus = {
     truncated?: boolean;
 };
 
+export type AstralInternalHarnessRunProgress = {
+    estimated?: boolean;
+    output_tokens: number;
+    started_at: string;
+};
+
 export type AstralInternalHarnessSessionSummary = {
     agent_id: string;
     archived: boolean;
@@ -1594,6 +1600,7 @@ export type AstralInternalHarnessView = {
     revision: number;
     rollout_id: string;
     run_id?: string;
+    run_progress?: AstralInternalHarnessRunProgress;
     selection: AstralCoreModelSelection;
     source: string;
     status: string;
@@ -2066,6 +2073,97 @@ export type AstralInternalModelbridgeRefreshResult = {
     removed: number;
     unchanged: number;
     updated: number;
+};
+
+export type AstralInternalModelusageBucket = {
+    /**
+     * Input tokens from attempts with a known cache-read count, including explicit zero.
+     */
+    cache_known_input_tokens: number;
+    cached_input_tokens: number;
+    day: string;
+    /**
+     * Current configured price for all reported input and output, without cache discounts. No currency conversion or billing data.
+     */
+    estimated_cost?: number;
+    input_tokens: number;
+    model_id?: string;
+    output_tokens: number;
+    profile_id: string;
+    provider_id?: string;
+    /**
+     * Request purpose. Omitted for ordinary generation.
+     */
+    purpose?: string;
+    /**
+     * Attempts reporting both input and output token counts.
+     */
+    reported_requests: number;
+    requests: number;
+    /**
+     * Executing session. Empty for system requests such as model verification.
+     */
+    session_id: string;
+};
+
+export type AstralInternalModelusageCounts = {
+    /**
+     * Input tokens from attempts with a known cache-read count, including explicit zero.
+     */
+    cache_known_input_tokens: number;
+    cached_input_tokens: number;
+    input_tokens: number;
+    output_tokens: number;
+    /**
+     * Attempts reporting both input and output token counts.
+     */
+    reported_requests: number;
+    requests: number;
+};
+
+export type AstralInternalModelusageOverview = {
+    buckets: Array<AstralInternalModelusageBucket>;
+    days: Array<string>;
+    /**
+     * Some attempt history could not be read.
+     */
+    partial: boolean;
+    sessions: Array<AstralInternalModelusageSession>;
+    timezone: string;
+    /**
+     * All sessions and models today by local start hour (0–23). A repeated hour is combined and a skipped hour stays zero.
+     */
+    today_hours: Array<AstralInternalModelusageCounts>;
+};
+
+export type AstralInternalModelusagePage = {
+    items: Array<AstralInternalModelusageRequest>;
+    next?: string;
+};
+
+export type AstralInternalModelusageRequest = {
+    cached_input_tokens?: number;
+    entry_id?: string;
+    id: string;
+    input_tokens?: number;
+    model_id?: string;
+    output_tokens?: number;
+    profile_id: string;
+    provider_id?: string;
+    purpose: string;
+    /**
+     * Both input and output counts are known.
+     */
+    reported: boolean;
+    started_at: string;
+    status: string;
+};
+
+export type AstralInternalModelusageSession = {
+    agent_id: string;
+    id: string;
+    root_id: string;
+    title: string;
 };
 
 export type AstralInternalRecallExcerpt = {
@@ -7025,6 +7123,53 @@ export type SessionTimelineResponses = {
 
 export type SessionTimelineResponse = SessionTimelineResponses[keyof SessionTimelineResponses];
 
+export type GetSessionUsageData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        /**
+         * Calendar days including today in the Server's configured timezone (7, 14 or 30). Defaults to 30.
+         */
+        days?: number;
+        /**
+         * Optional YYYY-MM-DD within the requested range.
+         */
+        day?: string;
+        profile_id?: string;
+        /**
+         * Original model ID. Pass an empty string to select unknown values.
+         */
+        model_id?: string;
+        /**
+         * Original provider ID. Pass an empty string to select unknown values.
+         */
+        provider_id?: string;
+        cursor?: string;
+        limit?: number;
+    };
+    url: '/api/v1/sessions/{id}/usage';
+};
+
+export type GetSessionUsageErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type GetSessionUsageError = GetSessionUsageErrors[keyof GetSessionUsageErrors];
+
+export type GetSessionUsageResponses = {
+    /**
+     * OK
+     */
+    200: AstralInternalModelusagePage;
+};
+
+export type GetSessionUsageResponse = GetSessionUsageResponses[keyof GetSessionUsageResponses];
+
 export type GetNetworkSettingsData = {
     body?: never;
     path?: never;
@@ -7360,6 +7505,36 @@ export type CheckServerUpdateResponses = {
 };
 
 export type CheckServerUpdateResponse = CheckServerUpdateResponses[keyof CheckServerUpdateResponses];
+
+export type GetModelUsageData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Calendar days including today in the Server's configured timezone (7, 14 or 30). Defaults to 30.
+         */
+        days?: number;
+    };
+    url: '/api/v1/usage/models';
+};
+
+export type GetModelUsageErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type GetModelUsageError = GetModelUsageErrors[keyof GetModelUsageErrors];
+
+export type GetModelUsageResponses = {
+    /**
+     * OK
+     */
+    200: AstralInternalModelusageOverview;
+};
+
+export type GetModelUsageResponse = GetModelUsageResponses[keyof GetModelUsageResponses];
 
 export type ListWakeEndpointsData = {
     body?: never;

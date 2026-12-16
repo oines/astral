@@ -3,6 +3,7 @@ import { computed, inject } from 'vue'
 import { ImageNode, type ImageNodeProps } from 'markstream-vue'
 import { useI18n } from 'vue-i18n'
 import { markdownSource } from '../lib/markdown'
+import { quoteTarget } from '../lib/file-quote'
 import { parseComputerFile, previewFileURL } from '../lib/computer-file'
 import { fileReferenceID, fileURL } from '../lib/api'
 import { useImagePreviewStore } from '../stores/image-preview'
@@ -10,6 +11,7 @@ import { useImagePreviewStore } from '../stores/image-preview'
 defineOptions({ inheritAttrs: false })
 const props = defineProps<ImageNodeProps>()
 const source = inject(markdownSource, undefined)
+const target = inject(quoteTarget, undefined)
 const images = useImagePreviewStore()
 const { t } = useI18n()
 function imageURL(download = false) {
@@ -38,10 +40,15 @@ function open(event: Event) {
   if (!node.value.src) return
   event.preventDefault()
   event.stopPropagation()
+  const src = props.node.src
+  const context = source?.value
+  const id = src && fileReferenceID(src)
+  const file = src && (parseComputerFile(src) || (id && { id }))
   images.show([{
     src: node.value.src,
     downloadUrl: imageURL(true),
     name: props.node.alt || t('imagePreviewTitle'),
+    quote: target && context?.assistantReply && file ? { target, sessionID: context.sessionID, file } : undefined,
   }])
 }
 </script>

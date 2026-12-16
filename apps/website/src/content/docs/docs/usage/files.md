@@ -22,6 +22,8 @@ Built-in file tools read or write up to 32 MiB per call; for larger files, ask t
 
 If a file link fails to open, check three things: the source computer is online (**Settings → Computers**), the Bot still has access to it, and the file still exists at that path.
 
+To revise a file, choose **Reference in chat** in its preview and add your instructions. You can reuse a saved attachment directly. For a live file, Astral adds the computer and path to your draft. Ask the Bot to save revisions as separate files if you want to compare them later.
+
 ## Work across computers
 
 One session can span multiple computers authorized for the same Bot—for example, running a script on a Linux server and then generating charts on your desktop, all in one thread.

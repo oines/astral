@@ -32,6 +32,7 @@ type RequestValidator func(context.Context) error
 
 type Bridge struct {
 	Store         *persistence.Store
+	UsageRecorder UsageRecorder
 	HTTPClient    *http.Client
 	ModelCatalog  *ModelCatalog
 	Version       string
@@ -435,6 +436,10 @@ type frozenModel struct {
 
 // ResolveSelection reads current resource configuration only for a new logical request.
 func (b *Bridge) ResolveSelection(ctx context.Context, selection core.ModelSelection) (core.ResolvedModel, error) {
+	return b.resolveSelection(ctx, selection, nil)
+}
+
+func (b *Bridge) resolveSelection(ctx context.Context, selection core.ModelSelection, identity *auxiliaryIdentity) (core.ResolvedModel, error) {
 	if err := selection.Validate(); err != nil {
 		return core.ResolvedModel{}, err
 	}
@@ -478,6 +483,9 @@ func (b *Bridge) ResolveSelection(ctx context.Context, selection core.ModelSelec
 	snapshot, err := json.Marshal(frozenModel{Target: target, ProviderID: connection.ID, PresetID: connection.PresetID, UserAgent: config.Headers["User-Agent"], CredentialID: connection.CredentialID, HeadersCredentialID: connection.HeadersCredentialID})
 	if err != nil {
 		return core.ResolvedModel{}, err
+	}
+	if identity != nil {
+		*identity = identityOf(&p)
 	}
 	return core.ResolvedModel{Model: &boundModel{adapter: model, presetID: connection.PresetID, sessionID: sessionID(ctx)}, Options: options, Snapshot: snapshot}, nil
 }
@@ -632,8 +640,8 @@ func EstimateTokens(ctx context.Context, model core.Model, req core.Request) (in
 	return m.EstimateTokens(ctx, req)
 }
 
-// Verify makes two real requests, including a native tool result replay. It
-// executes no OS tool and only persists a capability verdict, not test history.
+// Verify requests a tool call and replays its result if valid. It executes
+// no OS tool. The capability verdict and per-request usage are separate.
 func (b *Bridge) Verify(ctx context.Context, id string) (domain.ModelVerification, error) {
 	var p domain.ModelProfile
 	if err := b.Store.Get(ctx, "models", id, &p); err != nil {
@@ -657,7 +665,9 @@ func (b *Bridge) Verify(ctx context.Context, id string) (domain.ModelVerificatio
 	req := core.Request{ModelID: model.Spec().ID, ModelRevision: model.Spec().Revision, SystemPrompt: "Call astral_verify exactly once with value ping. After its result, answer pong.",
 		Messages: []core.Message{core.User("Verify the tool now.")}, MaxOutputTokens: min(4096, values.MaxOutputTokens), Options: options,
 		Tools: []core.ToolDefinition{{Name: "astral_verify", Parameters: json.RawMessage(`{"type":"object","properties":{"value":{"type":"string","enum":["ping"]}},"required":["value"],"additionalProperties":false}`)}}}
-	reply, testErr := model.Stream(ctx, req, func(core.ModelEvent) {})
+	call := AuxiliaryCall{Purpose: PurposeModelVerification}
+	selected := AuxiliaryModel{ResolvedModel: core.ResolvedModel{Model: model}, identity: identityOf(&p)}
+	reply, testErr := b.StreamAuxiliary(ctx, call, selected, req)
 	if testErr == nil {
 		calls := reply.Message.ToolCalls()
 		if reply.Message.FinishReason != core.FinishToolCalls || len(calls) != 1 || calls[0].Name != "astral_verify" {
@@ -672,7 +682,7 @@ func (b *Bridge) Verify(ctx context.Context, id string) (domain.ModelVerificatio
 				result.ToolCalling = "supported"
 				req.Messages = append(req.Messages, reply.Message, core.Message{Role: core.RoleTool, ToolCallID: calls[0].ID, Name: calls[0].Name, Content: core.Text("pong")})
 				req.Options.ToolChoice = core.ToolChoice{Mode: "none"}
-				reply, testErr = model.Stream(ctx, req, func(core.ModelEvent) {})
+				reply, testErr = b.StreamAuxiliary(ctx, call, selected, req)
 				if testErr == nil && reply.Message.FinishReason == core.FinishStop && len(reply.Message.ToolCalls()) == 0 {
 					result.ToolReplay = "supported"
 				} else if testErr == nil {

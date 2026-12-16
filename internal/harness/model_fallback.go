@@ -11,7 +11,6 @@ import (
 
 	core "github.com/oines/astral-core"
 	models "github.com/oines/astral-core/models"
-	"github.com/oines/astral-core/models/provider"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/modelbridge"
 	"github.com/oines/astral/internal/persistence"
@@ -296,7 +295,7 @@ func (r *runtime) prepareModelFallback(ctx context.Context, refreshPersistence f
 			s.modelFallbackProbes[r.id] = probe
 			s.modelFallbackMu.Unlock()
 			r.mu.Unlock()
-			probeErr := s.probeModel(probeCtx, r.id, state.Preferred)
+			probeErr := r.probeModel(probeCtx, state.Preferred)
 			cancel()
 			r.mu.Lock()
 			s.modelFallbackMu.Lock()
@@ -1400,7 +1399,7 @@ func (s *Service) probePreferredModel(ctx context.Context, r *runtime, intent mo
 	probe := &modelFallbackProbe{cancel: cancel}
 	s.modelFallbackProbes[r.id] = probe
 	s.modelFallbackMu.Unlock()
-	probeErr := s.probeModel(probeCtx, r.id, intent.Preferred)
+	probeErr := r.probeModel(probeCtx, intent.Preferred)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s.modelFallbackMu.Lock()
@@ -1469,17 +1468,19 @@ func (r *runtime) applyPendingModelRestoreLocked(ctx context.Context, state *mod
 	return nil
 }
 
-func (s *Service) probeModel(ctx context.Context, id string, selection core.ModelSelection) error {
-	probeCtx := modelbridge.WithSessionID(ctx, id)
-	resolved, err := s.Models.ResolveSelection(probeCtx, selection)
+func (r *runtime) probeModel(ctx context.Context, selection core.ModelSelection) error {
+	s := r.service
+	probeCtx := modelbridge.WithSessionID(ctx, r.id)
+	resolved, err := s.Models.ResolveAuxiliary(probeCtx, selection)
 	if err != nil {
 		return err
 	}
-	request, err := modelFallbackProbeRequest(resolved)
+	request, err := modelFallbackProbeRequest(resolved.ResolvedModel)
 	if err != nil {
 		return err
 	}
-	reply, err := provider.Call(probeCtx, resolved.Model, request, nil)
+	call := modelbridge.AuxiliaryCall{Purpose: modelbridge.PurposeModelRecovery, SessionID: r.id, AgentID: r.agentID}
+	reply, err := s.Models.CallAuxiliary(probeCtx, call, resolved, request)
 	if err != nil {
 		return err
 	}

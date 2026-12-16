@@ -100,8 +100,7 @@ func TestMigration4RestoresOnlyCurrentBoundArchivedSessionsAndRetainsHistory(t *
 		t.Fatal(err)
 	}
 	documentsBefore, versionsBefore := migrationRecords(t, db, "documents"), migrationRecords(t, db, "versions")
-	plan := currentMigrationPlan()
-	plan.target, plan.goMigrations = 4, plan.goMigrations[:1]
+	plan := migrationPlanAt(t, 4)
 	for range 2 {
 		if err := migrateDatabase(ctx, db, plan); err != nil {
 			t.Fatal(err)

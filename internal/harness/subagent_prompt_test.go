@@ -62,13 +62,14 @@ func TestSubagentCoordinationPromptsKeepRolesChannelsAndSpawnSchema(t *testing.T
 		}
 	}
 	definition := (spawnAgentTool{runtime: root}).Definition()
-	for _, fragment := range []string{"Only user-facing root Sessions may spawn", "independently actionable work", "Do not ask subagents to poll or keep their Runs alive", "when completed or blocked", "end your own Run rather than polling", "name optionally", "inherit_context=true", "model and reasoning", "current Computer", "Returns session_id, name and selection"} {
+	for _, fragment := range []string{"Only user-facing root Sessions may spawn", "independently actionable work", "Do not ask subagents to poll or keep their Runs alive", "when completed or blocked", "end your own Run rather than polling", "Always provide name in the user's language", "short, stable name", "inherit_context=true", "model and reasoning", "current Computer", "Returns session_id, name and selection"} {
 		if !strings.Contains(definition.Description, fragment) {
 			t.Errorf("spawn description lost %q", fragment)
 		}
 	}
 	wantSchema := map[string]any{"type": "object", "properties": map[string]any{
-		"name": map[string]any{"type": "string", "maxLength": 100}, "task": map[string]any{"type": "string", "minLength": 1},
+		"name":            map[string]any{"type": "string", "maxLength": 100, "description": "A concise role name in the user's language, even when the task is written in another language."},
+		"task":            map[string]any{"type": "string", "minLength": 1},
 		"inherit_context": map[string]any{"type": "boolean"}, "model": map[string]any{"type": "string"},
 		"reasoning":   map[string]any{"type": "object", "properties": map[string]any{"enabled": map[string]any{"type": "boolean"}, "effort": map[string]any{"type": "string"}, "budget_tokens": map[string]any{"type": "integer", "minimum": 0}}, "additionalProperties": false},
 		"computer_id": map[string]any{"type": "string"}}, "required": []string{"task"}, "additionalProperties": false}

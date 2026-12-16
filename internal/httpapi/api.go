@@ -213,6 +213,7 @@ func New(config Config) *API {
 	a.scheduleRoutes()
 	a.wakeRoutes()
 	a.attemptRoutes()
+	a.modelUsageRoutes()
 	a.systemRoutes()
 	a.storageRoutes()
 	a.storageConversationRoutes()

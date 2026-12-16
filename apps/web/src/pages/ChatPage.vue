@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, provide, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { compactSession, forkSession } from '@astral/sdk'
@@ -14,6 +14,7 @@ import type { TranscriptPosition } from '../lib/transcript-position'
 import { errorText, newMeta, request } from '../lib/api'
 import { randomID } from '../lib/browser'
 import { sessionWithMetadata } from '../lib/session-presentation'
+import { quoteTarget } from '../lib/file-quote'
 import Sidebar from '../components/Sidebar.vue'
 import Composer from '../components/Composer.vue'
 import Transcript from '../components/Transcript.vue'
@@ -36,6 +37,17 @@ const view = computed(() => {
 })
 const readonly = computed(() => !!view.value?.subagent_parent_id)
 const archived = computed(() => !!view.value?.archived)
+const composer = useTemplateRef<InstanceType<typeof Composer>>('composer')
+const panel = useTemplateRef<InstanceType<typeof ContextSurface>>('panel')
+provide(quoteTarget, {
+  canQuote: sessionID => sessionID === id.value && !!composer.value?.canQuote(sessionID),
+  quoteFile(sessionID, file) {
+    if (sessionID !== id.value) return
+    const focus = composer.value?.quoteFile(sessionID, file)
+    if (focus) panel.value?.closeOverlay()
+    return focus
+  },
+})
 const showChatLoading = useDelayedPending(() => id.value && !view.value && !live.error.value ? id.value : '')
 const error = ref('')
 const compactingIDs = ref(new Set<string>())
@@ -238,6 +250,7 @@ watch(id, value => {
           <Composer
             v-if="!readonly && !archived"
             :key="id"
+            ref="composer"
             :view="view"
             :live="live.connection.value === 'connected'"
             :allow-model-reselect="view.model_fallback_active"
@@ -294,6 +307,7 @@ watch(id, value => {
         />
       </main>
       <ContextSurface
+        ref="panel"
         :activities="live.state.value.subagentActivity"
         @resizing="resizingSurface = $event"
       />

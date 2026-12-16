@@ -46,7 +46,7 @@ func fixture(t *testing.T) string {
 		}
 		_, err = db.Exec("DROP TABLE IF EXISTS goose_db_version")
 		if err == nil && name == "astral.db" {
-			_, err = db.Exec("PRAGMA user_version=3")
+			_, err = db.Exec("DROP TABLE auxiliary_usage; PRAGMA user_version=3")
 		}
 		closeErr := db.Close()
 		if err != nil || closeErr != nil {

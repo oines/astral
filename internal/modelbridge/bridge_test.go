@@ -59,9 +59,20 @@ func TestVerificationRevisionAndImmutableCredentials(t *testing.T) {
 	if selected, _, selectionErr := bridge.Selection(ctx, profile.ID); selectionErr != nil || selected != Reference(profile, provider) {
 		t.Fatalf("new configuration was not immediately selectable: %q %v", selected, selectionErr)
 	}
+	log := &auxiliaryLog{}
+	bridge.UsageRecorder = log
 	verdict, err := bridge.Verify(ctx, profile.ID)
 	if err != nil || verdict.ToolCalling != "supported" || verdict.ToolReplay != "supported" {
 		t.Fatalf("verify %+v: %v", verdict, err)
+	}
+	if len(log.calls) != 2 || log.calls[0].Usage.Available || log.calls[1].Usage.InputTokens != 12 || log.calls[1].Usage.OutputTokens != 3 {
+		t.Fatalf("verification and replay must be counted separately: %+v", log.calls)
+	}
+	for _, call := range log.calls {
+		if call.Purpose != PurposeModelVerification || call.ProfileID != profile.ID || call.ProviderID != provider.ID ||
+			call.ModelID != profile.ModelID || call.AgentID != "" || call.SessionID != "" {
+			t.Fatalf("verification was attributed to the wrong model or owner: %+v", call)
+		}
 	}
 	ref, options, err := bridge.Selection(ctx, profile.ID)
 	if err != nil {
@@ -115,6 +126,9 @@ func TestVerificationRevisionAndImmutableCredentials(t *testing.T) {
 	reply, err := model.Stream(ctx, request, func(core.ModelEvent) {})
 	if err != nil || reply.Message.FinishReason != core.FinishStop {
 		t.Fatalf("immutable model snapshot failed: %v", err)
+	}
+	if len(log.calls) != 2 {
+		t.Fatal("ordinary model stream reported auxiliary usage")
 	}
 	mu.Lock()
 	defer mu.Unlock()

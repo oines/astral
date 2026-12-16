@@ -106,6 +106,7 @@ type runtime struct {
 	messageTool              core.ToolDefinition
 	compactionPrompt         string
 	contextUsage             *ContextUsage
+	runProgress              atomic.Pointer[RunProgress]
 	titleCancel              context.CancelFunc
 	titleDone                chan struct{}
 	subagent                 *subagentSettings
@@ -380,9 +381,8 @@ func (r *runtime) initialize(ctx context.Context) (err error) {
 }
 
 func (r *runtime) coreConfig(record domain.Session) core.Config {
-	s := r.service
 	config := core.Config{
-		Store: s.sessionCoreStore(), ResolveModel: r.resolveModel, RestoreModel: r.restoreModel, EstimateTokensReadOnly: modelbridge.EstimateTokens,
+		Store: r.sessionCoreStore(), ResolveModel: r.resolveModel, RestoreModel: r.restoreModel, EstimateTokensReadOnly: modelbridge.EstimateTokens,
 		SystemPrompt: systemPromptFor(record), Tools: r.hostTools(),
 		Compaction: core.CompactionPolicy{SystemPrompt: r.compactionPrompt}, CollectContextReadOnly: r.collectContext,
 		MaxContextBytes: 64 << 20, MaxParallelTools: 8,

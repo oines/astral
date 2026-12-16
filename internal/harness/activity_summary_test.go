@@ -8,7 +8,28 @@ import (
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral-core/models"
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/modelbridge"
 )
+
+type auxiliaryRecords chan modelbridge.AuxiliaryUsage
+
+func (records auxiliaryRecords) Record(_ context.Context, usage modelbridge.AuxiliaryUsage) error {
+	records <- usage
+	return nil
+}
+
+func (records auxiliaryRecords) check(t *testing.T, purpose modelbridge.AuxiliaryPurpose, sessionID, agentID string, profile domain.ModelProfile) core.Usage {
+	t.Helper()
+	if len(records) != 1 {
+		t.Fatalf("got %d auxiliary records for %s, want 1", len(records), purpose)
+	}
+	got := <-records
+	if got.Purpose != purpose || got.AgentID != agentID || got.SessionID != sessionID ||
+		got.ProfileID != profile.ID || got.ModelID != profile.ModelID || got.ProviderID != profile.ProviderID {
+		t.Fatalf("incorrect auxiliary attribution: %+v", got)
+	}
+	return got.Usage
+}
 
 func TestActivitySummaryReasoningOnProviderWire(t *testing.T) {
 	enabled := true
@@ -77,10 +98,13 @@ func TestActivitySummaryReasoningOnProviderWire(t *testing.T) {
 				t.Fatal(err)
 			}
 			o := &activityObserver{runtime: r}
+			records := make(auxiliaryRecords, 4)
+			f.service.Models.UsageRecorder = records
 			summary, pause, err := o.callSummary(f.ctx, activityCandidate{userGoal: "Check progress"}, "")
 			if err != nil || pause || summary != "Checking results" {
 				t.Fatalf("summary = %q, pause = %t, err = %v", summary, pause, err)
 			}
+			records.check(t, modelbridge.PurposeActivitySummary, f.session.ID, f.agent.ID, profile)
 			select {
 			case body := <-requests:
 				tokens := body["max_tokens"]

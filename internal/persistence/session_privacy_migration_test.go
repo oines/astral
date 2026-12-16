@@ -25,8 +25,7 @@ func TestSessionPrivacyMigrationAppendsDefaultWithoutRewritingHistory(t *testing
 		t.Fatal(err)
 	}
 	before := migrationRecords(t, db, "versions")
-	plan := currentMigrationPlan()
-	plan.target, plan.goMigrations = 5, plan.goMigrations[:2]
+	plan := migrationPlanAt(t, 5)
 	if err := migrateDatabase(ctx, db, plan); err != nil {
 		t.Fatal(err)
 	}

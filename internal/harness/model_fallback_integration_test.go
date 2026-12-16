@@ -13,7 +13,23 @@ import (
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/messages"
+	"github.com/oines/astral/internal/modelbridge"
 )
+
+func TestModelRecoveryUsageFollowsProbedModel(t *testing.T) {
+	f := newFixture(t, 0, func(context.Context, int, map[string]any) any { return textReply("OK") })
+	target := anotherModel(t, f)
+	r, err := f.service.open(f.ctx, f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := make(auxiliaryRecords, 4)
+	f.service.Models.UsageRecorder = records
+	if err := r.probeModel(f.ctx, core.ModelSelection{ID: target.ID}); err != nil {
+		t.Fatal(err)
+	}
+	records.check(t, modelbridge.PurposeModelRecovery, f.session.ID, f.agent.ID, target)
+}
 
 func TestNewSessionSkipsDisabledPreferredModelWithoutLosingPreference(t *testing.T) {
 	f := newFixture(t, 0, func(_ context.Context, _ int, request map[string]any) any {

@@ -16,7 +16,9 @@ import type { ModelSelection as Selection } from '../lib/model-reasoning'
 import { modelUnavailableLabel } from '../lib/model-availability'
 import { useImagePreviewStore } from '../stores/image-preview'
 import { useSurfaceStore } from '../stores/surface'
+import { filePathName } from '../composables/useFileService'
 import type { FileRef } from '../lib/types'
+import type { PreviewFile } from '../lib/computer-file'
 import { revealOverflowLabel } from '../lib/overflow-label'
 import { formatDateTime } from '../lib/timezone'
 const props = defineProps<{ view: SessionView; live: boolean; allowModelReselect?: boolean }>()
@@ -41,6 +43,12 @@ const pick = ref<HTMLInputElement>()
 const textarea = ref<HTMLTextAreaElement>()
 const mode = ref(app.data?.preferences.running_input || 'follow_up')
 type Pending = SessionView['pending'][number]
+function fileName(file: FileRef) { return file.display_name.trim() || filePathName(file.path).trim() || t('workspaceFile') }
+const pendingRows = computed(() => view.value.pending?.map(pending => {
+  const { display_text, files } = pending.metadata
+  const label = display_text.trim() || files?.map(fileName).join(locale.value === 'zh' ? '、' : ', ')
+  return { pending, label }
+}))
 const editing = ref<{ id: string; text: string; files: NonNullable<Pending['metadata']['files']> }>()
 const composerText = computed({ get: () => editing.value?.text ?? text.value, set: value => { if (editing.value) editing.value.text = value; else text.value = value } })
 const attachments = computed(() => editing.value?.files ?? files.value.map(item => item.file))
@@ -84,6 +92,36 @@ const computer = computed(() => computers.value.find(c => c.id === view.value.co
 const modelBusy = computed(() => app.selectingModelIDs.has(view.value.id))
 const temporaryDialogOpen = ref(false)
 const disconnectingID = ref('')
+
+function canQuote(sessionID: string) {
+  return !!sessionID && sessionID === draftKey && props.view.id === sessionID && isRootSession.value &&
+    !view.value.archived && !busy.value && !uploading.value && !queueBusy.value && !editing.value
+}
+function quoteFile(sessionID: string, file: PreviewFile) {
+  if (!canQuote(sessionID)) return
+  if (file.id && file.agent_id !== view.value.agent_id) return
+  if (file.id && (file.version || !file.media_type.startsWith('image/'))) {
+    const uri = `astral-file://${file.computer_id}/${file.id}`
+    if (!files.value.some(item => item.uri === uri)) files.value.push({ file, uri })
+  } else {
+    // Live Computer paths are editable references, not frozen uploads.
+    const name = app.computers.find(c => c.id === file.computer_id)?.name
+    const computer = name && name !== file.computer_id ? `${name} (${file.computer_id})` : file.computer_id
+    const path = /[\r\n]/.test(file.path) ? JSON.stringify(file.path) : file.path
+    const line = t('workspacePathReference', { computer, path })
+    if (!text.value.split('\n').includes(line)) {
+      const separator = text.value && !text.value.endsWith('\n') ? '\n' : ''
+      text.value += separator + line + '\n'
+    }
+  }
+  return () => {
+    const input = textarea.value
+    if (!input || !canQuote(sessionID)) return
+    input.focus({ preventScroll: true })
+    input.setSelectionRange(input.value.length, input.value.length)
+  }
+}
+defineExpose({ canQuote, quoteFile })
 
 function temporaryComputerDetail(c: Computer) {
   const parts: string[] = []
@@ -364,7 +402,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
     </div>
     <div class="composer-stack">
       <div
-        v-if="view.pending?.length"
+        v-if="pendingRows?.length"
         class="pending-inputs"
         :class="{ 'drop-at-end': dragging && dropBefore === '' }"
         role="list"
@@ -372,7 +410,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
         @drop="dropInput"
       >
         <div
-          v-for="(pending, index) in view.pending"
+          v-for="({ pending, label }, index) in pendingRows"
           :key="pending.id"
           class="pending-input"
           :class="{ dragging: dragging === pending.id, 'drop-before': dragging && dropBefore === pending.id, editing: editing?.id === pending.id }"
@@ -388,8 +426,8 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
           />
           <span
             class="pending-text"
-            :title="pending.metadata.display_text"
-          >{{ pending.metadata.display_text || pending.metadata.files?.map(file => file.display_name).join(', ') }}</span>
+            :title="label"
+          >{{ label }}</span>
           <button
             type="button"
             class="queue-steer"
@@ -495,12 +533,12 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                 v-if="file.media_type.startsWith('image/')"
                 type="button"
                 class="attachment-preview-image"
-                :aria-label="t('previewImage', { name: file.display_name })"
+                :aria-label="t('previewImage', { name: fileName(file) })"
                 @click="previewAttachment(file)"
               >
                 <img
                   :src="fileURL(file.id, view.id)"
-                  :alt="file.display_name"
+                  :alt="fileName(file)"
                 >
               </button>
               <button
@@ -508,7 +546,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                 type="button"
                 class="attachment-preview-file"
                 @click="previewAttachment(file)"
-              ><File /><span>{{ file.display_name }}</span></button>
+              ><File /><span>{{ fileName(file) }}</span></button>
               <button
                 v-if="!busy && !editing"
                 type="button"

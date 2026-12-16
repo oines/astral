@@ -18,7 +18,9 @@ import { toolDetailsEn, toolDetailsZh } from './tool-details'
 import { workspaceEn, workspaceZh } from './workspace'
 import { filesEn, filesZh } from './files'
 import { wakeEn, wakeZh } from './wake'
+import { usageEn, usageZh } from './usage'
 const en = {
+  ...usageEn,
   ...wakeEn,
   ...workspaceEn, ...filesEn,
   ...toolDetailsEn,
@@ -29,6 +31,9 @@ const en = {
   ...authEn, ...channelsEn, ...detailEn, ...redesignEn, ...providersEn, ...settingsEn, ...settingsUxEn, ...searchEn, ...onboardingEn, ...computersEn, ...reasoningEn,
   common: { more: 'More' }, stopped: 'Stopped', bottom: 'Jump to latest', thinkingProcess: 'Thinking', noModelMatch: 'No matching models.',
   activityRule: { thinking: 'Thinking', searching: 'Searching', reading: 'Reading', running: 'Running', working: 'Working' },
+  waitingCommand: 'Waiting for command', waitingModel: 'Waiting for the model', modelResponding: 'Generating a response',
+  runElapsedSeconds: '{s}s', runElapsedMinutes: '{m}m {s}s', runElapsedHours: '{h}h {m}m {s}s',
+  runOutput: '{count} output tokens this run', runOutputEstimate: 'About {count} output tokens this run',
   subagent: 'Subagent', spawnSubagent: 'Start a subagent', controlSubagent: 'Manage a subagent', openSubagent: 'View {name}', subagentNavigation: 'Subagent conversations', subagentBack: 'Back to parent conversation', subagentIdle: 'Idle', subagentFailed: 'Failed', subagentNeedsAttention: 'Needs attention', subagentQueued: 'Waiting to start', subagentDeleted: 'Deleted',
   subagentStartedWorking: '{name} started working', subagentCompletedWork: '{name} completed', subagentWorkFailed: '{name} failed', subagentWorkStopped: '{name} stopped',
   runCommand: 'Run command', readFile: 'Read file', writeFile: 'Write file', editFile: 'Edit file',
@@ -65,6 +70,7 @@ const en = {
   disconnect: 'Sign out', loading: 'Loading…', empty: 'Nothing here yet.', inspect: 'Inspect', result: 'Result', source: 'Source', terminal: 'Terminal output',
 }
 const zh: typeof en = {
+  ...usageZh,
   ...wakeZh,
   ...workspaceZh, ...filesZh,
   ...toolDetailsZh,
@@ -75,6 +81,9 @@ const zh: typeof en = {
   ...authZh, ...channelsZh, ...detailZh, ...redesignZh, ...providersZh, ...settingsZh, ...settingsUxZh, ...searchZh, ...onboardingZh, ...computersZh, ...reasoningZh,
   common: { more: '更多' }, stopped: '已停止', bottom: '回到最新消息', thinkingProcess: '思考过程', noModelMatch: '没有匹配的模型。',
   activityRule: { thinking: '正在思考', searching: '正在搜索', reading: '正在读取', running: '正在执行', working: '处理中' },
+  waitingCommand: '等待命令返回', waitingModel: '等待模型回复', modelResponding: '正在生成回复',
+  runElapsedSeconds: '{s} 秒', runElapsedMinutes: '{m} 分 {s} 秒', runElapsedHours: '{h} 小时 {m} 分 {s} 秒',
+  runOutput: '本轮已输出 {count} 个 Token', runOutputEstimate: '本轮已输出约 {count} 个 Token',
   subagent: '子代理', spawnSubagent: '启动子代理', controlSubagent: '管理子代理', openSubagent: '查看{name}', subagentNavigation: '子代理会话', subagentBack: '返回上级会话', subagentIdle: '空闲', subagentFailed: '执行失败', subagentNeedsAttention: '需要处理', subagentQueued: '等待开始', subagentDeleted: '已删除',
   subagentStartedWorking: '{name} 开始工作', subagentCompletedWork: '{name} 已完成', subagentWorkFailed: '{name} 运行失败', subagentWorkStopped: '{name} 已停止',
   runCommand: '运行命令', readFile: '读取文件', writeFile: '写入文件', editFile: '修改文件',
@@ -90,7 +99,7 @@ const zh: typeof en = {
   modelAttempt: '处理中 · 第 {attempt}/{max} 次尝试', compactionAttempt: '正在压缩上下文 · 第 {attempt}/{max} 次尝试',
   retryingModel: '将在 {time} 重试 · 第 {attempt}/{max} 次尝试', retryingCompaction: '将在 {time} 重试压缩 · 第 {attempt}/{max} 次尝试',
   connected: '实时连接', reconnecting: '正在重新连接…', connecting: '正在连接…', send: '发送', stop: '停止', continue: '继续', message: '让 Astral 帮你做点什么…',
-  queuedMessages: '排队中的消息', queueMessage: '加入队列', steerNow: '引导', editMessage: '编辑消息', dragToReorder: '拖拽调整顺序', moveUp: '上移', moveDown: '下移', disableQueue: '关闭排队', enableQueue: '开启排队',
+  queuedMessages: '排队中的消息', queueMessage: '加入队列', steerNow: '立即补充', editMessage: '编辑消息', dragToReorder: '拖拽调整顺序', moveUp: '上移', moveDown: '下移', disableQueue: '关闭排队', enableQueue: '开启排队',
   followUp: '等当前工作完成', steer: '应用到当前工作', waiting: '等待应用', applying: '正在应用', applied: '已应用', clearPending: '清除待处理输入',
   computer: '当前电脑', model: '模型', reasoning: '推理', context: '上下文使用量', compact: '压缩上下文', export: '导出 Rollout', fork: '从这里创建分支',
   contextNotReported: '模型尚未返回用量。',

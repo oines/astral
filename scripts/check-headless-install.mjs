@@ -366,6 +366,7 @@ async function cleanup() {
 export async function prepareHostMigrationFixture(data) {
   await command('python3', ['-c', `import pathlib,sqlite3,sys
 with sqlite3.connect(pathlib.Path(sys.argv[1])/'astral.db') as db:
+    db.execute('DROP TABLE IF EXISTS auxiliary_usage')
     db.execute('DROP TABLE goose_db_version')
     db.execute('PRAGMA user_version=3')
 `, data])

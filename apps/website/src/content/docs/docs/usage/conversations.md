@@ -14,6 +14,8 @@ You can send messages while a Bot is still working:
 
 While the Bot works, the activity line shows live progress and settles into an action summary once done. Expand any step to inspect commands, output, image previews, and chat sends. To configure the model generating those summaries, see [Activity summary model](/docs/usage/bots/#group-participation-and-activity-summary-models).
 
+The ↓ count shows output tokens for the current run in the main session. The ≈ symbol marks an estimate. While a command is running, the timer can keep moving even if the token count stays still. Open **Context usage** in the composer to check remaining context space, or **Settings → Model usage** to compare Bots and models.
+
 Clicking **Stop** halts the active run, but already modified files or sent external messages are not rolled back. When a session shows **Continue**, you can resume directly or add a clarifying message first.
 
 ## Subagents

@@ -4933,6 +4933,25 @@
         ],
         "type": "object"
       },
+      "astral_internal_harness_RunProgress": {
+        "properties": {
+          "estimated": {
+            "type": "boolean"
+          },
+          "output_tokens": {
+            "type": "integer"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "started_at",
+          "output_tokens"
+        ],
+        "type": "object"
+      },
       "astral_internal_harness_SessionSummary": {
         "properties": {
           "agent_id": {
@@ -5139,6 +5158,9 @@
           },
           "run_id": {
             "type": "string"
+          },
+          "run_progress": {
+            "$ref": "#/components/schemas/astral_internal_harness_RunProgress"
           },
           "selection": {
             "$ref": "#/components/schemas/astral_core_ModelSelection"
@@ -6756,6 +6778,235 @@
           "updated",
           "removed",
           "unchanged"
+        ],
+        "type": "object"
+      },
+      "astral_internal_modelusage_Bucket": {
+        "properties": {
+          "cache_known_input_tokens": {
+            "description": "Input tokens from attempts with a known cache-read count, including explicit zero.",
+            "type": "integer"
+          },
+          "cached_input_tokens": {
+            "type": "integer"
+          },
+          "day": {
+            "type": "string"
+          },
+          "estimated_cost": {
+            "description": "Current configured price for all reported input and output, without cache discounts. No currency conversion or billing data.",
+            "type": "number"
+          },
+          "input_tokens": {
+            "type": "integer"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "output_tokens": {
+            "type": "integer"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "purpose": {
+            "description": "Request purpose. Omitted for ordinary generation.",
+            "type": "string"
+          },
+          "reported_requests": {
+            "description": "Attempts reporting both input and output token counts.",
+            "type": "integer"
+          },
+          "requests": {
+            "type": "integer"
+          },
+          "session_id": {
+            "description": "Executing session. Empty for system requests such as model verification.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "day",
+          "session_id",
+          "profile_id",
+          "requests",
+          "reported_requests",
+          "input_tokens",
+          "output_tokens",
+          "cached_input_tokens",
+          "cache_known_input_tokens"
+        ],
+        "type": "object"
+      },
+      "astral_internal_modelusage_Counts": {
+        "properties": {
+          "cache_known_input_tokens": {
+            "description": "Input tokens from attempts with a known cache-read count, including explicit zero.",
+            "type": "integer"
+          },
+          "cached_input_tokens": {
+            "type": "integer"
+          },
+          "input_tokens": {
+            "type": "integer"
+          },
+          "output_tokens": {
+            "type": "integer"
+          },
+          "reported_requests": {
+            "description": "Attempts reporting both input and output token counts.",
+            "type": "integer"
+          },
+          "requests": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requests",
+          "reported_requests",
+          "input_tokens",
+          "output_tokens",
+          "cached_input_tokens",
+          "cache_known_input_tokens"
+        ],
+        "type": "object"
+      },
+      "astral_internal_modelusage_Overview": {
+        "properties": {
+          "buckets": {
+            "items": {
+              "$ref": "#/components/schemas/astral_internal_modelusage_Bucket"
+            },
+            "type": "array"
+          },
+          "days": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "partial": {
+            "description": "Some attempt history could not be read.",
+            "type": "boolean"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/astral_internal_modelusage_Session"
+            },
+            "type": "array"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "today_hours": {
+            "description": "All sessions and models today by local start hour (0–23). A repeated hour is combined and a skipped hour stays zero.",
+            "items": {
+              "$ref": "#/components/schemas/astral_internal_modelusage_Counts"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "timezone",
+          "days",
+          "today_hours",
+          "sessions",
+          "buckets",
+          "partial"
+        ],
+        "type": "object"
+      },
+      "astral_internal_modelusage_Page": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/astral_internal_modelusage_Request"
+            },
+            "type": "array"
+          },
+          "next": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "astral_internal_modelusage_Request": {
+        "properties": {
+          "cached_input_tokens": {
+            "type": "integer"
+          },
+          "entry_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "input_tokens": {
+            "type": "integer"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "output_tokens": {
+            "type": "integer"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "reported": {
+            "description": "Both input and output counts are known.",
+            "type": "boolean"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "started_at",
+          "profile_id",
+          "purpose",
+          "status",
+          "reported"
+        ],
+        "type": "object"
+      },
+      "astral_internal_modelusage_Session": {
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "root_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "root_id",
+          "agent_id",
+          "title"
         ],
         "type": "object"
       },
@@ -17159,6 +17410,117 @@
         ]
       }
     },
+    "/api/v1/sessions/{id}/usage": {
+      "get": {
+        "operationId": "getSessionUsage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Calendar days including today in the Server's configured timezone (7, 14 or 30). Defaults to 30.",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional YYYY-MM-DD within the requested range.",
+            "in": "query",
+            "name": "day",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Original model ID. Pass an empty string to select unknown values.",
+            "in": "query",
+            "name": "model_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Original provider ID. Pass an empty string to select unknown values.",
+            "in": "query",
+            "name": "provider_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_modelusage_Page"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "desktop": []
+          },
+          {
+            "webSessionHTTP": []
+          },
+          {
+            "webSessionHTTPS": []
+          }
+        ],
+        "tags": [
+          "Usage"
+        ]
+      }
+    },
     "/api/v1/settings/network": {
       "get": {
         "operationId": "getNetworkSettings",
@@ -17758,6 +18120,58 @@
         ],
         "tags": [
           "System"
+        ]
+      }
+    },
+    "/api/v1/usage/models": {
+      "get": {
+        "operationId": "getModelUsage",
+        "parameters": [
+          {
+            "description": "Calendar days including today in the Server's configured timezone (7, 14 or 30). Defaults to 30.",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_modelusage_Overview"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "desktop": []
+          },
+          {
+            "webSessionHTTP": []
+          },
+          {
+            "webSessionHTTPS": []
+          }
+        ],
+        "tags": [
+          "Usage"
         ]
       }
     },

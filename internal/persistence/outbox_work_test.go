@@ -79,7 +79,7 @@ func TestOutboxWorkExcludesAcceptedWithoutSchemaOrReadWrites(t *testing.T) {
 		t.Fatalf("read wrote WAL: %v %v", wal, err)
 	}
 	var version, indexes int
-	if err = s.writeDB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
+	if err = s.writeDB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != FormatVersion {
 		t.Fatalf("format=%d err=%v", version, err)
 	}
 	if err = s.writeDB.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='index' AND name LIKE 'outbox_dispatch_%'").Scan(&indexes); err != nil || indexes != 0 {

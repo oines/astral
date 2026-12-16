@@ -8,7 +8,6 @@ import (
 	"time"
 
 	core "github.com/oines/astral-core"
-	"github.com/oines/astral-core/models/provider"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/modelbridge"
 	"github.com/oines/astral/internal/persistence"
@@ -110,7 +109,7 @@ func (r *runtime) maybeGenerateSessionTitle(userQuery string) {
 	s.notify(r.id)
 	r.titleCancel, r.titleDone = cancel, make(chan struct{})
 	done := r.titleDone
-	selected, resolveErr := r.service.Models.ResolveSelection(modelbridge.WithSessionID(ctx, r.id), r.core.Load().Configuration().Selection)
+	selected, resolveErr := r.service.Models.ResolveAuxiliary(modelbridge.WithSessionID(ctx, r.id), r.core.Load().Configuration().Selection)
 	if resolveErr != nil {
 		finish()
 		close(done)
@@ -151,10 +150,9 @@ func (r *runtime) maybeGenerateSessionTitle(userQuery string) {
 	}()
 }
 
-func (r *runtime) generateSessionTitle(ctx context.Context, selected core.ResolvedModel, userQuery string) string {
+func (r *runtime) generateSessionTitle(ctx context.Context, selected modelbridge.AuxiliaryModel, userQuery string) string {
 	ctx = modelbridge.WithSessionID(ctx, r.id)
-	model := selected.Model
-	spec := model.Spec()
+	spec := selected.Model.Spec()
 	outputTokens := min(titleGenerateMaxTokens, spec.MaxOutputTokens)
 	input := boundTitleInput(userQuery, spec, outputTokens)
 	if input == "" || outputTokens <= 0 {
@@ -165,11 +163,12 @@ func (r *runtime) generateSessionTitle(ctx context.Context, selected core.Resolv
 	options.ResponseFormat, options.Stop = nil, nil
 	// A separate model call has no tools, environment, history or Core rollout.
 	// Use the exact model selected at acceptance, without Core's retry loop.
-	reply, err := provider.Call(ctx, model, core.Request{
+	call := modelbridge.AuxiliaryCall{Purpose: modelbridge.PurposeTitle, SessionID: r.id, AgentID: r.agentID}
+	reply, err := r.service.Models.CallAuxiliary(ctx, call, selected, core.Request{
 		ModelID: spec.ID, ModelRevision: spec.Revision,
 		Messages:        []core.Message{core.User(titleGenerationPrompt + input)},
 		MaxOutputTokens: outputTokens, Options: options,
-	}, func(core.ModelEvent) {})
+	})
 	if err != nil || reply.Message.IsError || reply.Message.FinishReason != core.FinishStop {
 		return ""
 	}

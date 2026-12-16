@@ -29,6 +29,11 @@ var (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
+// Fresh databases use the same table and index definitions as step 7.
+//
+//go:embed migrations/00007_auxiliary_usage.sql
+var auxiliaryUsageSchema string
+
 // MigrationStatus describes the durable Host format, rather than an application
 // release number. NeedsMigration also covers adopting the format-3 baseline
 // into Goose's ledger without changing the data format.
@@ -300,7 +305,15 @@ func inspectMigration(ctx context.Context, db *sql.DB, plan migrationPlan) (Migr
 	if err != nil {
 		return status, err
 	}
-	for _, table := range []string{"documents", "versions", "secrets", "observations", "deliveries", "operations", "outbox_keys"} {
+	status.Current = format
+	if format < BaselineVersion || format > plan.target {
+		return status, fmt.Errorf("host format %d cannot migrate to %d: %w", format, plan.target, errMigrationFormat)
+	}
+	tables := []string{"documents", "versions", "secrets", "observations", "deliveries", "operations", "outbox_keys"}
+	if format >= 7 {
+		tables = append(tables, "auxiliary_usage")
+	}
+	for _, table := range tables {
 		var count int
 		if err = db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=?", table).Scan(&count); err != nil {
 			return status, err
@@ -308,10 +321,6 @@ func inspectMigration(ctx context.Context, db *sql.DB, plan migrationPlan) (Migr
 		if count != 1 {
 			return status, fmt.Errorf("host schema is missing %s: %w", table, errMigrationFormat)
 		}
-	}
-	status.Current = format
-	if format < BaselineVersion || format > plan.target {
-		return status, fmt.Errorf("host format %d cannot migrate to %d: %w", format, plan.target, errMigrationFormat)
 	}
 	var hasLedger bool
 	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)", goose.DefaultTablename).Scan(&hasLedger); err != nil {

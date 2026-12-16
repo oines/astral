@@ -8,6 +8,7 @@ import { toolPresentation } from '../lib/tool-presentation'
 import { useAppStore } from '../stores/app'
 import Markdown from './Markdown.vue'
 import ProcessStep from './ProcessStep.vue'
+import RunProgress from './RunProgress.vue'
 import ToolCall from './ToolCall.vue'
 
 const props = defineProps<{ items: ProcessItem[]; sessionID: string; state: SessionState; active?: boolean; status?: string }>()
@@ -31,20 +32,29 @@ const singleReasoning = computed(() => props.items.length === 1 && props.items[0
 const directSingleTool = computed(() => {
   if (props.status || props.items.length !== 1 || props.items[0]?.kind !== 'tool') return undefined
   const only = props.items[0]
-  if (props.active && !isSyncRunning(only) && !isBackgroundRunning(only)) return undefined
+  if (props.active && !isSyncRunning(only) && (!isBackgroundRunning(only) || props.state.view?.attempt?.state === 'running')) return undefined
   return only
 })
 
 const display = computed(() => {
   if (props.status) return { key: `status:${props.status}`, label: props.status, target: '' }
   if (props.active) {
+    if (props.state.view?.approvals?.length) return { key: 'approval', label: t('approval'), target: '' }
+    if (runningTools.value.length && runningTools.value.every(item => item.entry.tool?.invocation.call.name === 'exec_command')) {
+      return { key: 'waiting-command', label: t('waitingCommand'), target: '' }
+    }
     const summary = props.state.activityStatus
     if (summary?.text) {
       const label = summary.source === 'rule' ? t(`activityRule.${summary.text}`) : summary.text
       return { key: `activity:${label}`, label, target: '' }
     }
   }
-  const latest = props.active ? props.items.at(-1) : runningTools.value.at(-1)
+  const latest = runningTools.value.at(-1) ?? (props.active ? props.items.at(-1) : undefined)
+  const attempt = props.state.view?.attempt
+  if (props.active && attempt?.state === 'running' && !runningTools.value.length && (latest?.kind !== 'reasoning' || !latest.streaming)) {
+    const key = props.state.previews[attempt.attempt_id] ? 'modelResponding' : 'waitingModel'
+    return { key, label: t(key), target: '' }
+  }
   if ((props.active || runningTools.value.length) && latest?.kind === 'tool') {
     const info = toolPresentation(latest.entry, latest.entry.tool?.invocation.call.name === 'switch_computer' ? app.computers : undefined)
     return { key: latest.key, label: info.label ? t(info.label) : info.name, target: info.target }
@@ -56,7 +66,7 @@ const display = computed(() => {
     const line = end ? latest.text.slice(Math.max(start, latest.text.search(/\S/)), end) : ''
     return { key: latest.key, label: line.replace(/^\s*(?:#{1,6}\s+|[-*]\s+)/, '').replace(/[*`]/g, ''), target: '' }
   }
-  if (!props.items.length) return { key: 'waiting', label: '', target: '' }
+  if (!props.items.length) return { key: 'waiting', label: t('working'), target: '' }
   const names = toolItems.value.map(item => item.entry.tool!.invocation.call.name)
   const summary = names.length
     ? t(names.every(name => name === 'exec_command') ? 'commandsSummary' : names.every(name => name === 'read_file' || name === 'read') ? 'filesReadSummary' : 'executionSummary', { count: names.length })
@@ -82,7 +92,14 @@ function toggle() { emit('expand'); open.value = !open.value }
       :live="state.tools[directSingleTool.entry.tool!.invocation.execution_id]"
       :process="state.processes?.[directSingleTool.entry.tool!.invocation.execution_id]"
       @expand="emit('expand')"
-    />
+    >
+      <template #progress>
+        <RunProgress
+          v-if="active && state.view?.run_progress"
+          :state="state"
+        />
+      </template>
+    </ToolCall>
     <template v-else>
       <button
         type="button"
@@ -110,6 +127,10 @@ function toggle() { emit('expand'); open.value = !open.value }
             >{{ display.target }}</span></span>
           </Transition>
         </span>
+        <RunProgress
+          v-if="active && state.view?.run_progress"
+          :state="state"
+        />
         <ChevronRight
           v-if="items.length"
           class="disclosure-chevron"

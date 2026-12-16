@@ -34,6 +34,7 @@ type View struct {
 	Approvals              []sessions.PendingApproval `json:"approvals"`
 	Unresolved             []sessions.ToolRecord      `json:"unresolved"`
 	ContextUsage           *ContextUsage              `json:"context_usage,omitempty"`
+	RunProgress            *RunProgress               `json:"run_progress,omitempty"`
 	ModelAvailable         bool                       `json:"model_available"`
 	ModelUnavailableReason string                     `json:"model_unavailable_reason,omitempty"`
 	ModelFallbackActive    bool                       `json:"model_fallback_active"`
@@ -131,6 +132,9 @@ func (s *Service) View(ctx context.Context, id string) (View, error) {
 	}
 	if snapshot.Running {
 		view.Status, view.RunID, view.Error = "running", snapshot.RunID, ""
+		if p := r.runProgress.Load(); p != nil && p.runID == snapshot.RunID && p.version <= state.Version {
+			view.RunProgress = p
+		}
 	}
 	if snapshot.Maintenance {
 		view.Status = "compacting"
@@ -169,11 +173,9 @@ func (s *Service) View(ctx context.Context, id string) (View, error) {
 		view.Status, view.Error, view.CanContinue = "running", "", false
 	}
 	for _, input := range pending {
-		var metadata messages.Metadata
-		if input.Message != nil {
-			_ = json.Unmarshal(input.Message.Metadata, &metadata)
+		if metadata, ok := pendingOwnerMetadata(input); ok {
+			view.Pending = append(view.Pending, PendingInput{ID: input.ID, Kind: string(input.Kind), Metadata: metadata})
 		}
-		view.Pending = append(view.Pending, PendingInput{ID: input.ID, Kind: string(input.Kind), Metadata: metadata})
 	}
 	return view, nil
 }
