@@ -12,7 +12,7 @@ import UsageSources from './UsageSources.vue'
 const app = useAppStore()
 const { t } = useI18n()
 const range = ref('30')
-const { data, loading, error, load } = useUsageOverview(() => app.timezone, range)
+const { data, loading, error, load } = useUsageOverview(() => app.timezone)
 const waiting = useDelayedPending(loading)
 const periods = computed(() => [
   { value: '1', label: t('usageToday') },

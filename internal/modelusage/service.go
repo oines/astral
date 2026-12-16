@@ -117,18 +117,6 @@ func (s *Service) directory(ctx context.Context) (map[string]domain.Session, err
 	return sessions, err
 }
 
-func rootOf(sessions map[string]domain.Session, item domain.Session) string {
-	// A Fork's ParentSessionID is deliberately not a delegation relationship.
-	for depth := 0; item.SubagentParentID != ""; depth++ {
-		parent, ok := sessions[item.SubagentParentID]
-		if !ok || parent.AgentID != item.AgentID || depth >= len(sessions) {
-			return ""
-		}
-		item = parent
-	}
-	return item.ID
-}
-
 type catalog map[string]modelbridge.UsageProfile
 
 func (c catalog) profile(ctx context.Context, store *persistence.Store, ref string) modelbridge.UsageProfile {
@@ -140,9 +128,9 @@ func (c catalog) profile(ctx context.Context, store *persistence.Store, ref stri
 	return p
 }
 
-// A cached rollup stores only compact counts. Prices and Session names always
-// come from the current request. No background scanner or execution hook.
-const maxCachedBuckets = 16_384
+type bucketKey struct {
+	day, agentID, profileID, modelID, providerID string
+}
 
 func (s *Service) Overview(ctx context.Context, days int) (Overview, error) {
 	select {
@@ -160,27 +148,31 @@ func (s *Service) Overview(ctx context.Context, days int) (Overview, error) {
 		return Overview{}, err
 	}
 	result := Overview{
-		Timezone: period.start.Location().String(), NextDayAt: period.end, Days: make([]string, days),
-		TodayHours: make([]Counts, 24), Sessions: []Session{}, Buckets: []Bucket{},
+		Timezone: period.start.Location().String(), Days: make([]string, days),
+		TodayHours: make([]Counts, 24), Buckets: []Bucket{},
 	}
 	for i := range result.Days {
 		result.Days[i] = period.firstDate.AddDate(0, 0, i).Format(time.DateOnly)
 	}
+	today := result.Days[days-1]
 	if s.window != period {
 		s.cached = nil
 	}
 	next := map[string]rollup{}
-	available := maxCachedBuckets
 	profiles := catalog{}
-	included := map[string]bool{}
-	include := func(id, root string) {
-		if !included[id] {
-			record := records[id]
-			result.Sessions = append(result.Sessions, Session{ID: id, RootID: root, AgentID: record.AgentID, Title: record.Title})
-			included[id] = true
+	indices := map[bucketKey]int{}
+	addBucket := func(k bucketKey, counts Counts) {
+		if ix, ok := indices[k]; ok {
+			result.Buckets[ix].merge(counts)
+			return
 		}
+		indices[k] = len(result.Buckets)
+		result.Buckets = append(result.Buckets, Bucket{
+			Day: k.day, AgentID: k.agentID, ProfileID: k.profileID,
+			ModelID: k.modelID, ProviderID: k.providerID, Counts: counts,
+		})
 	}
-	if err := s.appendAuxiliary(ctx, period, records, &result, include); err != nil {
+	if err := s.appendAuxiliary(ctx, period, records, today, &result, addBucket); err != nil {
 		if ctx.Err() != nil {
 			return Overview{}, ctx.Err()
 		}
@@ -190,13 +182,8 @@ func (s *Service) Overview(ctx context.Context, days int) (Overview, error) {
 		if err := ctx.Err(); err != nil {
 			return Overview{}, err
 		}
-		root := rootOf(records, record)
-		if root == "" {
-			result.Partial = true
-			continue
-		}
 		old := s.cached[id]
-		row, err := s.aggregate(ctx, period, result.Days[days-1], id, old)
+		row, err := s.aggregate(ctx, period, today, id, old)
 		if err != nil {
 			// A freshly created Host session can have no Core data yet.
 			if !errors.Is(err, core.ErrNotFound) {
@@ -207,26 +194,30 @@ func (s *Service) Overview(ctx context.Context, days int) (Overview, error) {
 		if len(row.counts) == 0 {
 			continue
 		}
-		include(root, root)
-		include(id, root)
-		for _, h := range row.hours {
-			result.TodayHours[h.hour].merge(h.Counts)
+		if row.hours != nil {
+			for hour := range row.hours {
+				result.TodayHours[hour].merge(row.hours[hour])
+			}
 		}
-		result.Buckets = row.appendBuckets(ctx, s.store, profiles, id, result.Buckets)
+		for k, counts := range row.counts {
+			p := profiles.profile(ctx, s.store, k.ref)
+			addBucket(bucketKey{
+				day: k.day, agentID: record.AgentID,
+				profileID: p.ProfileID, modelID: p.ModelID, providerID: p.ProviderID,
+			}, counts)
+		}
 		if row.head == "" {
 			// The latest attempt is still mutable. Keep the last settled prefix.
 			row = old
 		}
-		if cost := len(row.counts) + len(row.hours); cost > 0 && cost <= available {
+		if len(row.counts) > 0 {
 			next[id] = row
-			available -= cost
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return Overview{}, err
 	}
 	s.cached, s.window = next, period
-	slices.SortFunc(result.Sessions, compareSession)
 	slices.SortFunc(result.Buckets, compareBucket)
 	return result, nil
 }

@@ -38,15 +38,12 @@ function sorted(rows: Map<string, UsageTotal>) {
   return Array.from(rows.values()).sort((a, b) => b.tokens - a.tokens || a.id.localeCompare(b.id))
 }
 
-// A model verification has no session. Keep its empty owner separate from
-// the Bot that owns a chat and all its subagent calls.
+// A model verification has no Bot owner. Keep its empty agent_id separate from
+// the Bots that own chats and their subagent or auxiliary calls.
 export function summarizeUsage(data: UsageOverview, days: number) {
-  const owners = new Map<string, string>()
-  for (const session of data.sessions) owners.set(session.id, session.agent_id)
   const bots = new Map<string, UsageTotal>()
   const models = new Map<string, UsageTotal>()
   const profiles = new Map<string, Profile>()
-  const recent = new Map<string, { profile: Profile; row: UsageTotal }>()
   const dates = new Map(data.days.slice(-days).map(day => [day, usageTotal(day)]))
   const total = usageTotal('')
   for (const bucket of data.buckets) {
@@ -54,16 +51,11 @@ export function summarizeUsage(data: UsageOverview, days: number) {
     if (!day) continue
     add(total, bucket)
     add(day, bucket)
-    add(group(bots, owners.get(bucket.session_id) ?? ''), bucket)
-    let ref = recent.get(bucket.profile_id)
-    if (!ref || ref.profile.model_id !== bucket.model_id || ref.profile.provider_id !== bucket.provider_id) {
-      const { profile_id, model_id, provider_id } = bucket
-      const key = JSON.stringify([profile_id, model_id, provider_id])
-      ref = { profile: { profile_id, model_id, provider_id }, row: group(models, key) }
-      recent.set(profile_id, ref)
-      profiles.set(key, ref.profile)
-    }
-    add(ref.row, bucket)
+    add(group(bots, bucket.agent_id), bucket)
+    const { profile_id, model_id, provider_id } = bucket
+    const key = JSON.stringify([profile_id, model_id, provider_id])
+    if (!profiles.has(key)) profiles.set(key, { profile_id, model_id, provider_id })
+    add(group(models, key), bucket)
   }
   const points = days === 1 ? data.today_hours.map((counts, hour) => {
     const row = usageTotal(String(hour).padStart(2, '0') + ':00')

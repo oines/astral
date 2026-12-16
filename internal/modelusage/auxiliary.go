@@ -31,13 +31,7 @@ func (r Recorder) Record(_ context.Context, u modelbridge.AuxiliaryUsage) error 
 
 // A Probe can finish without advancing the Core attempt cursor. Merge into
 // the response, never into the cached Core rollup.
-func (s *Service) appendAuxiliary(ctx context.Context, period window, sessions map[string]domain.Session, out *Overview, include func(id, root string)) error {
-	type daily struct {
-		day string
-		persistence.AuxiliarySource
-	}
-	indices := make(map[daily]int)
-	today := out.Days[len(out.Days)-1]
+func (s *Service) appendAuxiliary(ctx context.Context, period window, sessions map[string]domain.Session, today string, out *Overview, addBucket func(bucketKey, Counts)) error {
 	return s.store.ScanAuxiliaryUsage(ctx, period.start, period.end, func(start time.Time, record persistence.AuxiliarySource, raw domain.TokenCounts) {
 		counts := Counts(raw)
 		if record.SessionID != "" {
@@ -45,25 +39,15 @@ func (s *Service) appendAuxiliary(ctx context.Context, period window, sessions m
 			if !ok || session.AgentID != record.AgentID {
 				return
 			}
-			root := rootOf(sessions, session)
-			if root == "" {
-				out.Partial = true
-				return
-			}
-			include(root, root)
-			include(record.SessionID, root)
 		}
 		local := start.In(period.start.Location())
-		k := daily{local.Format(time.DateOnly), record}
-		if k.day == today {
+		day := local.Format(time.DateOnly)
+		if day == today {
 			out.TodayHours[local.Hour()].merge(counts)
 		}
-		if index, ok := indices[k]; ok {
-			out.Buckets[index].merge(counts)
-		} else {
-			indices[k] = len(out.Buckets)
-			out.Buckets = append(out.Buckets, Bucket{Day: k.day, SessionID: record.SessionID, Purpose: record.Purpose,
-				ProfileID: record.ProfileID, ModelID: record.ModelID, ProviderID: record.ProviderID, Counts: counts})
-		}
+		addBucket(bucketKey{
+			day: day, agentID: record.AgentID,
+			profileID: record.ProfileID, modelID: record.ModelID, providerID: record.ProviderID,
+		}, counts)
 	})
 }

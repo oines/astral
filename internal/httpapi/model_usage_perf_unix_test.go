@@ -27,13 +27,11 @@ func TestModelUsageResources(t *testing.T) {
 	}
 	p := testkit.New(t, 0, func(context.Context, int, map[string]any) any { return testkit.Text("done") })
 	const sessions, turns = 32, 64
-	var target string
 	for index := range sessions {
 		record, err := p.Harness.CreateSession(p.Context, p.Agent.ID, fmt.Sprintf("Usage %d", index))
 		if err != nil {
 			t.Fatal(err)
 		}
-		target = record.ID
 		for n := range turns {
 			if _, err := p.Harness.Submit(p.Context, record.ID, harness.InputRequest{ID: fmt.Sprintf("input-%d-%d", index, n), Text: "Count tokens"}); err != nil {
 				t.Fatal(err)
@@ -55,7 +53,7 @@ func TestModelUsageResources(t *testing.T) {
 			server.Close()
 		}
 	}()
-	for i := range 20 {
+	for i := range 15 {
 		label, path := "warm", "/api/v1/usage/models?days=30"
 		if i < 5 {
 			label = "cold"
@@ -63,27 +61,19 @@ func TestModelUsageResources(t *testing.T) {
 				server.Close()
 			}
 			server = httptest.NewServer(New(Config{Harness: p.Harness, Auth: authentication}))
-		} else if i >= 15 {
-			label, path = "timeline", "/api/v1/sessions/"+target+"/usage?days=30&limit=50"
 		}
 		var overview modelusage.Overview
-		var timeline modelusage.Page
-		var result any = &overview
-		if label == "timeline" {
-			result = &timeline
-		}
 		runtime.GC()
 		start := perf.Read()
 		response := request(t, p.Context, server, http.MethodGet, path, nil, true)
-		err := json.NewDecoder(response.Body).Decode(result)
+		err := json.NewDecoder(response.Body).Decode(&overview)
 		response.Body.Close()
 		end := perf.Read()
 		var count int64
 		for _, b := range overview.Buckets {
 			count += b.Requests
 		}
-		if err != nil || response.StatusCode != http.StatusOK || overview.Partial ||
-			(label != "timeline" && count != sessions*turns) || (label == "timeline" && (len(timeline.Items) != 50 || timeline.Next == "")) {
+		if err != nil || response.StatusCode != http.StatusOK || overview.Partial || count != sessions*turns {
 			t.Fatalf("HTTP %d: count %d, partial %v, err %v", response.StatusCode, count, overview.Partial, err)
 		}
 		runtime.GC()

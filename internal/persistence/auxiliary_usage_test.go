@@ -40,8 +40,8 @@ func TestUsageWriterBoundsBacklogAndCoalescesWhileSQLiteIsBusy(t *testing.T) {
 				return err
 			}
 		}
-		if err := send(maxUsageKeys); !errors.Is(err, errUsageIncomplete) {
-			t.Errorf("expected a full queue, got %v", err)
+		if err := send(maxUsageKeys); err == nil {
+			t.Errorf("expected a full queue error")
 		}
 		for range 300 {
 			if err := send(0); err != nil {
@@ -62,7 +62,7 @@ func TestUsageWriterBoundsBacklogAndCoalescesWhileSQLiteIsBusy(t *testing.T) {
 	var total domain.TokenCounts
 	err = store.ScanAuxiliaryUsage(ctx, slot, slot.Add(time.Hour), func(_ time.Time, _ AuxiliarySource, c domain.TokenCounts) { groups++; total.Merge(c) })
 	n := int64(maxUsageKeys + 301)
-	if !errors.Is(err, errUsageIncomplete) || groups != maxUsageKeys+1 || total.Requests != n || total.ReportedRequests != n || total.InputTokens != 10*n || total.CachedInputTokens != 3*n || total.CacheKnownInputTokens != 10*n {
+	if err != nil || groups != maxUsageKeys+1 || total.Requests != n || total.ReportedRequests != n || total.InputTokens != 10*n || total.CachedInputTokens != 3*n || total.CacheKnownInputTokens != 10*n {
 		t.Fatalf("unexpected persisted totals: groups=%d counts=%+v err=%v", groups, total, err)
 	}
 	if err := store.ScanAuxiliaryUsage(ctx, slot.Add(time.Hour), slot.AddDate(0, 0, 1), func(time.Time, AuxiliarySource, domain.TokenCounts) { t.Error("outside interval") }); err != nil {

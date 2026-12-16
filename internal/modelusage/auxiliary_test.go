@@ -31,7 +31,7 @@ func TestAuxiliaryIndependentOfCoreCacheAndHistory(t *testing.T) {
 	read := func(s *Service) Overview {
 		t.Helper()
 		data, err := s.Overview(ctx, 7)
-		if err != nil || data.Partial || len(data.Sessions) != 2 || data.Sessions[0].RootID != "root" {
+		if err != nil || data.Partial {
 			t.Fatalf("overview %+v %v", data, err)
 		}
 		return data
@@ -70,7 +70,7 @@ func TestAuxiliaryIndependentOfCoreCacheAndHistory(t *testing.T) {
 	}
 	got := read(s)
 	want := Counts{Requests: 8, ReportedRequests: 6, InputTokens: 220, OutputTokens: 24, CachedInputTokens: 116, CacheKnownInputTokens: 160}
-	if got.TodayHours[2] != want || len(got.Buckets) != 4 {
+	if got.TodayHours[2] != want || len(got.Buckets) != 3 {
 		t.Fatalf("wrong totals %+v", got)
 	}
 	var sum Counts
@@ -82,10 +82,6 @@ func TestAuxiliaryIndependentOfCoreCacheAndHistory(t *testing.T) {
 	}
 	if !reflect.DeepEqual(read(s), got) || !reflect.DeepEqual(read(restartAtFixtureClock(s)), got) {
 		t.Fatal("cached or cold reload double counted or dropped usage")
-	}
-	page, err := s.Timeline(ctx, "chat", Query{Days: 7, Limit: 20})
-	if err != nil || len(page.Items) != 2 {
-		t.Fatalf("auxiliary records leaked into execution history: %+v %v", page, err)
 	}
 }
 
@@ -121,7 +117,7 @@ func TestAuxiliaryAttributionAndErasure(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, err := s.Overview(ctx, 7)
-	if err != nil || first.Partial || len(first.Buckets) != 2 || first.Buckets[0].SessionID != "" || len(first.Sessions) != 1 || first.TodayHours[2].Requests != 2 {
+	if err != nil || first.Partial || len(first.Buckets) != 2 || first.Buckets[0].AgentID != "" || first.Buckets[1].AgentID != "bot" || first.TodayHours[2].Requests != 2 {
 		t.Fatalf("overview %+v %v", first, err)
 	}
 	err = s.store.Update(ctx, func(tx *persistence.Tx) error {
@@ -142,7 +138,7 @@ func TestAuxiliaryAttributionAndErasure(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := s.Overview(ctx, 7)
-	if err != nil || len(got.Sessions) != 0 || len(got.Buckets) != 1 || got.Buckets[0].SessionID != "" || got.TodayHours[2].Requests != 1 {
+	if err != nil || len(got.Buckets) != 1 || got.Buckets[0].AgentID != "" || got.TodayHours[2].Requests != 1 {
 		t.Fatalf("erasure %+v %v", got, err)
 	}
 	var rows int
@@ -223,7 +219,7 @@ func TestAuxiliaryArchivedUsageSurvivesUntilBotPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := s.Overview(ctx, 7)
-	if err != nil || len(data.Buckets) != 1 || data.Buckets[0].SessionID != "" || data.TodayHours[2].Requests != 1 {
+	if err != nil || len(data.Buckets) != 1 || data.Buckets[0].AgentID != "" || data.TodayHours[2].Requests != 1 {
 		t.Fatalf("expected only the system usage: %+v %v", data, err)
 	}
 }

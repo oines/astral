@@ -16,8 +16,6 @@ type AuxiliarySource struct {
 	AgentID, SessionID, ProfileID, ProviderID, ModelID, Purpose string
 }
 
-// There is at most one batch in SQLite and one accepting new counters.
-// Repeated calls for the same source and time slot take one map entry.
 const maxUsageKeys = 256
 
 type usageKey struct {
@@ -25,22 +23,16 @@ type usageKey struct {
 	src  AuxiliarySource
 }
 
-type usageBatch struct {
-	counts map[usageKey]domain.TokenCounts
-	done   chan struct{}
-}
-
 type usageWriter struct {
-	mu               sync.Mutex
-	writing, pending *usageBatch
-	closed           bool
-	lastLoss         int64
+	mu      sync.Mutex
+	running bool
+	closed  bool
+	pending map[usageKey]domain.TokenCounts
+	waiters []chan struct{}
 }
-
-var errUsageIncomplete = errors.New("some auxiliary usage was not recorded")
 
 // QueueAuxiliaryUsage never waits for the Host write connection. The worker
-// holds the mutex only to swap batches, never across I/O.
+// holds the mutex only to swap pending counters, never across I/O.
 func (s *Store) QueueAuxiliaryUsage(slot time.Time, src AuxiliarySource, counts domain.TokenCounts) error {
 	w := &s.usage
 	w.mu.Lock()
@@ -50,34 +42,33 @@ func (s *Store) QueueAuxiliaryUsage(slot time.Time, src AuxiliarySource, counts 
 	}
 	k := usageKey{slot.Unix(), src}
 	if w.pending == nil {
-		w.pending = &usageBatch{counts: make(map[usageKey]domain.TokenCounts), done: make(chan struct{})}
-		if w.writing == nil {
-			// Coalesce a burst (including both verification calls) before
-			// starting a durable transaction. No timer remains when idle.
-			time.AfterFunc(5*time.Millisecond, s.drainUsage)
-		}
+		w.pending = make(map[usageKey]domain.TokenCounts)
 	}
-	c, exists := w.pending.counts[k]
-	if !exists && len(w.pending.counts) >= maxUsageKeys {
-		w.lastLoss = max(w.lastLoss, k.slot)
-		return errUsageIncomplete
+	c, exists := w.pending[k]
+	if !exists && len(w.pending) >= maxUsageKeys {
+		return errors.New("auxiliary usage queue is full")
 	}
 	c.Merge(counts)
-	w.pending.counts[k] = c
+	w.pending[k] = c
+	if !w.running {
+		w.running = true
+		go s.drainUsage()
+	}
 	return nil
 }
 
 func (s *Store) drainUsage() {
 	w := &s.usage
 	w.mu.Lock()
-	for w.pending != nil {
+	for len(w.pending) > 0 {
 		batch := w.pending
-		w.writing, w.pending = batch, nil
+		waiters := w.waiters
+		w.pending, w.waiters = nil, nil
 		w.mu.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		err := s.Update(ctx, func(tx *Tx) error {
-			for k, counts := range batch.counts {
+			for k, counts := range batch {
 				if err := tx.addAuxiliaryUsage(ctx, k.slot, k.src, counts); err != nil {
 					return err
 				}
@@ -86,52 +77,50 @@ func (s *Store) drainUsage() {
 		})
 		cancel()
 		if err != nil {
-			slog.Warn("failed to persist auxiliary usage", "groups", len(batch.counts))
+			slog.Warn("failed to persist auxiliary usage", "groups", len(batch), "error", err)
+		}
+		for _, ch := range waiters {
+			close(ch)
 		}
 		w.mu.Lock()
-		if err != nil {
-			for k := range batch.counts {
-				w.lastLoss = max(w.lastLoss, k.slot)
-			}
-		}
-		close(batch.done)
-		w.writing = nil
 	}
+	for _, ch := range w.waiters {
+		close(ch)
+	}
+	w.waiters = nil
+	w.running = false
 	w.mu.Unlock()
-}
-
-// Return the last accepted batch. Waiting on it includes all earlier writes
-// and is independent of any producers that arrive after this snapshot.
-func (w *usageWriter) last() *usageBatch {
-	if w.pending != nil {
-		return w.pending
-	}
-	return w.writing
 }
 
 func (w *usageWriter) close() {
 	w.mu.Lock()
 	w.closed = true
-	last := w.last()
-	w.mu.Unlock()
-	if last != nil {
-		<-last.done
+	if !w.running {
+		w.mu.Unlock()
+		return
 	}
+	done := make(chan struct{})
+	w.waiters = append(w.waiters, done)
+	w.mu.Unlock()
+	<-done
 }
 
 func (s *Store) FlushAuxiliaryUsage(ctx context.Context) error {
 	w := &s.usage
 	w.mu.Lock()
-	last := w.last()
-	w.mu.Unlock()
-	if last != nil {
-		select {
-		case <-last.done:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	if !w.running {
+		w.mu.Unlock()
+		return nil
 	}
-	return nil
+	done := make(chan struct{})
+	w.waiters = append(w.waiters, done)
+	w.mu.Unlock()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Check ownership in the same statement that increments the counters.
@@ -180,14 +169,5 @@ func (s *Store) ScanAuxiliaryUsage(ctx context.Context, start, end time.Time, vi
 		}
 		visit(time.Unix(slot, 0), src, c)
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	s.usage.mu.Lock()
-	loss := s.usage.lastLoss
-	s.usage.mu.Unlock()
-	if loss != 0 && loss >= start.Unix() && loss < end.Unix() {
-		return errUsageIncomplete
-	}
-	return nil
+	return rows.Err()
 }

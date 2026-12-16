@@ -52,7 +52,7 @@ func TestModelRecoveryDoesNotWaitForUsageWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := modelusage.New(f.store, f.coreStore, f.service.Timezone).Overview(f.ctx, 7)
-	if err != nil || data.Partial || len(data.Buckets) != 1 || data.Buckets[0].Requests != 1 || data.Buckets[0].ProfileID != target.ID || data.Buckets[0].Purpose != string(modelbridge.PurposeModelRecovery) {
+	if err != nil || data.Partial || len(data.Buckets) != 1 || data.Buckets[0].Requests != 1 || data.Buckets[0].AgentID != f.agent.ID || data.Buckets[0].ProfileID != target.ID {
 		t.Fatalf("expected one recorded probe after releasing the writer: %+v %v", data, err)
 	}
 }

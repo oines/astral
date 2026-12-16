@@ -2,7 +2,6 @@ package harness
 
 import (
 	"context"
-	"sync/atomic"
 
 	core "github.com/oines/astral-core"
 )
@@ -13,7 +12,6 @@ import (
 type subagentWakeStore struct {
 	core.Store
 	runtime *runtime
-	pending atomic.Pointer[pendingRunProgress]
 }
 
 type sizedRolloutReads interface {
@@ -22,35 +20,32 @@ type sizedRolloutReads interface {
 }
 
 type sizedSubagentWakeStore struct {
-	*subagentWakeStore
+	subagentWakeStore
 	sizedRolloutReads
 }
 
 func (r *runtime) sessionCoreStore() core.Store {
-	wrapped := &subagentWakeStore{Store: r.service.CoreStore, runtime: r}
+	wrapped := subagentWakeStore{Store: r.service.CoreStore, runtime: r}
 	if reads, ok := r.service.CoreStore.(sizedRolloutReads); ok {
 		return sizedSubagentWakeStore{subagentWakeStore: wrapped, sizedRolloutReads: reads}
 	}
 	return wrapped
 }
 
-func (s *subagentWakeStore) Commit(ctx context.Context, id string, commit core.Commit) (core.Receipt, error) {
+func (s subagentWakeStore) Commit(ctx context.Context, id string, commit core.Commit) (core.Receipt, error) {
 	receipt, err := s.Store.Commit(ctx, id, commit)
-	if s.runtime.subagent == nil && id == s.runtime.id {
-		s.trackRunProgress(commit, receipt, err)
-	}
 	if err == nil {
+		if s.runtime.subagent == nil && id == s.runtime.id {
+			s.runtime.recordRunProgress(commit.Entries, receipt.Version)
+		}
 		s.runtime.service.wakeSubagents(id)
 		s.runtime.service.wakeExternal(id)
 	}
 	return receipt, err
 }
 
-func (s *subagentWakeStore) LookupCommit(ctx context.Context, id, commitID string) (core.Receipt, error) {
+func (s subagentWakeStore) LookupCommit(ctx context.Context, id, commitID string) (core.Receipt, error) {
 	receipt, err := s.Store.LookupCommit(ctx, id, commitID)
-	if id == s.runtime.id {
-		s.confirmRunProgress(commitID, receipt, err)
-	}
 	if err == nil {
 		// Core also confirms a possibly durable write through LookupCommit when
 		// the original Commit/Fork response was lost.
@@ -60,7 +55,7 @@ func (s *subagentWakeStore) LookupCommit(ctx context.Context, id, commitID strin
 	return receipt, err
 }
 
-func (s *subagentWakeStore) Fork(ctx context.Context, request core.ForkRequest) (core.RuntimeState, error) {
+func (s subagentWakeStore) Fork(ctx context.Context, request core.ForkRequest) (core.RuntimeState, error) {
 	state, err := s.Store.Fork(ctx, request)
 	if err == nil {
 		s.runtime.service.wakeSubagents(request.TargetID)

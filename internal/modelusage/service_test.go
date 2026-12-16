@@ -2,7 +2,6 @@ package modelusage
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -98,32 +97,20 @@ func TestCalendarAndAttributionAcrossForksAndSubagents(t *testing.T) {
 	p.rows["fork"] = []core.ModelAttempt{attempt("f", s.now().Add(-3*time.Hour), 0, 50, new(0))}
 	p.rows["deleted"] = []core.ModelAttempt{attempt("x", s.now(), 1, 0, nil)}
 	data, err := s.Overview(t.Context(), 7)
-	if err != nil || data.Partial || len(data.Sessions) != 4 || len(data.Buckets) != 3 || data.Days[0] != "2026-03-03" || data.Days[6] != "2026-03-09" || data.Timezone != "America/New_York" {
+	if err != nil || data.Partial || len(data.Buckets) != 3 || data.Days[0] != "2026-03-03" || data.Days[6] != "2026-03-09" || data.Timezone != "America/New_York" {
 		t.Fatalf("unexpected overview: %+v %v", data, err)
 	}
-	for _, row := range data.Sessions {
-		want := "main"
-		if row.ID == "fork" {
-			want = "fork"
-		}
-		if row.RootID != want || row.AgentID != "bot" {
-			t.Fatalf("bad root %+v", row)
-		}
-	}
 	for i, want := range []string{"2026-03-07", "2026-03-08", "2026-03-09"} {
-		if data.Buckets[i].Day != want {
+		if data.Buckets[i].Day != want || data.Buckets[i].AgentID != "bot" {
 			t.Fatalf("bad day %d: %+v", i, data.Buckets)
 		}
 	}
 	if len(p.queries["deleted"]) != 0 {
 		t.Fatal("read a deleting session")
 	}
-	if _, err = s.Timeline(t.Context(), "deleted", Query{Days: 30}); !domain.IsMissing(err) {
-		t.Fatalf("deleting session visible: %v", err)
-	}
 }
 
-func TestCoverageAndTimelinePreserveMissingFieldsAndExplicitZero(t *testing.T) {
+func TestCoveragePreservesMissingFieldsAndExplicitZero(t *testing.T) {
 	s, p := fixture(t, session("one"))
 	rows := []core.ModelAttempt{
 		attempt("known", s.now(), 100, 3, new(80)),
@@ -145,21 +132,8 @@ func TestCoverageAndTimelinePreserveMissingFieldsAndExplicitZero(t *testing.T) {
 	p.rows["one"] = rows
 	result, err := s.Overview(t.Context(), 30)
 	want := Counts{Requests: 9, ReportedRequests: 5, InputTokens: 640, OutputTokens: 27, CachedInputTokens: 85, CacheKnownInputTokens: 128}
-	var sum Counts
-	for _, b := range result.Buckets {
-		sum.merge(b.Counts)
-	}
-	if err != nil || len(result.Buckets) != 2 || result.Buckets[0].Purpose != "" ||
-		result.Buckets[1].Purpose != "compaction" || result.Buckets[1].InputTokens != 10 || sum != want {
+	if err != nil || len(result.Buckets) != 1 || result.Buckets[0].Counts != want {
 		t.Fatalf("coverage lost: %+v %v", result.Buckets, err)
-	}
-	page, err := s.Timeline(t.Context(), "one", Query{Days: 30})
-	if err != nil || len(page.Items) != len(rows) {
-		t.Fatalf("timeline %+v %v", page, err)
-	}
-	items := page.Items
-	if items[1].Purpose != "compaction" || items[1].OutputTokens == nil || *items[1].OutputTokens != 0 || items[1].CachedInputTokens == nil || *items[1].CachedInputTokens != 0 || items[2].CachedInputTokens != nil || items[3].OutputTokens != nil || items[4].InputTokens != nil || items[5].Status != "failed" || items[6].CachedInputTokens != nil || items[7].Reported || items[8].Status != "pending" {
-		t.Fatalf("incorrect request projection %+v", items)
 	}
 }
 
@@ -197,9 +171,6 @@ func TestIncrementalScanAndIncompleteRequestReconciliation(t *testing.T) {
 	if err != nil || !result.Partial {
 		t.Fatalf("unreadable attempt silently ignored: %+v %v", result, err)
 	}
-	if _, err = s.Timeline(t.Context(), "work", Query{Days: 30}); !errors.Is(err, core.ErrBudget) {
-		t.Fatalf("timeline silently truncated: %v", err)
-	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := s.Overview(ctx, 30); !errors.Is(err, context.Canceled) {
@@ -207,101 +178,19 @@ func TestIncrementalScanAndIncompleteRequestReconciliation(t *testing.T) {
 	}
 }
 
-func TestFilteredRequestPagesMatchTheSelectedDay(t *testing.T) {
-	s, p := fixture(t, session("one"))
-	for i := range 14 {
-		a := attempt(fmt.Sprint(i), s.now().Add(-time.Duration(i)*time.Hour), 6, 2, nil)
-		if i%2 == 0 {
-			a.Input.Model.ID = "other"
-		}
-		p.rows["one"] = append(p.rows["one"], a)
-	}
-	q := Query{Days: 7, Day: "2026-03-08", ProfileID: "profile", Limit: 2}
-	var got []string
-	for {
-		page, err := s.Timeline(t.Context(), "one", q)
-		if err != nil || len(page.Items) > q.Limit {
-			t.Fatalf("bad page: %+v %v", page, err)
-		}
-		for _, r := range page.Items {
-			got = append(got, r.ID)
-		}
-		if page.Next == "" {
-			break
-		}
-		q.Cursor = page.Next
-	}
-	if !reflect.DeepEqual(got, []string{"3", "5", "7", "9", "11", "13"}) {
-		t.Fatalf("mismatched results: %v", got)
-	}
-}
-
-func TestCurrentPriceDoesNotGuessSubscriptionOrUnknownCharges(t *testing.T) {
-	s, p := fixture(t, session("one"))
-	ctx := t.Context()
-	provider := domain.Provider{Meta: domain.Meta{ID: "provider"}, PresetID: "deepseek"}
-	model := domain.ModelProfile{Meta: domain.Meta{ID: "profile"}, ProviderID: provider.ID, ModelID: "original", Overrides: map[string]json.RawMessage{"input_price": json.RawMessage("2"), "output_price": json.RawMessage("3")}}
-	if err := s.store.Save(ctx, "providers", &provider.Meta, &provider); err != nil {
-		t.Fatal(err)
-	}
-	save := func() {
-		t.Helper()
-		if err := s.store.Save(ctx, "models", &model.Meta, &model); err != nil {
-			t.Fatal(err)
-		}
-	}
-	save()
-	p.rows["one"] = []core.ModelAttempt{attempt("a", s.now(), 1_000_000, 2_000_000, new(500_000))}
-	check := func(want *float64) {
-		t.Helper()
-		result, err := s.Overview(ctx, 7)
-		if err != nil || len(result.Buckets) != 1 {
-			t.Fatalf("missing bucket: %+v %v", result, err)
-		}
-		got := result.Buckets[0]
-		if got.ModelID != "original" || got.ProviderID != provider.ID || !reflect.DeepEqual(got.EstimatedCost, want) {
-			t.Fatalf("bad estimate %+v", got)
-		}
-	}
-	check(new(8.0))
-	model.Overrides["input_price"] = json.RawMessage("0")
-	save()
-	check(new(6.0))
-	delete(model.Overrides, "input_price")
-	save()
-	check(nil)
-	model.Overrides["input_price"] = json.RawMessage("2")
-	model.ModelID = "replacement"
-	save()
-	check(nil)
-	model.ModelID = "original"
-	save()
-	provider.PresetID = "codex"
-	if err := s.store.Save(ctx, "providers", &provider.Meta, &provider); err != nil {
-		t.Fatal(err)
-	}
-	p.rows["one"][0].Input.Model.ID = "profile~1~2"
-	s.cached = nil
-	check(nil)
-}
-
 func TestPrivateUsageCacheFollowsLifecycle(t *testing.T) {
 	private := session("main")
 	private.Private = true
 	s, p := fixture(t, private)
 	ctx := t.Context()
-	query := Query{Days: 30}
 	empty := func() {
 		t.Helper()
 		got, err := s.Overview(ctx, 30)
-		if err != nil || got.Partial || got.Sessions == nil || len(got.Sessions) != 0 || got.Buckets == nil || len(got.Buckets) != 0 || len(s.cached) != 0 {
+		if err != nil || got.Partial || got.Buckets == nil || len(got.Buckets) != 0 || len(s.cached) != 0 {
 			t.Fatalf("empty directory retained usage: %+v, err %v", got, err)
 		}
 	}
 	empty()
-	if page, err := s.Timeline(ctx, "main", query); err != nil || page.Items == nil || len(page.Items) != 0 {
-		t.Fatalf("empty timeline: %+v %v", page, err)
-	}
 	p.rows["main"] = []core.ModelAttempt{
 		attempt("b", s.now(), 2, 3, nil), attempt("a", s.now(), 1, 2, nil),
 	}
@@ -312,9 +201,6 @@ func TestPrivateUsageCacheFollowsLifecycle(t *testing.T) {
 	scoped := persistence.WithSessionScope(ctx, "bot", "main")
 	if _, err := s.Overview(scoped, 30); err == nil {
 		t.Fatal("non-owner saw the usage overview")
-	}
-	if _, err := s.Timeline(scoped, "main", query); err == nil {
-		t.Fatal("non-owner saw the request timeline")
 	}
 
 	// A new, unanswered attempt must not freeze the last valid cache. Its
@@ -347,9 +233,6 @@ func TestPrivateUsageCacheFollowsLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	empty()
-	if _, err := s.Timeline(ctx, "main", query); !domain.IsMissing(err) {
-		t.Fatalf("deleted timeline visible: %v", err)
-	}
 }
 
 func TestTimezoneChangeAndMidnightInvalidateUsageCache(t *testing.T) {
@@ -413,40 +296,12 @@ func TestDistinctTargetsSurviveChangesToOneProfile(t *testing.T) {
 	if err != nil || len(data.Buckets) != 4 {
 		t.Fatalf("target separation failed: %+v %v", data, err)
 	}
+	var total int64
 	for _, b := range data.Buckets {
-		entries, err := s.Timeline(ctx, "one", Query{Days: 30, ProfileID: b.ProfileID, ModelID: &b.ModelID, ProviderID: &b.ProviderID})
-		if err != nil || len(entries.Items) != int(b.Requests) {
-			t.Fatalf("bucket %+v timeline %+v %v", b, entries, err)
-		}
-		for _, item := range entries.Items {
-			if item.ModelID != b.ModelID || item.ProviderID != b.ProviderID || item.ProfileID != b.ProfileID {
-				t.Fatalf("mixed targets: %+v %+v", b, item)
-			}
-		}
+		total += b.Requests
 	}
-}
-
-func TestSparseFilterReadsBoundedPagesAndPreservesCursor(t *testing.T) {
-	s, p := fixture(t, session("one"))
-	for i := range 500 {
-		row := attempt(strconv.Itoa(i), s.now(), 42, 3, nil)
-		if i != 0 && i != 491 && i != 492 {
-			row.Input.Model.ID = "other"
-		}
-		p.rows["one"] = append(p.rows["one"], row)
-	}
-	q := Query{Days: 7, ProfileID: "profile", Limit: 2}
-	first, err := s.Timeline(t.Context(), "one", q)
-	if err != nil || len(first.Items) != 2 || first.Items[0].ID != "0" || first.Items[1].ID != "491" || first.Next == "" {
-		t.Fatalf("wrong first page %+v %v", first, err)
-	}
-	if calls := len(p.queries["one"]); calls > 20 {
-		t.Fatalf("sparse search issued %d queries", calls)
-	}
-	q.Cursor = first.Next
-	second, err := s.Timeline(t.Context(), "one", q)
-	if err != nil || len(second.Items) != 1 || second.Items[0].ID != "492" || second.Next != "" {
-		t.Fatalf("skipped the next item: %+v %v", second, err)
+	if total != 5 {
+		t.Fatalf("wrong total requests: %+v", data.Buckets)
 	}
 }
 
@@ -500,7 +355,7 @@ func TestTodayHoursUseSameScanAndOnlyToday(t *testing.T) {
 		}
 	}
 	check()
-	if len(p.queries["root"]) != 2 || len(p.queries["child"]) != 1 || len(p.queries["older"]) != 2 || len(s.cached["older"].hours) != 0 || len(s.cached["root"].hours) != 2 {
+	if len(p.queries["root"]) != 2 || len(p.queries["child"]) != 1 || len(p.queries["older"]) != 2 || s.cached["older"].hours != nil || s.cached["root"].hours == nil {
 		t.Fatal("hourly summary read extra pages or retained unused hours")
 	}
 	check()
@@ -589,12 +444,12 @@ func TestUsageCalendarAtMidnightTransitions(t *testing.T) {
 			}
 			s.now = func() time.Time { return prev }
 			yesterday, err := s.Overview(ctx, 30)
-			if err != nil || !yesterday.NextDayAt.Equal(tc.start) || yesterday.TodayHours[23].InputTokens != 55 {
+			if err != nil || yesterday.TodayHours[23].InputTokens != 55 {
 				t.Fatalf("previous day %+v, err %v", yesterday, err)
 			}
 			s.now = func() time.Time { return tc.start }
 			today, err := s.Overview(ctx, 30)
-			if err != nil || !today.NextDayAt.Equal(end) || today.Days[29] != tc.date || len(today.Buckets) != 4 {
+			if err != nil || today.Days[29] != tc.date || len(today.Buckets) != 4 {
 				t.Fatalf("transition day %+v, err %v", today, err)
 			}
 			want := make([]int64, 24)
@@ -608,10 +463,6 @@ func TestUsageCalendarAtMidnightTransitions(t *testing.T) {
 				if counts.InputTokens != want[hour] {
 					t.Fatalf("hour %d got %d, want %d", hour, counts.InputTokens, want[hour])
 				}
-			}
-			page, err := s.Timeline(ctx, "work", Query{Days: 30, Day: tc.date})
-			if err != nil || len(page.Items) != 3 || page.Items[0].ID != "last" || page.Items[2].ID != "first" {
-				t.Fatalf("timeline %+v, err %v", page, err)
 			}
 			s.now = func() time.Time { return end.AddDate(0, 0, 28) }
 			later, err := s.Overview(ctx, 30)
