@@ -12,7 +12,7 @@ import (
 // Recorder has no dependency on the HTTP service, its cache or its scan lock.
 type Recorder struct{ Store *persistence.Store }
 
-func (r Recorder) Record(ctx context.Context, u modelbridge.AuxiliaryUsage) error {
+func (r Recorder) Record(_ context.Context, u modelbridge.AuxiliaryUsage) error {
 	system := u.Purpose == modelbridge.PurposeModelVerification
 	if u.StartedAt.IsZero() || u.ProfileID == "" || u.ModelID == "" || u.ProviderID == "" || u.Purpose == "" ||
 		(u.SessionID == "") != system || (u.AgentID == "") != system {
@@ -24,11 +24,9 @@ func (r Recorder) Record(ctx context.Context, u modelbridge.AuxiliaryUsage) erro
 	source := persistence.AuxiliarySource{AgentID: u.AgentID, SessionID: u.SessionID, ProfileID: u.ProfileID, ModelID: u.ModelID, ProviderID: u.ProviderID, Purpose: string(u.Purpose)}
 	var counts Counts
 	counts.add(normalize(u.Usage))
-	// Cancellation can race a billable response. Bound the extra wait even
-	// when the provider's original deadline has already expired.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
-	defer cancel()
-	return r.Store.AddAuxiliaryUsage(ctx, start, source, domain.TokenCounts(counts))
+	// A cancelled request may still report billable usage. Only copy its
+	// counters and identity, never its context or provider response.
+	return r.Store.QueueAuxiliaryUsage(start, source, domain.TokenCounts(counts))
 }
 
 // A Probe can finish without advancing the Core attempt cursor. Merge into

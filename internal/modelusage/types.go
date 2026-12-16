@@ -10,6 +10,7 @@ import (
 
 type Overview struct {
 	Timezone   string    `json:"timezone"`
+	NextDayAt  time.Time `json:"next_day_at" description:"Start of the next local calendar day. Refresh the snapshot at this instant."`
 	Days       []string  `json:"days"`
 	TodayHours []Counts  `json:"today_hours" description:"All sessions and models today by local start hour (0–23). A repeated hour is combined and a skipped hour stays zero."`
 	Sessions   []Session `json:"sessions"`

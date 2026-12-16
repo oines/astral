@@ -2125,6 +2125,10 @@ export type AstralInternalModelusageOverview = {
     buckets: Array<AstralInternalModelusageBucket>;
     days: Array<string>;
     /**
+     * Start of the next local calendar day. Refresh the snapshot at this instant.
+     */
+    next_day_at: string;
+    /**
      * Some attempt history could not be read.
      */
     partial: boolean;

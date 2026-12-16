@@ -25,6 +25,7 @@ type Store struct {
 	cipher    cipher.AEAD
 	Directory string
 	changes   changeSignal
+	usage     usageWriter
 }
 
 // FormatVersion is the current Astral Host database schema version.
@@ -151,7 +152,10 @@ func Open(directory string) (*Store, error) {
 	return &Store{writeDB: writeDB, readDB: readDB, cipher: aead, Directory: directory}, nil
 }
 
-func (s *Store) Close() error { return errors.Join(s.readDB.Close(), s.writeDB.Close()) }
+func (s *Store) Close() error {
+	s.usage.close()
+	return errors.Join(s.readDB.Close(), s.writeDB.Close())
+}
 
 type Record struct {
 	ID       string          `json:"id"`

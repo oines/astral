@@ -205,6 +205,11 @@ func TestAuxiliaryUsageResources(t *testing.T) {
 			})
 		}
 		group.Wait()
+		// Individual latency measures response delivery. Batch totals must also
+		// include all writes from those responses, including the last commit.
+		if err := p.Store.FlushAuxiliaryUsage(p.Context); err != nil {
+			t.Fatal(err)
+		}
 		after := perf.Read()
 		for _, failure := range failures {
 			if failure != nil {

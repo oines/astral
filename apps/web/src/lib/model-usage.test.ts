@@ -10,7 +10,7 @@ const bucket: UsageBucket = {
 }
 const child = { ...bucket, day: next, session_id: 'child', input_tokens: 900, cached_input_tokens: 0, cache_known_input_tokens: 900 }
 const overview: UsageOverview = {
-  timezone: 'UTC', days: [day, next], partial: false,
+  timezone: 'UTC', days: [day, next], next_day_at: '2026-12-12T00:00:00Z', partial: false,
   today_hours: Array.from({length: 24}, (_, i) => i === 9 ? child : {
     requests: 0, reported_requests: 0, input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_known_input_tokens: 0,
   }),

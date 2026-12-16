@@ -114,12 +114,7 @@ func (c *Counts) add(u core.Usage) {
 }
 
 func (c *Counts) merge(b Counts) {
-	c.Requests += b.Requests
-	c.ReportedRequests += b.ReportedRequests
-	c.InputTokens += b.InputTokens
-	c.OutputTokens += b.OutputTokens
-	c.CachedInputTokens += b.CachedInputTokens
-	c.CacheKnownInputTokens += b.CacheKnownInputTokens
+	(*domain.TokenCounts)(c).Merge(domain.TokenCounts(b))
 }
 
 func (s *Service) aggregate(ctx context.Context, period window, today, id string, previous rollup) (rollup, error) {
@@ -218,11 +213,11 @@ func (s *Service) Timeline(ctx context.Context, id string, q Query) (Page, error
 	}
 	zone := period.start.Location()
 	if q.Day != "" {
-		start, err := time.ParseInLocation(time.DateOnly, q.Day, zone)
-		if err != nil || start.Before(period.start) || !start.Before(period.end) {
+		date, err := time.Parse(time.DateOnly, q.Day)
+		if err != nil || date.Before(period.firstDate) || !date.Before(period.firstDate.AddDate(0, 0, q.Days)) {
 			return Page{}, domain.Invalid("choose a day within the time range")
 		}
-		period = window{start, start.AddDate(0, 0, 1)}
+		period = calendarWindow(date, 1, zone)
 	}
 	err = s.store.View(ctx, func(tx *persistence.ReadTx) error {
 		var record domain.Session

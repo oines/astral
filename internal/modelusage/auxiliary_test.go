@@ -106,8 +106,10 @@ func TestAuxiliaryAttributionAndErasure(t *testing.T) {
 	}
 	wrong := u
 	wrong.AgentID = "different"
-	if err := rec.Record(ctx, wrong); err == nil {
-		t.Fatal("cross-bot usage accepted")
+	// Ownership is checked in the write transaction. A mismatched source must
+	// never increment the existing row, even if the same batch has valid data.
+	if err := rec.Record(ctx, wrong); err != nil {
+		t.Fatal(err)
 	}
 	system := u
 	system.Purpose = modelbridge.PurposeModelVerification
@@ -136,8 +138,8 @@ func TestAuxiliaryAttributionAndErasure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rec.Record(ctx, u); err == nil {
-		t.Fatal("late response resurrected usage")
+	if err := rec.Record(ctx, u); err != nil {
+		t.Fatal(err)
 	}
 	got, err := s.Overview(ctx, 7)
 	if err != nil || len(got.Sessions) != 0 || len(got.Buckets) != 1 || got.Buckets[0].SessionID != "" || got.TodayHours[2].Requests != 1 {

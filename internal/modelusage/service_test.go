@@ -13,6 +13,7 @@ import (
 	core "github.com/oines/astral-core"
 
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/modelbridge"
 	"github.com/oines/astral/internal/persistence"
 	"github.com/oines/astral/internal/timezone"
 )
@@ -539,5 +540,84 @@ func TestTodayHoursHandleDST(t *testing.T) {
 	fall, err := s.Overview(t.Context(), 7)
 	if err != nil || len(fall.TodayHours) != 24 || fall.TodayHours[1].Requests != 2 || fall.TodayHours[1].InputTokens != 30 {
 		t.Fatalf("fall back %+v %v", fall.TodayHours, err)
+	}
+}
+
+func TestUsageCalendarAtMidnightTransitions(t *testing.T) {
+	for _, tc := range []struct {
+		zone, date string
+		start      time.Time
+		duration   time.Duration
+	}{
+		// Santiago skips 00:00, and the Azores have two occurrences of it.
+		{"America/Santiago", "2026-09-06", time.Date(2026, 9, 6, 4, 0, 0, 0, time.UTC), 23 * time.Hour},
+		{"Atlantic/Azores", "2026-10-25", time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC), 25 * time.Hour},
+	} {
+		t.Run(tc.zone, func(t *testing.T) {
+			s, p := fixture(t, session("work"))
+			ctx := t.Context()
+			var prefs struct {
+				domain.Meta
+				Timezone string `json:"timezone"`
+			}
+			if err := s.store.Get(ctx, "preferences", "owner", &prefs); err != nil {
+				t.Fatal(err)
+			}
+			prefs.Timezone = tc.zone
+			if err := s.store.Save(ctx, "preferences", &prefs.Meta, &prefs); err != nil {
+				t.Fatal(err)
+			}
+
+			end := tc.start.Add(tc.duration)
+			prev := tc.start.Add(-time.Second)
+			p.rows["work"] = []core.ModelAttempt{
+				attempt("next", end, 1000, 0, nil),
+				attempt("last", end.Add(-time.Second), 30, 0, nil),
+				attempt("second", tc.start.Add(time.Hour), 20, 0, nil),
+				attempt("first", tc.start, 10, 0, nil),
+				attempt("previous", prev, 50, 0, nil),
+			}
+			recorder := Recorder{Store: s.store}
+			for _, slot := range []time.Time{tc.start.Add(-15 * time.Minute), tc.start, end} {
+				if err := recorder.Record(ctx, modelbridge.AuxiliaryUsage{
+					StartedAt: slot, Purpose: modelbridge.PurposeGroupProbe, SessionID: "work", AgentID: "bot",
+					ProfileID: "p", ProviderID: "provider", ModelID: "model",
+					Usage: core.Usage{Available: true, InputTokens: 5},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.now = func() time.Time { return prev }
+			yesterday, err := s.Overview(ctx, 30)
+			if err != nil || !yesterday.NextDayAt.Equal(tc.start) || yesterday.TodayHours[23].InputTokens != 55 {
+				t.Fatalf("previous day %+v, err %v", yesterday, err)
+			}
+			s.now = func() time.Time { return tc.start }
+			today, err := s.Overview(ctx, 30)
+			if err != nil || !today.NextDayAt.Equal(end) || today.Days[29] != tc.date || len(today.Buckets) != 4 {
+				t.Fatalf("transition day %+v, err %v", today, err)
+			}
+			want := make([]int64, 24)
+			want[23] = 30
+			if tc.duration == 23*time.Hour {
+				want[1], want[2] = 15, 20
+			} else {
+				want[0] = 35
+			}
+			for hour, counts := range today.TodayHours {
+				if counts.InputTokens != want[hour] {
+					t.Fatalf("hour %d got %d, want %d", hour, counts.InputTokens, want[hour])
+				}
+			}
+			page, err := s.Timeline(ctx, "work", Query{Days: 30, Day: tc.date})
+			if err != nil || len(page.Items) != 3 || page.Items[0].ID != "last" || page.Items[2].ID != "first" {
+				t.Fatalf("timeline %+v, err %v", page, err)
+			}
+			s.now = func() time.Time { return end.AddDate(0, 0, 28) }
+			later, err := s.Overview(ctx, 30)
+			if err != nil || later.Days[0] != tc.date || len(later.Buckets) != 4 || later.Buckets[0].Day != tc.date {
+				t.Fatalf("first day of range %+v, err %v", later, err)
+			}
+		})
 	}
 }

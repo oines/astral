@@ -1,22 +1,19 @@
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getModelUsage } from '@astral/sdk'
 import { Button, Select, SettingsSection, useDelayedPending } from '@astral/ui'
 import { useAppStore } from '../../../stores/app'
-import { errorText, request } from '../../../lib/api'
-import { hitLabel, summarizeUsage, type UsageOverview } from '../../../lib/model-usage'
+import { useUsageOverview } from './useUsageOverview'
+import { hitLabel, summarizeUsage } from '../../../lib/model-usage'
 import UsageChart from './UsageChart.vue'
 import UsageCount from './UsageCount.vue'
 import UsageSources from './UsageSources.vue'
 
 const app = useAppStore()
 const { t } = useI18n()
-const data = shallowRef<UsageOverview>()
-const error = ref('')
-const loading = ref(false)
-const waiting = useDelayedPending(loading)
 const range = ref('30')
+const { data, loading, error, load } = useUsageOverview(() => app.timezone, range)
+const waiting = useDelayedPending(loading)
 const periods = computed(() => [
   { value: '1', label: t('usageToday') },
   ...[7, 30].map(n => ({ value: String(n), label: t('usageDays', { n }) })),
@@ -44,40 +41,6 @@ const modelNames = computed(() => {
   }
   return labels
 })
-
-let controller: AbortController | undefined
-let visible = false
-async function load() {
-  controller?.abort()
-  const current = new AbortController()
-  controller = current
-  loading.value = true
-  error.value = ''
-  try {
-    const next = await request(getModelUsage({ query: { days: 30 }, signal: current.signal }))
-    if (!current.signal.aborted) data.value = next
-  } catch (e) {
-    if (!current.signal.aborted) error.value = errorText(e)
-  } finally {
-    if (!current.signal.aborted) loading.value = false
-  }
-}
-function activate() {
-  if (visible) return
-  visible = true
-  void load()
-}
-function stop() {
-  controller?.abort()
-  visible = false
-  loading.value = false
-  data.value = undefined
-}
-onMounted(activate)
-onActivated(activate)
-onDeactivated(stop)
-onBeforeUnmount(stop)
-watch(() => app.timezone, () => { if (visible) void load() })
 </script>
 <template>
   <div class="settings-sections">

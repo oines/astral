@@ -6888,6 +6888,11 @@
             },
             "type": "array"
           },
+          "next_day_at": {
+            "description": "Start of the next local calendar day. Refresh the snapshot at this instant.",
+            "format": "date-time",
+            "type": "string"
+          },
           "partial": {
             "description": "Some attempt history could not be read.",
             "type": "boolean"
@@ -6911,6 +6916,7 @@
         },
         "required": [
           "timezone",
+          "next_day_at",
           "days",
           "today_hours",
           "sessions",

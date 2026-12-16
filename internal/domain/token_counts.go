@@ -10,3 +10,12 @@ type TokenCounts struct {
 	CachedInputTokens     int64 `json:"cached_input_tokens"`
 	CacheKnownInputTokens int64 `json:"cache_known_input_tokens" description:"Input tokens from attempts with a known cache-read count, including explicit zero."`
 }
+
+func (c *TokenCounts) Merge(b TokenCounts) {
+	c.Requests += b.Requests
+	c.ReportedRequests += b.ReportedRequests
+	c.InputTokens += b.InputTokens
+	c.OutputTokens += b.OutputTokens
+	c.CachedInputTokens += b.CachedInputTokens
+	c.CacheKnownInputTokens += b.CacheKnownInputTokens
+}

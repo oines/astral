@@ -39,7 +39,34 @@ func New(store *persistence.Store, reader attemptReader, zone *timezone.Service)
 }
 
 type window struct {
+	firstDate  time.Time // civil date carried in UTC for calendar arithmetic
 	start, end time.Time
+}
+
+func calendarWindow(first time.Time, days int, zone *time.Location) window {
+	return window{
+		firstDate: first,
+		start:     dayStart(first, zone),
+		end:       dayStart(first.AddDate(0, 0, days), zone),
+	}
+}
+
+// Start with the offset before the requested date so a repeated midnight
+// resolves to its first occurrence. If midnight was skipped, the new zone
+// starts at the first representable time of that day.
+func dayStart(date time.Time, zone *time.Location) time.Time {
+	_, before := date.Add(-24 * time.Hour).In(zone).Zone()
+	start := date.Add(-time.Duration(before) * time.Second).In(zone)
+	_, offset := start.Zone()
+	if offset == before {
+		return start
+	}
+	transition, _ := start.ZoneBounds()
+	midnight := date.Add(-time.Duration(offset) * time.Second).In(zone)
+	if midnight.Before(transition) {
+		return transition
+	}
+	return midnight
 }
 
 func (s *Service) period(ctx context.Context, days int) (window, error) {
@@ -51,7 +78,8 @@ func (s *Service) period(ctx context.Context, days int) (window, error) {
 		return window{}, err
 	}
 	y, m, d := s.now().In(zone).Date()
-	return window{time.Date(y, m, d-days+1, 0, 0, 0, 0, zone), time.Date(y, m, d+1, 0, 0, 0, 0, zone)}, nil
+	first := time.Date(y, m, d-days+1, 0, 0, 0, 0, time.UTC)
+	return calendarWindow(first, days, zone), nil
 }
 
 // The directory snapshot is short-lived. The potentially slow Core reads below
@@ -132,11 +160,11 @@ func (s *Service) Overview(ctx context.Context, days int) (Overview, error) {
 		return Overview{}, err
 	}
 	result := Overview{
-		Timezone: period.start.Location().String(), Days: make([]string, days),
+		Timezone: period.start.Location().String(), NextDayAt: period.end, Days: make([]string, days),
 		TodayHours: make([]Counts, 24), Sessions: []Session{}, Buckets: []Bucket{},
 	}
 	for i := range result.Days {
-		result.Days[i] = period.start.AddDate(0, 0, i).Format(time.DateOnly)
+		result.Days[i] = period.firstDate.AddDate(0, 0, i).Format(time.DateOnly)
 	}
 	if s.window != period {
 		s.cached = nil

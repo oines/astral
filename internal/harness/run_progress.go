@@ -16,19 +16,56 @@ type RunProgress struct {
 	version      uint64
 }
 
-// Core serializes commits for this Session. Publish immutable values so views
-// need neither a second lock nor a scan when a Run exceeds the timeline page.
-func (r *runtime) recordRunProgress(entries []core.Entry, version uint64) {
+// Core serializes a Session's Commit and its immediate LookupCommit. A lost
+// receipt needs at most one candidate, never the message or tool arguments.
+type pendingRunProgress struct {
+	commitID      string
+	version       uint64
+	before, after *RunProgress
+}
+
+func progressReceiptMatches(receipt core.Receipt, id string, version uint64) bool {
+	return receipt.CommitID == id && receipt.Version == version && receipt.CurrentVersion == version
+}
+
+func (s *subagentWakeStore) trackRunProgress(commit core.Commit, receipt core.Receipt, err error) {
+	before := s.runtime.runProgress.Load()
+	version := commit.ExpectedVersion + 1
+	after := nextRunProgress(before, commit.Entries, version)
+	if before == after {
+		return
+	}
+	if err != nil {
+		s.pending.Store(&pendingRunProgress{commit.ID, version, before, after})
+	} else if progressReceiptMatches(receipt, commit.ID, version) {
+		s.runtime.runProgress.Store(after)
+	}
+}
+
+func (s *subagentWakeStore) confirmRunProgress(commitID string, receipt core.Receipt, err error) {
+	p := s.pending.Load()
+	if p == nil || p.commitID != commitID || !s.pending.CompareAndSwap(p, nil) {
+		return
+	}
+	if err == nil && progressReceiptMatches(receipt, commitID, p.version) {
+		s.runtime.runProgress.CompareAndSwap(p.before, p.after)
+	}
+}
+
+// Never mutate a published snapshot. A replay leaves the current value intact.
+func nextRunProgress(current *RunProgress, entries []core.Entry, version uint64) *RunProgress {
+	if current != nil && version <= current.version {
+		return current
+	}
 	for i := range entries {
 		e := &entries[i]
 		switch {
 		case e.Run != nil && e.Run.Status == "started":
-			r.runProgress.Store(&RunProgress{StartedAt: e.Time, runID: e.Run.ID, version: version})
+			current = &RunProgress{StartedAt: e.Time, runID: e.Run.ID, version: version}
 		case e.Run != nil:
-			r.runProgress.Store(nil)
+			current = nil
 		case e.Generation != nil && e.Message != nil && e.Message.Role == core.RoleAssistant:
-			current := r.runProgress.Load()
-			if current == nil || current.runID != e.RunID || version <= current.version {
+			if current == nil || current.runID != e.RunID {
 				continue
 			}
 			next := *current
@@ -48,7 +85,8 @@ func (r *runtime) recordRunProgress(entries []core.Entry, version uint64) {
 				next.OutputTokens += (bytes + 3) / 4
 				next.Estimated = true
 			}
-			r.runProgress.Store(&next)
+			current = &next
 		}
 	}
+	return current
 }
