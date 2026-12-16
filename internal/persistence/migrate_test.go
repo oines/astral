@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -42,8 +44,35 @@ func currentMigrationFixture(t *testing.T) (string, *sql.DB) {
 func migrationFixture(t *testing.T) (string, *sql.DB) {
 	t.Helper()
 	directory, db := currentMigrationFixture(t)
-	execMigrationSQL(t, db, "DELETE FROM goose_db_version WHERE version_id>3; PRAGMA user_version=3;")
+	execMigrationSQL(t, db, "DROP TABLE auxiliary_usage; DELETE FROM goose_db_version WHERE version_id>3; PRAGMA user_version=3;")
 	return directory, db
+}
+
+// Test individual historical steps against the actual prefix of both chains.
+func migrationPlanAt(t *testing.T, version int64) migrationPlan {
+	t.Helper()
+	plan := currentMigrationPlan()
+	names, err := fs.Glob(plan.files, "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := fstest.MapFS{}
+	for _, name := range names {
+		n, err := goose.NumericComponent(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n <= version {
+			data, err := fs.ReadFile(plan.files, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files[name] = &fstest.MapFile{Data: data}
+		}
+	}
+	plan.target, plan.files = version, files
+	plan.goMigrations = slices.DeleteFunc(plan.goMigrations, func(m *goose.Migration) bool { return m.Version > version })
+	return plan
 }
 
 func execMigrationSQL(t *testing.T, db *sql.DB, query string) {
@@ -119,7 +148,7 @@ func TestMigrationAdoptsOnlySupportedBaselineAndIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execMigrationSQL(t, db, "DROP TABLE goose_db_version; PRAGMA user_version=3;")
+	execMigrationSQL(t, db, "DROP TABLE auxiliary_usage; DROP TABLE goose_db_version; PRAGMA user_version=3;")
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}

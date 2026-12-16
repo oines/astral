@@ -1531,6 +1531,12 @@ export type AstralInternalHarnessProcessStatus = {
     truncated?: boolean;
 };
 
+export type AstralInternalHarnessRunProgress = {
+    estimated?: boolean;
+    output_tokens: number;
+    started_at: string;
+};
+
 export type AstralInternalHarnessSessionSummary = {
     agent_id: string;
     archived: boolean;
@@ -1594,6 +1600,7 @@ export type AstralInternalHarnessView = {
     revision: number;
     rollout_id: string;
     run_id?: string;
+    run_progress?: AstralInternalHarnessRunProgress;
     selection: AstralCoreModelSelection;
     source: string;
     status: string;
@@ -2066,6 +2073,58 @@ export type AstralInternalModelbridgeRefreshResult = {
     removed: number;
     unchanged: number;
     updated: number;
+};
+
+export type AstralInternalModelusageBucket = {
+    /**
+     * Owning Bot. Empty for system requests such as model verification.
+     */
+    agent_id: string;
+    /**
+     * Input tokens from attempts with a known cache-read count, including explicit zero.
+     */
+    cache_known_input_tokens: number;
+    cached_input_tokens: number;
+    day: string;
+    input_tokens: number;
+    model_id?: string;
+    output_tokens: number;
+    profile_id: string;
+    provider_id?: string;
+    /**
+     * Attempts reporting both input and output token counts.
+     */
+    reported_requests: number;
+    requests: number;
+};
+
+export type AstralInternalModelusageCounts = {
+    /**
+     * Input tokens from attempts with a known cache-read count, including explicit zero.
+     */
+    cache_known_input_tokens: number;
+    cached_input_tokens: number;
+    input_tokens: number;
+    output_tokens: number;
+    /**
+     * Attempts reporting both input and output token counts.
+     */
+    reported_requests: number;
+    requests: number;
+};
+
+export type AstralInternalModelusageOverview = {
+    buckets: Array<AstralInternalModelusageBucket>;
+    days: Array<string>;
+    /**
+     * Some attempt history could not be read.
+     */
+    partial: boolean;
+    timezone: string;
+    /**
+     * All sessions and models today by local start hour (0–23). A repeated hour is combined and a skipped hour stays zero.
+     */
+    today_hours: Array<AstralInternalModelusageCounts>;
 };
 
 export type AstralInternalRecallExcerpt = {
@@ -7360,6 +7419,36 @@ export type CheckServerUpdateResponses = {
 };
 
 export type CheckServerUpdateResponse = CheckServerUpdateResponses[keyof CheckServerUpdateResponses];
+
+export type GetModelUsageData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Calendar days including today in the Server's configured timezone (7 or 30). Defaults to 30.
+         */
+        days?: number;
+    };
+    url: '/api/v1/usage/models';
+};
+
+export type GetModelUsageErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type GetModelUsageError = GetModelUsageErrors[keyof GetModelUsageErrors];
+
+export type GetModelUsageResponses = {
+    /**
+     * OK
+     */
+    200: AstralInternalModelusageOverview;
+};
+
+export type GetModelUsageResponse = GetModelUsageResponses[keyof GetModelUsageResponses];
 
 export type ListWakeEndpointsData = {
     body?: never;

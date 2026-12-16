@@ -11,7 +11,7 @@ import (
 // Notifications carry no entries or payloads; the worker reads durable facts.
 type subagentWakeStore struct {
 	core.Store
-	service *Service
+	runtime *runtime
 }
 
 type sizedRolloutReads interface {
@@ -24,9 +24,9 @@ type sizedSubagentWakeStore struct {
 	sizedRolloutReads
 }
 
-func (s *Service) sessionCoreStore() core.Store {
-	wrapped := subagentWakeStore{Store: s.CoreStore, service: s}
-	if reads, ok := s.CoreStore.(sizedRolloutReads); ok {
+func (r *runtime) sessionCoreStore() core.Store {
+	wrapped := subagentWakeStore{Store: r.service.CoreStore, runtime: r}
+	if reads, ok := r.service.CoreStore.(sizedRolloutReads); ok {
 		return sizedSubagentWakeStore{subagentWakeStore: wrapped, sizedRolloutReads: reads}
 	}
 	return wrapped
@@ -35,8 +35,11 @@ func (s *Service) sessionCoreStore() core.Store {
 func (s subagentWakeStore) Commit(ctx context.Context, id string, commit core.Commit) (core.Receipt, error) {
 	receipt, err := s.Store.Commit(ctx, id, commit)
 	if err == nil {
-		s.service.wakeSubagents(id)
-		s.service.wakeExternal(id)
+		if s.runtime.subagent == nil && id == s.runtime.id {
+			s.runtime.recordRunProgress(commit.Entries, receipt.Version)
+		}
+		s.runtime.service.wakeSubagents(id)
+		s.runtime.service.wakeExternal(id)
 	}
 	return receipt, err
 }
@@ -46,8 +49,8 @@ func (s subagentWakeStore) LookupCommit(ctx context.Context, id, commitID string
 	if err == nil {
 		// Core also confirms a possibly durable write through LookupCommit when
 		// the original Commit/Fork response was lost.
-		s.service.wakeSubagents(id)
-		s.service.wakeExternal(id)
+		s.runtime.service.wakeSubagents(id)
+		s.runtime.service.wakeExternal(id)
 	}
 	return receipt, err
 }
@@ -55,7 +58,7 @@ func (s subagentWakeStore) LookupCommit(ctx context.Context, id, commitID string
 func (s subagentWakeStore) Fork(ctx context.Context, request core.ForkRequest) (core.RuntimeState, error) {
 	state, err := s.Store.Fork(ctx, request)
 	if err == nil {
-		s.service.wakeSubagents(request.TargetID)
+		s.runtime.service.wakeSubagents(request.TargetID)
 	}
 	return state, err
 }

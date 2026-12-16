@@ -6,9 +6,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/messages"
 )
 
 type coldQueryStore struct {
@@ -117,7 +119,8 @@ func TestDirectoryDoesNotDecodeQueuedInputBodies(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer releaseCore()
-	if _, err := session.Steer(f.ctx, core.Input{ID: "large-queued-input", Message: core.User(strings.Repeat("Queued owner text. ", 8192))}); err != nil {
+	message := messages.Web("large-queued-input", strings.Repeat("Queued owner text. ", 8192), "Owner", time.Now(), nil)
+	if _, err := session.Steer(f.ctx, core.Input{ID: "large-queued-input", Message: message}); err != nil {
 		t.Fatal(err)
 	}
 	f.restart(t)

@@ -932,8 +932,11 @@ func TestExistingDirectDriverWithLaggingHostCursorIsNotDrivenAgain(t *testing.T)
 		t.Fatalf("the already accepted direct driver blocked Host handoff recovery: %d want %d", position, through)
 	}
 	view, err := p.Harness.View(p.Context, binding.SessionID)
-	if err != nil || view.RunID != "" || len(view.Pending) != 1 || view.Pending[0].ID != inputID || view.Pending[0].Kind != string(core.InputSteer) || p.Requests.Load() != 0 {
-		t.Fatalf("reconciliation changed or activated the accepted driver: %+v calls=%d err=%v", view, p.Requests.Load(), err)
+	if err != nil || view.RunID != "" || len(view.Pending) != 0 || p.Requests.Load() != 0 {
+		t.Fatalf("reconciliation exposed or activated the internal driver: %+v calls=%d err=%v", view, p.Requests.Load(), err)
+	}
+	if receipt, err := session.LookupInput(p.Context, inputID); err != nil || receipt.State != core.InputPending || receipt.Kind != core.InputSteer {
+		t.Fatalf("reconciliation changed the accepted driver: %+v err=%v", receipt, err)
 	}
 	if _, err := session.LookupInput(p.Context, inputID+":wakeup"); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("reconciliation invented a second driver: %v", err)

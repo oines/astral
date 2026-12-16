@@ -25,10 +25,11 @@ type Store struct {
 	cipher    cipher.AEAD
 	Directory string
 	changes   changeSignal
+	usage     usageWriter
 }
 
 // FormatVersion is the current Astral Host database schema version.
-const FormatVersion = 6
+const FormatVersion = 7
 
 var schema = fmt.Sprintf(`
 CREATE TABLE IF NOT EXISTS documents(kind TEXT NOT NULL,id TEXT NOT NULL,revision INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(kind,id));
@@ -39,8 +40,9 @@ CREATE INDEX IF NOT EXISTS observation_conversation ON observations(conversation
 CREATE TABLE IF NOT EXISTS deliveries(event_id TEXT PRIMARY KEY,session_id TEXT NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,kind TEXT NOT NULL,state TEXT NOT NULL,data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox_keys(intent_key TEXT PRIMARY KEY,outbox_id TEXT NOT NULL);
+%s
 PRAGMA user_version=%d;
-`, FormatVersion)
+`, auxiliaryUsageSchema, FormatVersion)
 
 func Open(directory string) (*Store, error) {
 	if err := os.MkdirAll(directory, 0700); err != nil {
@@ -150,7 +152,10 @@ func Open(directory string) (*Store, error) {
 	return &Store{writeDB: writeDB, readDB: readDB, cipher: aead, Directory: directory}, nil
 }
 
-func (s *Store) Close() error { return errors.Join(s.readDB.Close(), s.writeDB.Close()) }
+func (s *Store) Close() error {
+	s.usage.close()
+	return errors.Join(s.readDB.Close(), s.writeDB.Close())
+}
 
 type Record struct {
 	ID       string          `json:"id"`

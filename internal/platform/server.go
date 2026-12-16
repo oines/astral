@@ -27,6 +27,7 @@ import (
 	"github.com/oines/astral/internal/httpapi"
 	"github.com/oines/astral/internal/httpcontract"
 	"github.com/oines/astral/internal/modelbridge"
+	"github.com/oines/astral/internal/modelusage"
 	"github.com/oines/astral/internal/persistence"
 	"github.com/oines/astral/internal/securetransport"
 	"github.com/oines/astral/internal/serverupdate"
@@ -234,7 +235,12 @@ func NewContext(ctx context.Context, config Config) (server *Server, err error) 
 
 	modelTransport := http.DefaultTransport.(*http.Transport).Clone()
 	modelTransport.MaxIdleConnsPerHost = 32
-	s.Harness = harness.New(s.Store, s.CoreStore, &modelbridge.Bridge{Store: s.Store, Version: config.Version, HTTPClient: &http.Client{Transport: modelTransport}, ModelCatalog: modelbridge.NewModelCatalog(filepath.Join(s.Store.Directory, "cache", "models.dev.json"), nil)}, s.Hub)
+	bridge := &modelbridge.Bridge{
+		Store: s.Store, Version: config.Version, HTTPClient: &http.Client{Transport: modelTransport},
+		ModelCatalog:  modelbridge.NewModelCatalog(filepath.Join(s.Store.Directory, "cache", "models.dev.json"), nil),
+		UsageRecorder: modelusage.Recorder{Store: s.Store},
+	}
+	s.Harness = harness.New(s.Store, s.CoreStore, bridge, s.Hub)
 	// Deletion recovery can remove IM accounts before any channel worker starts.
 	s.Channels = channels.New(s.Store, s.Harness)
 	if err = s.Harness.ResumeSessionDeletions(s.ctx); err != nil {

@@ -12,8 +12,16 @@ import (
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/modelbridge"
 	"github.com/oines/astral/internal/testkit"
 )
+
+type probeUsageLog chan modelbridge.AuxiliaryUsage
+
+func (records probeUsageLog) Record(_ context.Context, usage modelbridge.AuxiliaryUsage) error {
+	records <- usage
+	return nil
+}
 
 func decisionCall(name, args string) core.Content {
 	return core.Content{Type: "tool_call", ToolCall: &core.ToolCall{ID: domain.ID("call"), Name: name, Arguments: json.RawMessage(args)}}
@@ -104,6 +112,8 @@ func TestProactiveModeUsesLLMOnlyAndDoesNotRepeatCoveredInputs(t *testing.T) {
 		}
 		return testkit.Text("Web-only answer")
 	})
+	records := make(probeUsageLog, 8)
+	p.Harness.Models.UsageRecorder = records
 	s := New(p.Store, p.Harness)
 	s.probeQuiet = 10 * time.Millisecond
 	s.probeMaxWait = 50 * time.Millisecond
@@ -141,6 +151,19 @@ func TestProactiveModeUsesLLMOnlyAndDoesNotRepeatCoveredInputs(t *testing.T) {
 	}
 	if probes.Load() != 6 || mains.Load() != 1 || bot.sends.Load() != 0 {
 		t.Fatalf("calls: Probe=%d main=%d sends=%d", probes.Load(), mains.Load(), bot.sends.Load())
+	}
+	// Five replies, including silence and rejected decisions. The sixth probe
+	// failed without usage. The main response is counted through Core alone.
+	if len(records) != 5 {
+		t.Fatalf("got %d probe records, want 5", len(records))
+	}
+	for i := range 5 {
+		got := <-records
+		if got.Purpose != modelbridge.PurposeGroupProbe || got.SessionID != b.SessionID || got.AgentID != b.AgentID ||
+			got.ProfileID != p.Profile.ID || got.ModelID != p.Profile.ModelID || got.ProviderID != p.Profile.ProviderID ||
+			got.Usage.Available != (i == 2) {
+			t.Fatalf("incorrect probe record %d: %+v", i, got)
+		}
 	}
 	// Inspect the exact persisted request: the wakeup contains only Host metadata.
 	session, releaseCore, _ := p.Harness.Core(p.Context, b.SessionID)

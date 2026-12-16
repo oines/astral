@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { addEntry, applyEvent, emptyState, fromSnapshot, reconcileSnapshot, durableTranscriptGroups, liveTranscriptGroups, messageText, scheduledMessage, transcriptGroups, transcriptRows, visibleEntry } from './session-state'
 import type { ActivityStatus, CoreEvent, Entry, SessionEvent, SessionView, Snapshot } from './types'
+import { deltaBytes, liveOutput } from './run-progress'
 
 function entry(id: string, sequence: number, rest: Partial<Entry>): Entry {
   return { id, sequence, kind: 'message', session_id: 'session', version: 7, time: '2026-10-21T00:00:00Z', ...rest }
@@ -20,6 +21,71 @@ function event(sequence: number, rest: Partial<CoreEvent>) {
 function activity(seq: number, core_sequence: number, rest: Partial<ActivityStatus> = {}): SessionEvent {
   return { epoch: 'server-a', activity_status: { run_id: 'run', segment: 1, state: 'working', text: 'Checking files', source: 'summarizer', seq, core_sequence, ...rest } }
 }
+
+describe('live generation counters', () => {
+  function liveSnapshot(): Snapshot {
+    const current = snapshot()
+    current.view = {
+      ...view,
+      run_progress: { started_at: '2026-10-21T00:00:00Z', output_tokens: 42 },
+      attempt: { run_id: 'run', attempt_id: 'attempt', state: 'running', purpose: 'generation', attempt: 1, max_attempts: 5 },
+    }
+    return current
+  }
+  it('combines only the current generation with committed usage, without retaining streamed JSON', () => {
+    const state = fromSnapshot(liveSnapshot())
+    expect(liveOutput(state)).toEqual({ tokens: 42, estimated: false })
+    const fragments = ['你好🎵', 'aé', '{"file":"']
+    expect(deltaBytes(fragments.join(''))).toBe(new TextEncoder().encode(fragments.join('')).length)
+    for (const [i, type] of ['reasoning_delta', 'text_delta', 'tool_call_delta'].entries()) {
+      const e = event(i + 1, { model: { type, content_index: i, text: fragments[i] } })
+      applyEvent(state, e)
+      applyEvent(state, e)
+    }
+    expect(liveOutput(state)).toEqual({ tokens: 48, estimated: true })
+    expect(state.previews.attempt!.parts[2]).toEqual({ type: 'tool_call_delta', text: '' })
+    expect(transcriptGroups(state).at(-1)?.status).toBe('preparing')
+    applyEvent(state, event(4, { type: 'tool_execution_update', execution_id: 'exec', progress: { text: 'not generated' } }))
+    expect(liveOutput(state)?.tokens).toBe(48)
+    const accepted = entry('accepted', 1, {
+      run_id: 'run', usage: { available: true, output_tokens: 4 },
+      generation: { attempt_id: 'attempt', configuration_id: 'cfg', context_digest: 'digest', model: { id: 'model', context_window: 1000, max_output_tokens: 100 } },
+      message: { role: 'assistant', content: [{ type: 'tool_call', tool_call: { id: 'call', name: 'read', arguments: { file: 'hello' } } }] },
+    })
+    const next = { ...state.view!, event_sequence: 5, run_progress: { ...state.view!.run_progress!, output_tokens: 46 } }
+    applyEvent(state, { ...event(5, { type: 'committed' }), entry: accepted, view: next })
+    expect(liveOutput(state)).toEqual({ tokens: 46, estimated: false })
+    expect(state.entries.accepted?.message?.content?.[0]?.tool_call?.arguments).toEqual({ file: 'hello' })
+  })
+  it('discards failed attempts and ignores compaction, but keeps a missing report marked as estimated', () => {
+    const state = fromSnapshot(liveSnapshot())
+    const model = { type: 'text_delta', content_index: 0, text: 'test' }
+    applyEvent(state, event(1, { model }))
+    expect(liveOutput(state)?.tokens).toBe(43)
+    applyEvent(state, event(2, { type: 'attempt_failed' }))
+    expect(liveOutput(state)).toEqual({ tokens: 42, estimated: false })
+    state.view!.attempt = { ...state.view!.attempt!, attempt_id: 'compact', purpose: 'compaction' }
+    applyEvent(state, event(3, { attempt_id: 'compact', model }))
+    expect(liveOutput(state)?.tokens).toBe(42)
+    state.view!.run_progress!.estimated = true
+    expect(liveOutput(state)?.estimated).toBe(true)
+  })
+  it('resumes counting after reconnect while keeping a partial body frozen', () => {
+    const state = fromSnapshot(liveSnapshot())
+    const model = { type: 'text_delta', content_index: 0, text: 'test' }
+    applyEvent(state, event(1, { model }))
+    const boundary = liveSnapshot()
+    boundary.view.event_sequence = 2
+    const next = reconcileSnapshot(state, boundary)
+    applyEvent(next, event(3, { model }))
+    expect(next.previews.attempt?.parts[0]?.text).toBe('test')
+    expect(liveOutput(next)).toEqual({ tokens: 44, estimated: true })
+    const newRun = liveSnapshot()
+    newRun.view.run_id = 'another'
+    newRun.view.run_progress!.output_tokens = 0
+    expect(liveOutput(reconcileSnapshot(next, newRun))).toEqual({ tokens: 0, estimated: false })
+  })
+})
 
 describe('live activity summaries', () => {
   it('clears the previous segment when text starts and rejects a queued summary from that segment', () => {

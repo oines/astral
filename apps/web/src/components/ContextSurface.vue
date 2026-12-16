@@ -17,6 +17,7 @@ const panel = useTemplateRef('panel')
 const { width: availableWidth } = useElementSize(() => panel.value?.parentElement)
 const layout = computed(() => surfaceLayout(availableWidth.value, surface.width))
 const panelWidth = computed(() => layout.value.width)
+defineExpose({ closeOverlay() { if (layout.value.overlay) surface.close() } })
 function setWidth(width: number) { surface.width = Math.max(surfaceMinimumWidth, Math.min(layout.value.maximumWidth, width)) }
 const { resizing, start: resize, stop: stopResize } = useSplitResize({
   width: () => panelWidth.value,

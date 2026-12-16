@@ -16,8 +16,7 @@ import (
 func migrationFixtureAt(t *testing.T, version int64) (string, *sql.DB) {
 	t.Helper()
 	dir, db := migrationFixture(t)
-	plan := currentMigrationPlan()
-	plan.target, plan.goMigrations = version, plan.goMigrations[:version-BaselineVersion]
+	plan := migrationPlanAt(t, version)
 	if err := migrateDatabase(context.Background(), db, plan); err != nil {
 		t.Fatal(err)
 	}
@@ -197,8 +196,7 @@ func TestMigration6RestoresOnlyUntouchedPrivacyInitializationTimestamp(t *testin
 				insertMigrationDocument(t, db, "sessions", item.id, 7, fmt.Sprintf(`{"id":%q,"revision":7,"title":"Original","counter":9007199254740993123%s}`, item.id, item.extra))
 			}
 			if source == 5 {
-				plan := currentMigrationPlan()
-				plan.target, plan.goMigrations = 5, plan.goMigrations[:2]
+				plan := migrationPlanAt(t, 5)
 				if err := migrateDatabase(context.Background(), db, plan); err != nil {
 					t.Fatal(err)
 				}

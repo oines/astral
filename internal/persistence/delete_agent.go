@@ -9,6 +9,9 @@ import (
 
 // PurgeSessionDeliveries removes routes after Core and Recall have been erased.
 func (tx *Tx) PurgeSessionDeliveries(ctx context.Context, id string) error {
+	if _, err := tx.exec(ctx, "DELETE FROM auxiliary_usage WHERE session_id=?", id); err != nil {
+		return err
+	}
 	if err := tx.DeleteMaintenance(ctx, "session_archive", id); err != nil {
 		return err
 	}
@@ -26,6 +29,9 @@ func (tx *Tx) PurgeSessionDeliveries(ctx context.Context, id string) error {
 // accounts previously deleted from the current configuration. Ownership is
 // collected before deleting records so retained receipts cannot become orphans.
 func (tx *Tx) PurgeAgentData(ctx context.Context, agentID string) error {
+	if _, err := tx.exec(ctx, "DELETE FROM auxiliary_usage WHERE agent_id=?", agentID); err != nil {
+		return err
+	}
 	type document struct {
 		kind, id                                 string
 		agent, connection, conversation, binding string

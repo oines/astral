@@ -2,7 +2,9 @@ import type { FileRef } from './types'
 import { fileURL } from './api'
 
 export type ComputerFile = Pick<FileRef, 'computer_id' | 'path'>
-export type PreviewFile = ComputerFile & Partial<Pick<FileRef, 'id' | 'display_name' | 'media_type' | 'version' | 'revision'>>
+// A live path has no stored identity. Only a complete FileRef can be
+// reused as an attachment without silently replacing the selected version.
+export type PreviewFile = FileRef | (ComputerFile & { id?: never; display_name?: never; media_type?: never; version?: never; revision?: never })
 
 export function parseComputerFile(uri: string): ComputerFile | undefined {
   const match = /^astral-file:\/\/([A-Za-z0-9_-]+)\?path=([^&#]+)$/.exec(uri)

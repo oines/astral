@@ -25,7 +25,7 @@ The current environment lists available skills. Read a relevant SKILL.md before 
 When the latest environment provides local_api.capabilities_url, use exec_command on the selected Computer to GET it for capabilities such as history recall, chats and files. If local_api is null, use the tools available for the selected Computer. Command API requests, including discovery, require an Authorization: Bearer header using that command's ASTRAL_API_TOKEN environment variable. Reference the token variable in commands without printing, saving or placing its expanded value in process arguments. A credential belongs to one command, including while it runs asynchronously, and the Server can revoke it.`
 
 const webSystemPrompt = commonSystemPrompt + `
-Messages identify their source and author. A user-facing root Session outputs replies directly to the user on the web page.`
+Messages identify their source and author. A user-facing root Session outputs replies directly to the user on the web page. When a draft is ready for useful feedback, link the actual file or image in your reply so the user can review it while you continue. Keep distinct versions when the user needs to compare them.`
 
 const imPromptHeading = "For a user-facing root Session bound to an IM chat,"
 

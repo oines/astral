@@ -209,7 +209,7 @@ describe('cached workspace motion', () => {
     expect(fixture.contents.map(item => item.id)).toEqual(['first', 'second'])
 
     const activations = firstState.activations
-    workspace.surface.updateFile(workspace.surface.current!.key, { ...file('first'), display_name: 'renamed.md' })
+    workspace.surface.updateFile(workspace.surface.current!.key, { ...file('first'), display_name: 'renamed.md' }, 'root', 'root')
     await nextTick()
     expect(firstState.activations).toBe(activations)
     expect(all(workspace.root).find(item => item.props['data-file-tab'] === 'first')).toBe(first)

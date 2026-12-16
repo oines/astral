@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, useDelayedPending } from '@astral/ui'
 import { ArrowDown, Clock3, File, Zap } from '@astral/icons'
@@ -20,6 +20,7 @@ import { formatDateTime } from '../lib/timezone'
 import { useAppStore } from '../stores/app'
 import type { TranscriptPosition } from '../lib/transcript-position'
 import { messageAttachments } from '../lib/message-attachments'
+import { quoteTarget } from '../lib/file-quote'
 import { useImagePreviewStore } from '../stores/image-preview'
 import SubagentBubble from './SubagentBubble.vue'
 
@@ -28,6 +29,7 @@ const emit = defineEmits<{ fork: [entryID: string]; position: [state: SessionSta
 const { t, locale } = useI18n()
 const surface = useSurfaceStore()
 const imagePreview = useImagePreviewStore()
+const target = inject(quoteTarget, undefined)
 const app = useAppStore()
 const scroller = ref<HTMLElement>()
 const content = ref<HTMLElement>()
@@ -94,7 +96,8 @@ function attachments(entry: Entry) {
 }
 function openFile(file: FileRef) {
   if (file.media_type.startsWith('image/')) {
-    imagePreview.show([{ src: fileURL(file.id, props.sessionID), downloadUrl: fileURL(file.id, props.sessionID, true), name: file.display_name }])
+    imagePreview.show([{ src: fileURL(file.id, props.sessionID), downloadUrl: fileURL(file.id, props.sessionID, true), name: file.display_name,
+      quote: target && !props.readonly ? { target, sessionID: props.sessionID, file } : undefined }])
   } else surface.open({ kind: 'file', id: file.id, sessionID: props.sessionID, ref: file })
 }
 function openImage(entry: Entry, index: number) {
@@ -103,6 +106,7 @@ function openImage(entry: Entry, index: number) {
     originalSrc: image.file ? fileURL(image.file.id, props.sessionID) : undefined,
     downloadUrl: image.file ? fileURL(image.file.id, props.sessionID, true) : imageURL(props.sessionID, entry.id, image.index),
     name: image.file?.display_name || t('imagePreviewTitle'),
+    quote: target && !props.readonly && image.file ? { target, sessionID: props.sessionID, file: image.file } : undefined,
   })), index)
 }
 function senderInfo(entry: Entry) {
@@ -177,7 +181,7 @@ function externalTime(entry: Entry) { return formatTimestamp.value(externalMessa
                 v-if="block.kind === 'process'"
                 :items="block.items"
                 :active="block.active"
-                :status="block.active && group.status !== 'working' && group.status !== 'preparing' ? statusText(group) : undefined"
+                :status="block.active && group.status !== 'working' ? statusText(group) : undefined"
                 :session-i-d="sessionID"
                 :state="state"
                 @expand="scroll.pause"

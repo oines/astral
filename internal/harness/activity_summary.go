@@ -11,7 +11,6 @@ import (
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral-core/models"
-	"github.com/oines/astral-core/models/provider"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/modelbridge"
 )
@@ -407,7 +406,7 @@ func (o *activityObserver) callSummary(ctx context.Context, c activityCandidate,
 		}
 		selection.Reasoning = &reasoning
 	}
-	selected, err := s.Models.ResolveSelection(modelbridge.WithSessionID(ctx, o.runtime.id), selection)
+	selected, err := s.Models.ResolveAuxiliary(modelbridge.WithSessionID(ctx, o.runtime.id), selection)
 	if err != nil {
 		return "", true, err
 	}
@@ -419,7 +418,8 @@ func (o *activityObserver) callSummary(ctx context.Context, c activityCandidate,
 		Options:         core.GenerationOptions{Reasoning: selected.Options.Reasoning, ToolChoice: core.ToolChoice{Mode: "none"}},
 		MaxOutputTokens: activityOutputTokens(spec.MaxOutputTokens, selected.Options.Reasoning, capabilities),
 	}
-	reply, err := provider.Call(ctx, selected.Model, request, func(core.ModelEvent) {})
+	call := modelbridge.AuxiliaryCall{Purpose: modelbridge.PurposeActivitySummary, SessionID: o.runtime.id, AgentID: o.runtime.agentID}
+	reply, err := s.Models.CallAuxiliary(ctx, call, selected, request)
 	if err != nil {
 		var apiError *models.APIError
 		return "", errors.As(err, &apiError) && apiError.StatusCode == 429, err

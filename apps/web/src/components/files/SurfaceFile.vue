@@ -11,7 +11,7 @@ import FilePreview from './FilePreview.vue'
 import { workspaceTabKeys } from './workspace-context'
 
 const props = defineProps<{ tab: Extract<SurfaceTab, { kind: 'file' }>; computerName: string }>()
-const emit = defineEmits<{ resolved: [key: string, file: FileRef] }>()
+const emit = defineEmits<{ resolved: [key: string, file: FileRef, sessionID: string] }>()
 const keys = inject(workspaceTabKeys, undefined)
 const valid = computed(() => !keys || keys.value.has(props.tab.key))
 const { t } = useI18n()
@@ -30,7 +30,7 @@ watch(() => [props.tab.id, props.tab.sessionID, props.tab.ref, attempt.value, va
   if (provided) return
   try {
     const resolved = await resolveFile(id, sessionID, controller.signal)
-    if (!controller.signal.aborted) { file.value = resolved; emit('resolved', props.tab.key, resolved) }
+    if (!controller.signal.aborted) { file.value = resolved; emit('resolved', props.tab.key, resolved, sessionID) }
   } catch (e) { if (!controller.signal.aborted) error.value = errorText(e) }
   finally { if (!controller.signal.aborted) busy.value = false }
 }, { immediate: true })

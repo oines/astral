@@ -6,6 +6,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import ToolCall from './ToolCall.vue'
 import ToolResultImages from './ToolResultImages.vue'
 import type { Entry, ProcessStatus } from '../lib/types'
+import { quoteTarget } from '../lib/file-quote'
 import { useImagePreviewStore } from '../stores/image-preview'
 
 const appFixture = vi.hoisted(() => ({
@@ -133,6 +134,42 @@ describe('semantic tool details in root and readonly child transcripts', () => {
     expect(viewer.open).toBe(true)
     expect(viewer.index).toBe(1)
     expect(viewer.items.map(item => item.src)).toEqual(['/api/v1/sessions/readonly-child/entries/persisted-image/images/0', '/api/v1/sessions/readonly-child/entries/persisted-image/images/1'])
+  })
+
+  it('quotes only a writable file read using its original computer and path while retaining the frozen image', async () => {
+    const pinia = createPinia()
+    const result = entry('read-image', 3)
+    result.tool!.invocation.call = { id: 'read', name: 'read_file', arguments: { path: 'assets/海报.png' } }
+    result.tool!.invocation.binding = { computer_id: 'studio', cwd: '/repo' }
+    result.tool!.result!.content = [{ type: 'image' }]
+    const props = reactive({ entry: result, sessionID: 'root' })
+    const target = { canQuote: (id: string) => id === 'root', quoteFile: vi.fn() }
+    const component = { ...ToolResultImages, render: () => null } as unknown as Component
+    const app = renderer.createApp(defineComponent({ setup: () => () => h(component, props) }))
+    app.use(pinia)
+    app.provide(ssrContextKey, {})
+    app.provide(quoteTarget, target)
+    app.mount(node('root'))
+    dispose = () => app.unmount()
+    const { open } = (app._instance!.subTree.component as unknown as { setupState: { open: (index: number) => void } }).setupState
+    const viewer = useImagePreviewStore(pinia)
+    open(0)
+    const src = '/api/v1/sessions/root/entries/read-image/images/0'
+    expect(viewer.items[0]).toMatchObject({ src, downloadUrl: src, quote: { target, sessionID: 'root', file: { computer_id: 'studio', path: '/repo/assets/海报.png' } } })
+    expect(target.quoteFile).not.toHaveBeenCalled()
+    props.sessionID = 'readonly-child'
+    await nextTick()
+    open(0)
+    expect(viewer.items[0]?.quote).toBeUndefined()
+    props.sessionID = 'root'
+    props.entry.tool!.invocation.call.name = 'write_file'
+    await nextTick()
+    open(0)
+    expect(viewer.items[0]?.quote).toBeUndefined()
+    props.entry.tool!.invocation.call.name = 'read'
+    props.entry.tool!.invocation.binding = undefined
+    open(0)
+    expect(viewer.items[0]?.quote).toBeUndefined()
   })
 
   it('shows the agent operation, task and returned stopping state without printing JSON', async () => {

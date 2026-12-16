@@ -59,6 +59,38 @@ describe('the contextual workspace', () => {
     expect(surface.current).toMatchObject({ key, id: 'reference', sessionID: 'child', ref: { computer_id: 'local' } })
   })
 
+  it.each([['child', 'root'], ['root', 'child']])('uses the latest transcript when reopening a saved attachment from %s in %s', (from, to) => {
+    const surface = useSurfaceStore()
+    surface.setSession('root')
+    const ref = file('shared')
+    surface.open({ kind: 'file', id: ref.id, sessionID: from, ref })
+    const key = surface.current!.key
+    surface.open({ kind: 'file', id: ref.id, sessionID: to, ref })
+    expect(surface.tabs).toHaveLength(1)
+    expect(surface.current).toMatchObject({ key, id: ref.id, sessionID: to, ref })
+    surface.updateFile(key, { ...ref, version: 'stale' }, 'root', from)
+    expect(surface.current).toMatchObject({ sessionID: to, ref })
+    expect(surface.current).not.toHaveProperty('ref.version')
+  })
+
+  it.each([['child', 'root'], ['root', 'child']])('retains the active source when equivalent %s and %s links resolve', (from, to) => {
+    const surface = useSurfaceStore()
+    surface.setSession('root')
+    const first = file('first', { path: '/shared', version: 'v1' })
+    const second = file('second', { path: '/shared', version: 'v1' })
+    surface.open({ kind: 'file', id: first.id, sessionID: from, ref: first })
+    surface.open({ kind: 'file', id: second.id, sessionID: to })
+    surface.updateFile(surface.current!.key, second, 'root', to)
+    expect(surface.tabs).toHaveLength(1)
+    expect(surface.current).toMatchObject({ sessionID: to, id: second.id, ref: second })
+    surface.open({ kind: 'file', id: first.id, sessionID: from })
+    const pending = surface.current!.key
+    surface.select(surface.tabs[0]!.key)
+    surface.updateFile(pending, first, 'root', from)
+    expect(surface.tabs).toHaveLength(1)
+    expect(surface.current).toMatchObject({ sessionID: to, id: second.id, ref: second })
+  })
+
   it('deduplicates matching Computer paths and versions while keeping different snapshots separate', () => {
     const surface = useSurfaceStore()
     surface.setSession('root')
@@ -107,8 +139,8 @@ describe('the contextual workspace', () => {
     const first = surface.current!.key
     surface.open({ kind: 'file', id: 'second-link', sessionID: 'root' })
     const second = surface.current!.key
-    surface.updateFile(second, file('second-link', { path: '/project/report.md', version: 'same-version' }), 'root')
-    surface.updateFile(first, file('first-link', { path: '/project/report.md', version: 'same-version' }), 'root')
+    surface.updateFile(second, file('second-link', { path: '/project/report.md', version: 'same-version' }), 'root', 'root')
+    surface.updateFile(first, file('first-link', { path: '/project/report.md', version: 'same-version' }), 'root', 'root')
     expect(surface.tabs).toHaveLength(1)
     expect(surface.current).toMatchObject({ kind: 'file', ref: { computer_id: 'local', path: '/project/report.md', version: 'same-version' } })
   })
@@ -195,7 +227,7 @@ describe('the contextual workspace', () => {
     const owner = surface.rootID
     const key = surface.current!.key
     let finish!: (value: FileRef) => void
-    const pending = new Promise<FileRef>(resolve => { finish = resolve }).then(ref => surface.updateFile(key, ref, owner))
+    const pending = new Promise<FileRef>(resolve => { finish = resolve }).then(ref => surface.updateFile(key, ref, owner, 'source-session'))
     surface.setSession('second-root')
     surface.open({ kind: 'file', id: 'shared-file', sessionID: 'source-session' })
     expect(surface.current?.key).toBe(key)
@@ -286,10 +318,10 @@ describe('the contextual workspace', () => {
     const key = surface.current!.key
     const replacement = file('replacement', { path: original.path })
     surface.open({ kind: 'file', id: replacement.id, sessionID: 'root', ref: replacement })
-    surface.updateFile(key, replacement, 'root')
+    surface.updateFile(key, replacement, 'root', 'root')
     expect(surface.current).toMatchObject({ id: original.id, ref: original })
     surface.forgetSessions(new Set(['root']))
-    surface.updateFile(key, replacement, 'root')
+    surface.updateFile(key, replacement, 'root', 'root')
     expect(surface.workspaceFor('root')).toBeUndefined()
     expect(surface.current).toBeUndefined()
   })
@@ -327,7 +359,7 @@ describe('the contextual workspace', () => {
     expect(surface.current).toBeUndefined()
     expect(surface.workspaceFor('root')).toBeUndefined()
     expect(surface.workspaceFor('other-root')).toBeUndefined()
-    surface.updateFile('file:root:root-file', file('root-file'), 'root')
+    surface.updateFile('file:root:root-file', file('root-file'), 'root', 'root')
     expect(surface.workspaceFor('root')).toBeUndefined()
   })
 

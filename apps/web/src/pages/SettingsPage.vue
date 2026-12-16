@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { usePreferredReducedMotion } from '@vueuse/core'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { getPreferences } from '@astral/sdk'
-import { ArrowLeft, Settings2, Sun, SlidersHorizontal, Github, Globe, Monitor, Bot, HardDrive, Shield, Terminal, AstralLogo, Copy } from '@astral/icons'
+import { ArrowLeft, Settings2, Sun, SlidersHorizontal, Github, Globe, Monitor, Bot, HardDrive, Shield, Terminal, AstralLogo, Copy, ChartNoAxesColumn } from '@astral/icons'
 import { Button, Select, Switch, SettingsSection, SettingsRow } from '@astral/ui'
 import { useAppStore } from '../stores/app'
 import { useAction } from '../composables/useAction'
@@ -30,11 +30,18 @@ const { copy } = useClipboard()
 const saves = useSettingsSave()
 const section = ref(typeof route.params.section === 'string' ? route.params.section : 'general')
 watch(() => route.path, path => { if (path.startsWith('/settings')) section.value = typeof route.params.section === 'string' ? route.params.section : 'general' })
-const panes = { models: ModelsSettings, computers: ComputersSettings, agents: AgentsSettings, search: SearchSettings, storage: StorageSettings }
+const panes = { models: ModelsSettings, usage: defineAsyncComponent(() => import('../components/settings/usage/UsageSettings.vue')), computers: ComputersSettings, agents: AgentsSettings, search: SearchSettings, storage: StorageSettings }
 const activeComponent = computed(() => panes[section.value as keyof typeof panes])
 const currentBot = computed(() => section.value === 'agents' ? app.agents.find(a => a.id === route.query.agent) : undefined)
 const scroll = ref<HTMLElement>()
 const content = ref<HTMLElement>()
+const navigation = ref<HTMLElement>()
+watch([navigation, section], ([nav]) => {
+  // Keep the selected tab in view when settings navigation becomes horizontal.
+  if (nav && nav.scrollWidth > nav.clientWidth) {
+    nav.querySelector('.selected')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+  }
+}, { flush: 'post' })
 const reducedMotion = usePreferredReducedMotion()
 let reveal: Animation | undefined
 function cancelReveal() { reveal?.cancel(); reveal = undefined }
@@ -54,7 +61,7 @@ watch(() => route.fullPath, async (next, previous) => {
 })
 async function copyDiagnostics() { if (await copy(JSON.stringify({ version: app.data?.version, host: app.data?.host, computers: app.computers.map(c => ({ name: c.name, online: c.online, error: c.last_error })) }, null, 2))) action.success.value = t('copied') }
 const links = [
-  ['general', 'general', Settings2], ['appearance', 'appearance', Sun], ['models', 'models', SlidersHorizontal], ['search', 'webSearch', Globe], ['computers', 'computers', Monitor], ['agents', 'agents', Bot], ['storage', 'storage', HardDrive], ['security', 'security', Shield], ['advanced', 'advanced', Terminal],
+  ['general', 'general', Settings2], ['appearance', 'appearance', Sun], ['models', 'models', SlidersHorizontal], ['usage', 'modelUsage', ChartNoAxesColumn], ['search', 'webSearch', Globe], ['computers', 'computers', Monitor], ['agents', 'agents', Bot], ['storage', 'storage', HardDrive], ['security', 'security', Shield], ['advanced', 'advanced', Terminal],
 ] as const
 watch(section, () => { action.success.value = ''; action.error.value = '' })
 const title = computed(() => links.find(l => l[0] === section.value)?.[1] || 'general')
@@ -88,16 +95,16 @@ async function setPreference(patch: Parameters<typeof app.preferences>[0]) {
         <ArrowLeft />{{ t('back') }}
       </RouterLink>
       <h1>{{ t('settings') }}</h1>
-      <nav>
+      <nav ref="navigation">
         <template
-          v-for="([path, label, icon], index) in links"
+          v-for="([path, label, icon]) in links"
           :key="path"
         >
           <p
-            v-if="index === 2 || index === 6"
+            v-if="path === 'models' || path === 'storage'"
             class="settings-nav-group"
           >
-            {{ t(index === 2 ? 'workspace' : 'application') }}
+            {{ t(path === 'models' ? 'workspace' : 'application') }}
           </p>
           <RouterLink
             :to="`/settings/${path}`"
@@ -117,7 +124,7 @@ async function setPreference(patch: Parameters<typeof app.preferences>[0]) {
         class="settings-content"
       >
         <div
-          v-if="section !== 'models' && section !== 'storage' && !currentBot"
+          v-if="section !== 'models' && section !== 'storage' && section !== 'usage' && !currentBot"
           class="settings-title"
         >
           <h1>{{ t(title) }}</h1><span

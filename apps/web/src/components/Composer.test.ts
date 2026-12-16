@@ -7,6 +7,7 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import type { ModelSelection } from '../lib/model-reasoning'
 import type { SessionView } from '../lib/types'
+import type { QuoteTarget } from '../lib/file-quote'
 import Composer from './Composer.vue'
 
 const fixture = vi.hoisted(() => ({
@@ -20,6 +21,7 @@ const fixture = vi.hoisted(() => ({
   },
   continueSession: vi.fn(async () => ({ data: { ok: true } })),
   submitInput: vi.fn(async (options: { body: { id: string; text: string; mode: string } }) => ({ data: { ok: true }, options })),
+  updatePending: vi.fn(async () => ({ data: { ok: true } })),
   inputReceipt: vi.fn(async () => ({ data: undefined, response: { status: 404 } })),
   createSession: vi.fn(async () => ({ data: undefined as unknown as SessionView })),
   selectComputer: vi.fn(async () => ({ data: { ok: true } })),
@@ -28,10 +30,13 @@ const fixture = vi.hoisted(() => ({
   closeComputerMenu: vi.fn(),
   computerMenu: [] as VNode[],
   send: undefined as undefined | (() => Promise<void>),
-  handlers: undefined as undefined | { keyboard: (event: KeyboardEvent) => void; composerText: string; sendLabel: string; error: string; toggleQueue: () => Promise<void>; ensureSessionForTemporary: () => Promise<string>; modelBusy: boolean; changeModel: (selection: ModelSelection) => Promise<void> },
+  handlers: undefined as undefined | QuoteTarget & { keyboard: (event: KeyboardEvent) => void; composerText: string; sendLabel: string; error: string; toggleQueue: () => Promise<void>; editPending: (item: SessionView['pending'][number]) => Promise<void>; ensureSessionForTemporary: () => Promise<string>; modelBusy: boolean; changeModel: (selection: ModelSelection) => Promise<void> },
 }))
 vi.mock('../stores/app', () => ({ useAppStore: () => reactive(fixture.app) }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }) }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({
+  t: (key: string, params?: { computer: string; path: string }) => key === 'workspacePathReference' ? `${params?.computer} · ${params?.path}` : key,
+  locale: { value: 'en' },
+}) }))
 vi.mock('../lib/api', async importOriginal => ({
   ...await importOriginal<object>(),
   errorText: (error: unknown) => String(error), fileURL: () => '',
@@ -41,6 +46,7 @@ vi.mock('@astral/sdk', async (importOriginal) => ({
   ...await importOriginal<object>(),
   continueSession: fixture.continueSession,
   submitInput: fixture.submitInput,
+  updatePending: fixture.updatePending,
   inputReceipt: fixture.inputReceipt,
   createSession: fixture.createSession,
   selectComputer: fixture.selectComputer,
@@ -249,6 +255,7 @@ describe('Composer slow and failed submissions', () => {
     await keydown()
     await keydown()
     expect(fixture.submitInput).toHaveBeenCalledOnce()
+    expect(fixture.handlers!.canQuote('session')).toBe(false)
     expect(fixture.handlers!.sendLabel).toBe('queueMessage')
     expect(fixture.app.drafts.session).toMatchObject({ text: 'hello' })
 
@@ -281,10 +288,74 @@ describe.each(['', 'binding'])('Composer running-input preference (binding=%s)',
     expect(fixture.submitInput.mock.calls[0]![0].body).toMatchObject({ text: 'hello', mode: preference || 'follow_up' })
   })
 })
+describe('quoting a file in the current draft', () => {
+  const file = { id: 'im_v1', agent_id: 'agent', computer_id: 'pc-1', revision: 1, created_at: '', updated_at: '',
+    display_name: '封面.png', path: '/项目/封面.png', size: 40, media_type: 'image/png', version: 'v1' }
+
+  it('uses the original Computer and raw paths while preserving the draft and running input preference', async () => {
+    fixture.app.computers = [{ id: 'pc-1', name: '办公室', online: true, revoked: false }, { id: 'pc-2', name: 'pc-2', online: true, revoked: false }]
+    await renderInput('', 'steer')
+    const target = fixture.handlers!
+    const live = { computer_id: 'pc-1', path: 'C:\\工作\\封面 #1 + A.png' }
+    expect(target.canQuote('session')).toBe(true)
+    expect(target.quoteFile('session', live)).toBeTypeOf('function')
+    target.quoteFile('session', live)
+    target.quoteFile('session', { ...live, computer_id: 'pc-2' })
+    expect(target.composerText).toBe(`hello\n办公室 (pc-1) · ${live.path}\npc-2 · ${live.path}\n`)
+    expect(fixture.selectComputer).not.toHaveBeenCalled()
+    expect(fixture.submitInput).not.toHaveBeenCalled()
+    const text = target.composerText
+    await fixture.send!()
+    expect(fixture.submitInput.mock.calls[0]![0].body).toMatchObject({ text, files: [], mode: 'steer' })
+  })
+
+  it('reuses a file once while preserving distinct snapshots of the same path', async () => {
+    await renderInput()
+    const target = fixture.handlers!
+    target.quoteFile('session', file)
+    target.quoteFile('session', file)
+    target.quoteFile('session', { ...file, id: 'im_v2', version: 'v2' })
+    expect(fixture.submitInput).not.toHaveBeenCalled()
+    await fixture.send!()
+    expect(fixture.submitInput.mock.calls[0]![0].body).toMatchObject({
+      text: 'hello', files: ['astral-file://pc-1/im_v1', 'astral-file://pc-1/im_v2'],
+    })
+  })
+
+  it('rejects a stale source, a different Bot and read-only targets', async () => {
+    const current = reactive(view(false))
+    fixture.app.drafts.session = { text: 'Keep me', files: [] }
+    await renderToString(createSSRApp(Composer, { view: current, live: true }))
+    const target = fixture.handlers!
+    expect(target.quoteFile('other', file)).toBeUndefined()
+    expect(target.quoteFile('session', { ...file, agent_id: 'other' })).toBeUndefined()
+    current.archived = true
+    expect(target.quoteFile('session', file)).toBeUndefined()
+    current.archived = false
+    current.subagent_parent_id = 'parent'
+    expect(target.quoteFile('session', file)).toBeUndefined()
+    expect(fixture.app.drafts.session).toEqual({ text: 'Keep me', files: [] })
+  })
+})
 describe('queue controls in IM-bound sessions', () => {
   const pending: SessionView['pending'] = [{ id: 'queued', kind: 'follow_up', metadata: {
     source: 'web', display_text: 'queued work', delivery_id: 'queued', sender: { id: 'owner', name: 'Owner' },
   } }]
+  it('labels attachment-only messages and edits text without replacing frozen files or the draft', async () => {
+    const file = { id: 'abc', agent_id: 'agent', computer_id: 'local', revision: 1, created_at: '', updated_at: '',
+      display_name: 'brief.txt', path: '/work/brief.txt', size: 40, media_type: 'text/plain' }
+    const item = { ...pending[0]!, metadata: { ...pending[0]!.metadata, display_text: '  ', files: [file, { ...file, id: 'def', display_name: '', path: '/work/outline.txt' }] } }
+    const html = await renderInput('binding', 'follow_up', [item])
+    expect(html).toContain('title="brief.txt, outline.txt">brief.txt, outline.txt</span>')
+    expect(html).not.toContain('/work/')
+    await fixture.handlers!.editPending(item)
+    expect(fixture.handlers!.canQuote('session')).toBe(false)
+    fixture.handlers!.composerText = 'Check both files'
+    await fixture.send!()
+    expect(fixture.updatePending).toHaveBeenCalledWith({ path: { id: 'session', input: 'queued' }, body: { text: 'Check both files' } })
+    expect(fixture.handlers!.composerText).toBe('hello')
+    expect(fixture.submitInput).not.toHaveBeenCalled()
+  })
   it.each(['follow_up', 'steer'] as const)('exposes the queue option in both existing menus with preference=%s', async preference => {
     const html = await renderInput('binding', preference, pending)
     const label = preference === 'follow_up' ? 'disableQueue' : 'enableQueue'

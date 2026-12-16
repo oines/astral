@@ -490,13 +490,15 @@ func TestDeliveryFailureIsVisibleAndDoesNotRetryOccurrence(t *testing.T) {
 }
 
 func TestSlowTargetDoesNotBlockAnotherSchedule(t *testing.T) {
-	entered, release, fast := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	s, now := fixture(t, func(_ context.Context, occurrence Occurrence) error {
-		if occurrence.Title == "Slow" {
-			close(entered)
-			<-release
-		} else {
-			close(fast)
+	// Whichever delivery starts first must wait for the other. The unbuffered
+	// exchange proves overlap, independent of claim latency and dispatch order.
+	peer := make(chan struct{})
+	s, now := fixture(t, func(ctx context.Context, _ Occurrence) error {
+		select {
+		case peer <- struct{}{}:
+		case <-peer:
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 		return nil
 	})
@@ -504,24 +506,19 @@ func TestSlowTargetDoesNotBlockAnotherSchedule(t *testing.T) {
 	input.Title = "Slow"
 	slow := mustCreate(t, s, input)
 	input.Title = "Fast"
-	mustCreate(t, s, input)
-	done := make(chan error, 1)
-	go func() { done <- s.Step(context.Background(), *slow.NextRunAt) }()
-	defer func() {
-		close(release)
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	}()
-	select {
-	case <-entered:
-	case <-time.After(time.Second):
-		t.Fatal("slow plan never started")
+	fast := mustCreate(t, s, input)
+	if err := s.Step(t.Context(), *slow.NextRunAt); err != nil {
+		t.Fatal(err)
 	}
-	select {
-	case <-fast:
-	case <-time.After(time.Second):
-		t.Fatal("slow target blocked another plan's admission")
+	// Step records delivery failures on the plan, including admission timeouts.
+	for _, plan := range []domain.Schedule{slow, fast} {
+		got, err := s.Get(t.Context(), plan.AgentID, plan.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.LastStatus != "delivered" {
+			t.Errorf("%s did not overlap its peer: status=%q error=%q", plan.Title, got.LastStatus, got.LastError)
+		}
 	}
 }
 

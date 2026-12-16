@@ -5,10 +5,11 @@ import { carryTranscriptIdentity, reconcileTranscriptGroups } from './transcript
 import { object } from './api'
 import type { SubagentActivity } from './subagents'
 import { compareEventTime } from './event-time'
+import { deltaBytes } from './run-progress'
 import { countSessionEntry, startSessionHistorySize } from './session-cache'
 
 export interface PreviewPart { type: string; text: string }
-export interface Preview { runID: string; parts: Record<number, PreviewPart>; interrupted?: boolean }
+export interface Preview { runID: string; parts: Record<number, PreviewPart>; interrupted?: boolean; outputBytes?: number }
 export interface LiveTool { name: string; text: string; started: boolean; ended: boolean; outputEnd?: number }
 export interface SessionState {
   epoch: string
@@ -109,7 +110,7 @@ export function interruptPreviews(state: SessionState) {
   for (const preview of Object.values(state.previews)) preview.interrupted = true
   const attempt = state.view?.attempt
   if (attempt?.state === 'running' && attempt.attempt_id && !state.completedAttempts.has(attempt.attempt_id)) {
-    const preview = state.previews[attempt.attempt_id] ??= { runID: attempt.run_id ?? state.view?.run_id ?? '', parts: {} }
+    const preview = state.previews[attempt.attempt_id] ??= { runID: attempt.run_id ?? state.view?.run_id ?? '', parts: {}, outputBytes: state.view?.run_progress ? 0 : undefined }
     preview.interrupted = true
   }
 }
@@ -184,12 +185,20 @@ export function applyEvent(state: SessionState, envelope: SessionEvent): boolean
     state.completedAttempts.add(e.attempt_id)
     delete state.previews[e.attempt_id]
   }
-  if (e.type === 'message_update' && e.attempt_id && e.model && !state.completedAttempts.has(e.attempt_id) && !state.completedRuns.has(e.run_id ?? '') && !state.previews[e.attempt_id]?.interrupted) {
-    const p = state.previews[e.attempt_id] ??= { runID: e.run_id ?? '', parts: {} }
+  if (e.type === 'message_update' && e.attempt_id && e.model && !state.completedAttempts.has(e.attempt_id) && !state.completedRuns.has(e.run_id ?? '')) {
     const m = e.model
     if (m.content_index !== undefined && ['text_delta', 'reasoning_delta', 'tool_call_delta'].includes(m.type)) {
+      const p: Preview = state.previews[e.attempt_id] ??= { runID: e.run_id ?? '', parts: {}, outputBytes: state.view?.run_progress ? 0 : undefined }
+      // RunProgress samples this counter on its own timer. It must not
+      // invalidate Vue subscriptions or schedule renders for every delta.
+      const preview = toRaw(p)
+      if (m.text && preview.outputBytes !== undefined) preview.outputBytes += deltaBytes(m.text)
+      // Keep a disconnected preview frozen. A token estimate can still
+      // advance on new fragments until the committed usage replaces it.
+      if (preview.interrupted) return true
       const part = p.parts[m.content_index] ??= { type: m.type, text: '' }
-      part.text += m.text ?? ''
+      // No transcript uses partial JSON. Only the preparation state is visible.
+      if (m.type !== 'tool_call_delta') part.text += m.text ?? ''
     }
   }
   if (e.execution_id && e.type.startsWith('tool_execution')) {
@@ -504,19 +513,20 @@ export function liveTranscriptGroups(state: SessionState, durable: TranscriptGro
     if (item) block.items.push(item)
     return block
   }
+  const runID = state.view?.run_id
+  let preparing = false
   for (const [attempt, preview] of Object.entries(state.previews)) {
     const group = assistant(preview.runID, `run:${preview.runID}:live`)
     for (const [index, part] of Object.entries(preview.parts).sort(([a], [b]) => Number(a) - Number(b))) {
       const key = `${attempt}:${index}`
       if (part.type === 'text_delta' && part.text) group.blocks.push({ kind: 'text', key, text: part.text, streaming: true })
       else if (part.type === 'reasoning_delta' && part.text) process(group, { kind: 'reasoning', key, text: part.text, streaming: true })
+      else if (part.type === 'tool_call_delta' && preview.runID === runID) preparing = true
     }
   }
-  const runID = state.view?.run_id
   if (runID && !state.completedRuns.has(runID)) {
     const group = assistant(runID, `run:${runID}:live`)
     group.active = true
-    const preparing = Object.values(state.previews).some(p => p.runID === runID && Object.values(p.parts).some(part => part.type === 'tool_call_delta'))
     Object.assign(group, executionStatus(state.view!, preparing ? 'preparing' : 'working'))
     process(group).active = true
   } else if (state.view && ['compacting', 'stopping'].includes(state.view.status) && !runID) {

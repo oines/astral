@@ -28,6 +28,30 @@ type PendingEdit struct {
 	Mode string  `json:"mode,omitempty"`
 }
 
+// The Composer owns only messages submitted through Web and ACP. Other
+// drivers (including scheduled prompts with display text) share the same
+// Core queue, but their delivery belongs to the originating service.
+func pendingOwnerMetadata(input core.InputRecord) (messages.Metadata, bool) {
+	var metadata messages.Metadata
+	if input.Message == nil || json.Unmarshal(input.Message.Metadata, &metadata) != nil {
+		return messages.Metadata{}, false
+	}
+	return metadata, (metadata.Source == "web" || metadata.Source == "acp") &&
+		(len(metadata.Files) != 0 || strings.TrimSpace(metadata.DisplayText) != "")
+}
+
+func (r *runtime) pendingOwnerInput(ctx context.Context, id string) (core.InputReceipt, messages.Metadata, error) {
+	receipt, err := r.core.Load().LookupInput(ctx, id)
+	if err != nil {
+		return core.InputReceipt{}, messages.Metadata{}, err
+	}
+	metadata, ok := pendingOwnerMetadata(receipt.InputRecord)
+	if receipt.State != core.InputPending || !ok {
+		return core.InputReceipt{}, messages.Metadata{}, core.ErrNotFound
+	}
+	return receipt, metadata, nil
+}
+
 // UpdatePending changes one accepted input. Attachments are already frozen;
 // editing its text never reads them from the Computer again.
 func (s *Service) UpdatePending(ctx context.Context, id, inputID string, edit PendingEdit) error {
@@ -45,21 +69,11 @@ func (s *Service) UpdatePending(ctx context.Context, id, inputID string, edit Pe
 	if err := r.requireRunnable(ctx); err != nil {
 		return err
 	}
+	receipt, metadata, err := r.pendingOwnerInput(ctx, inputID)
+	if err != nil {
+		return err
+	}
 	if edit.Text != nil {
-		receipt, err := r.core.Load().LookupInput(ctx, inputID)
-		if err != nil {
-			return err
-		}
-		var metadata messages.Metadata
-		if receipt.Message == nil {
-			return domain.Invalid("input is not editable")
-		}
-		if err = json.Unmarshal(receipt.Message.Metadata, &metadata); err != nil {
-			return err
-		}
-		if metadata.Source != "web" && metadata.Source != "acp" {
-			return domain.Invalid("only owner messages can be edited")
-		}
 		if strings.TrimSpace(*edit.Text) == "" && len(metadata.Files) == 0 {
 			return domain.Invalid("message or attachment is required")
 		}
@@ -96,6 +110,9 @@ func (s *Service) RemovePending(ctx context.Context, id, inputID string) error {
 	if err := r.requireRunnable(ctx); err != nil {
 		return err
 	}
+	if _, _, err = r.pendingOwnerInput(ctx, inputID); err != nil {
+		return err
+	}
 	if err = r.core.Load().ClearQueuedInput(ctx, inputID); err != nil {
 		return err
 	}
@@ -114,6 +131,14 @@ func (s *Service) MovePending(ctx context.Context, id, inputID, beforeID string)
 	defer r.mu.Unlock()
 	if err := r.requireRunnable(ctx); err != nil {
 		return err
+	}
+	if _, _, err = r.pendingOwnerInput(ctx, inputID); err != nil {
+		return err
+	}
+	if beforeID != "" {
+		if _, _, err = r.pendingOwnerInput(ctx, beforeID); err != nil {
+			return err
+		}
 	}
 	if err = r.core.Load().MoveQueuedInput(ctx, inputID, beforeID); err != nil {
 		return err

@@ -62,7 +62,7 @@ function toggleDirectory() {
   if (narrow.value) drawerOpen.value = next
   else if (state.value) state.value.directoryOpen = next
 }
-function resolved(key: string, file: FileRef) { surface.updateFile(key, file, props.rootID) }
+function resolved(key: string, file: FileRef, sessionID: string) { surface.updateFile(key, file, props.rootID, sessionID) }
 function openFile(file: ComputerFile) {
   const sessionID = directoryTarget.value?.sessionID
   if (sessionID && !app.deletedSessions.has(sessionID) && surface.workspaceFor(props.rootID)) surface.openPath(file, sessionID, props.rootID)

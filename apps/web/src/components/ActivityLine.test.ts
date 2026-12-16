@@ -39,4 +39,16 @@ describe('ActivityLine summaries', () => {
     expect(html).toContain('class="direct-tool"')
     expect(html).not.toContain('Checking files')
   })
+
+  it('reports a foreground command wait in preference to a stale summary', async () => {
+    const items: ProcessItem[] = [
+      { kind: 'reasoning', key: 'why', text: 'Start tests' },
+      { kind: 'tool', key: 'exec', entry: {
+        id: 'cmd', kind: 'tool_started', sequence: 1, session_id: 'session', time: '', version: 7,
+        tool: { invocation: { assistant_id: 'assistant', execution_id: 'exec', run_id: 'run', session_id: 'session', turn_id: 'turn', call: { id: 'call', name: 'exec_command', arguments: { cmd: 'go test' } } } },
+      } },
+    ]
+    expect(await render(true, items, true)).toContain('>waitingCommand<')
+    expect(await render(true, items)).toContain('>Checking files<')
+  })
 })

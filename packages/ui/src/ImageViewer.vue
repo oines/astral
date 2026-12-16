@@ -8,7 +8,7 @@ import { clampImageView, fitImage, MAX_IMAGE_ZOOM, pinchImage, refitImageView, z
 import type { ImageViewerItem, ImageViewerLabels } from './image-viewer-types'
 
 const props = defineProps<{ open: boolean; items: ImageViewerItem[]; index: number; labels: ImageViewerLabels }>()
-const emit = defineEmits<{ 'update:open': [value: boolean]; 'update:index': [value: number] }>()
+const emit = defineEmits<{ 'update:open': [value: boolean]; 'update:index': [value: number]; closeAutoFocus: [event: Event] }>()
 
 const activeIndex = computed(() => Math.max(0, Math.min(props.items.length - 1, props.index)))
 const item = computed(() => props.items[activeIndex.value])
@@ -343,6 +343,7 @@ function focusClose(event: Event) {
         class="image-viewer"
         :aria-describedby="undefined"
         @open-auto-focus="focusClose"
+        @close-auto-focus="emit('closeAutoFocus', $event)"
         @keydown="onKeydown"
         @pointerdown.capture="onSurfacePointerDown"
         @pointermove.capture="onSurfacePointerMove"
@@ -360,6 +361,10 @@ function focusClose(event: Event) {
           >
             {{ item?.name || labels.title }}
           </DialogTitle>
+          <slot
+            name="actions"
+            :ready="!!displayedSrc && (!item?.originalSrc || displayedSrc === item.originalSrc)"
+          />
           <DialogClose
             class="button button-ghost image-viewer-control"
             data-viewer-close
@@ -429,6 +434,7 @@ function focusClose(event: Event) {
             {{ labels.retry }}
           </Button>
         </div>
+        <slot name="feedback" />
         <footer
           class="image-viewer-toolbar"
         >

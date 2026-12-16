@@ -387,7 +387,7 @@ func (s *Service) shouldParticipate(ctx context.Context, b domain.ConversationBi
 		return false, err
 	}
 	ctx = modelbridge.WithSessionID(ctx, b.SessionID)
-	selected, err := s.Harness.Models.ResolveSelection(ctx, selection)
+	selected, err := s.Harness.Models.ResolveAuxiliary(ctx, selection)
 	if err != nil {
 		return false, err
 	}
@@ -419,7 +419,8 @@ func (s *Service) shouldParticipate(ctx context.Context, b domain.ConversationBi
 	if err != nil {
 		return false, err
 	}
-	reply, err := model.Stream(ctx, request, func(core.ModelEvent) {})
+	call := modelbridge.AuxiliaryCall{Purpose: modelbridge.PurposeGroupProbe, SessionID: b.SessionID, AgentID: b.AgentID}
+	reply, err := s.Harness.Models.StreamAuxiliary(ctx, call, selected, request)
 	if err != nil {
 		return false, err
 	}

@@ -61,7 +61,11 @@ export const useSurfaceStore = defineStore('surface', () => {
     const activeKey = index >= 0 ? target.tabs[index]!.key : key
     if (index >= 0) {
       const previous = target.tabs[index]!
-      if (!(previous.kind === 'file' && previous.ref && value.kind === 'file' && value.ref)) target.tabs[index] = { ...previous, ...value, key: activeKey } as SurfaceTab
+      // Keep a loaded preview within its Session. A shared attachment opened
+      // from a different transcript must use that transcript's permissions.
+      const keepPreview = previous.kind === 'file' && value.kind === 'file' && previous.sessionID === value.sessionID
+        && previous.ref && (previous.id === value.id || value.ref)
+      if (!keepPreview) target.tabs[index] = { ...value, key: activeKey }
     }
     else target.tabs.push({ ...value, key })
     target.activeKey = activeKey
@@ -75,13 +79,19 @@ export const useSurfaceStore = defineStore('surface', () => {
     workspace.value.activeKey = key
     workspace.value.visible = true
   }
-  function updateFile(key: string, file: FileRef, owner = rootID.value) {
+  function updateFile(key: string, file: FileRef, owner: string, sessionID: string) {
     const value = workspaces.value[owner]
     const tab = value?.tabs.find(tab => tab.key === key)
-    if (!value || tab?.kind !== 'file' || tab.id !== file.id) return
+    if (!value || tab?.kind !== 'file' || tab.id !== file.id || tab.sessionID !== sessionID) return
     tab.ref = file
     const duplicate = value.tabs.find(other => other.key !== key && other.kind === 'file' && (other.sessionID === tab.sessionID || other.ref?.id) && other.ref?.computer_id === file.computer_id && other.ref.path === file.path && (other.ref.version || '') === (file.version || ''))
-    if (!duplicate) return
+    if (duplicate?.kind !== 'file') return
+    // Metadata may arrive out of order. Never switch an active preview to a
+    // different Session just because it already had a tab for the same file.
+    if (value.activeKey === key && duplicate.sessionID !== tab.sessionID) {
+      value.tabs = value.tabs.filter(other => other.key !== duplicate.key)
+      return
+    }
     value.tabs = value.tabs.filter(other => other.key !== key)
     if (value.activeKey === key) value.activeKey = duplicate.key
   }

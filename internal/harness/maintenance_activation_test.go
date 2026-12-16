@@ -396,7 +396,8 @@ func TestCompactDoesNotAutoStartPreExistingPendingInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := session.FollowUp(f.ctx, core.Input{ID: "pre-existing-pending", Message: core.User(oldMarker)}); err != nil {
+	message := messages.Web("pre-existing-pending", oldMarker, "Owner", time.Now(), nil)
+	if _, err := session.FollowUp(f.ctx, core.Input{ID: "pre-existing-pending", Message: message}); err != nil {
 		releaseCore()
 		t.Fatal(err)
 	}

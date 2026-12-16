@@ -1,5 +1,5 @@
 export {
-  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bot, Check, ChevronDown, ChevronRight,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bot, ChartNoAxesColumn, Check, ChevronDown, ChevronRight,
   ChevronsUpDown, Circle, CircleAlert, CircleCheck, CircleHelp, CircleStop, Clock3,
   Code2, Copy, Download, Ellipsis, ExternalLink, Eye, File, FileCode, FileImage,
   FileText, FolderOpen, FolderTree, GitBranch, Github, Globe, GripVertical, HardDrive, Image, Info, LoaderCircle,

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onErrorCaptured, onMounted, ref, shallowRef, watch, type Component } from 'vue'
+import { computed, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, onErrorCaptured, onMounted, ref, shallowRef, watch, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, useDelayedPending } from '@astral/ui'
 import { Check, Copy, Download, ExternalLink, RefreshCw } from '@astral/icons'
 import { previewFileURL, type PreviewFile } from '../../lib/computer-file'
+import { quoteTarget } from '../../lib/file-quote'
 import { errorText } from '../../lib/api'
 import { useFilePreview } from '../../composables/useFilePreview'
 import { useFileReveal } from '../../composables/useFileReveal'
@@ -14,6 +15,11 @@ import DownloadFilePreview from './renderers/DownloadFilePreview.vue'
 
 const props = withDefaults(defineProps<{ file: PreviewFile; sessionID: string; computerName?: string }>(), { computerName: '' })
 const { t } = useI18n()
+const target = inject(quoteTarget, undefined)
+function quote() {
+  const focus = target?.quoteFile(props.sessionID, props.file)
+  if (focus) void nextTick(focus)
+}
 const scrollHost = ref<HTMLElement>()
 const scroll = createPreviewScrollState(() => scrollHost.value)
 onMounted(scroll.activate)
@@ -100,6 +106,14 @@ const native = useFileReveal(() => ({ computerID: props.file.computer_id, sessio
     <div class="file-preview-toolbar">
       <span class="file-preview-source small muted">{{ computerName || file.computer_id }}<span v-if="format"> · {{ format }}</span></span>
       <div class="row">
+        <Button
+          v-if="target?.canQuote(sessionID)"
+          variant="ghost"
+          size="small"
+          @click="quote"
+        >
+          {{ t('workspaceQuoteFile') }}
+        </Button>
         <Button
           variant="ghost"
           size="icon"
@@ -193,8 +207,8 @@ const native = useFileReveal(() => ({ computerID: props.file.computer_id, sessio
 </template>
 <style scoped>
 .file-preview { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; padding: 12px 20px 24px; overflow: auto; height: 100%; }
-.file-preview-toolbar { position: sticky; top: -12px; z-index: 1; background: var(--bg); display: flex; align-items: center; justify-content: space-between; min-height: 34px; gap: 12px; }
-.file-preview-toolbar .row { gap: 2px; }
+.file-preview-toolbar { position: sticky; top: -12px; z-index: 1; background: var(--bg); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; min-height: 34px; gap: 4px 12px; }
+.file-preview-toolbar .row { gap: 2px; flex-wrap: wrap; margin-left: auto; }
 .file-preview-source { min-width: 0; overflow-wrap: anywhere; }
 .file-preview-path { min-width: 0; flex-shrink: 0; white-space: nowrap; overflow-x: auto; overflow-y: hidden; margin: 0; }
 .file-preview-error { display: flex; align-items: flex-start; gap: 12px; }

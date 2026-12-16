@@ -1,4 +1,5 @@
 export const workspaceEn = {
+  workspaceQuoteFile: 'Reference in chat', workspacePathReference: 'File on {computer} · {path}',
   workspaceFiles: 'Files', workspaceSubagents: 'Subagents', workspaceOpen: 'Open files and subagents',
   workspaceClose: 'Close side panel', workspaceCloseTab: 'Close {name}', workspaceTabs: 'Open content',
   workspaceShowFiles: 'Show file browser', workspaceHideFiles: 'Hide file browser',
@@ -7,6 +8,7 @@ export const workspaceEn = {
   workspaceUnknownStatus: 'Status unavailable', workspaceFile: 'File', workspaceLocateUnavailable: 'The file location could not be loaded.',
 }
 export const workspaceZh: typeof workspaceEn = {
+  workspaceQuoteFile: '引用到对话', workspacePathReference: '引用文件 · {computer} · {path}',
   workspaceFiles: '文件', workspaceSubagents: '子代理', workspaceOpen: '打开文件与子代理',
   workspaceClose: '关闭右侧栏', workspaceCloseTab: '关闭{name}标签', workspaceTabs: '已打开内容',
   workspaceShowFiles: '展开文件管理器', workspaceHideFiles: '收起文件管理器',

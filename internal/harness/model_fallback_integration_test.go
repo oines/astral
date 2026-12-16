@@ -13,7 +13,49 @@ import (
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/messages"
+	"github.com/oines/astral/internal/modelbridge"
+	"github.com/oines/astral/internal/modelusage"
+	"github.com/oines/astral/internal/persistence"
 )
+
+func TestModelRecoveryUsageFollowsProbedModel(t *testing.T) {
+	f := newFixture(t, 0, func(context.Context, int, map[string]any) any { return textReply("OK") })
+	target := anotherModel(t, f)
+	r, err := f.service.open(f.ctx, f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := make(auxiliaryRecords, 4)
+	f.service.Models.UsageRecorder = records
+	if err := r.probeModel(f.ctx, core.ModelSelection{ID: target.ID}); err != nil {
+		t.Fatal(err)
+	}
+	records.check(t, modelbridge.PurposeModelRecovery, f.session.ID, f.agent.ID, target)
+}
+
+func TestModelRecoveryDoesNotWaitForUsageWrite(t *testing.T) {
+	f := newFixture(t, 0, func(context.Context, int, map[string]any) any { return textReply("OK") })
+	target := anotherModel(t, f)
+	r, err := f.service.open(f.ctx, f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.service.Models.UsageRecorder = modelusage.Recorder{Store: f.store}
+	// A valid probe must return before the database allows metering to proceed.
+	// A synchronous timeout that silently discards the write also fails this test.
+	err = f.store.Update(f.ctx, func(_ *persistence.Tx) error {
+		ctx, cancel := context.WithTimeout(f.ctx, time.Second)
+		defer cancel()
+		return r.probeModel(ctx, core.ModelSelection{ID: target.ID})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := modelusage.New(f.store, f.coreStore, f.service.Timezone).Overview(f.ctx, 7)
+	if err != nil || data.Partial || len(data.Buckets) != 1 || data.Buckets[0].Requests != 1 || data.Buckets[0].AgentID != f.agent.ID || data.Buckets[0].ProfileID != target.ID {
+		t.Fatalf("expected one recorded probe after releasing the writer: %+v %v", data, err)
+	}
+}
 
 func TestNewSessionSkipsDisabledPreferredModelWithoutLosingPreference(t *testing.T) {
 	f := newFixture(t, 0, func(_ context.Context, _ int, request map[string]any) any {
