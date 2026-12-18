@@ -473,8 +473,20 @@ func TestSubagentMidRunFailureWakesParentWithPriorPassiveProgressAndErrorOnce(t 
 		payload := encode(map[string]any{"error": map[string]any{"type": "invalid_request_error", "code": "invalid_api_key", "message": subagentFailureMarker}})
 		return &http.Response{StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized", Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(payload)), Request: request}, nil
 	})
+	// A 401 now cools the failed profile for the entire instance. Give
+	// the parent a healthy selection while the child exhausts the Bot's
+	// sole priority entry. Keep the actual failure and wake-up assertions.
+	parentModel := anotherModel(t, f)
+	if err := f.service.SelectModel(f.ctx, f.session.ID, parentModel.ID); err != nil {
+		t.Fatal(err)
+	}
 	parent := subagentTestSeed(t, f)
-	child := subagentTestSpawn(t, f, parent, "mid-run-provider-failure", "Inspect the actual working directory, then report its result.", false)
+	child, err := f.service.spawnSubagent(f.ctx, parent, core.Invocation{SessionID: parent.id, ExecutionID: "mid-run-provider-failure"}, SpawnAgentInput{
+		Task: "Inspect the actual working directory, then report its result.", Model: f.agent.DefaultModelID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case <-secondRequest:
 	case <-f.ctx.Done():
