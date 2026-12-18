@@ -27,7 +27,7 @@ func TestModelRecoveryUsageFollowsProbedModel(t *testing.T) {
 	}
 	records := make(auxiliaryRecords, 4)
 	f.service.Models.UsageRecorder = records
-	if err := r.probeModel(f.ctx, core.ModelSelection{ID: target.ID}); err != nil {
+	if err := r.probeModel(f.ctx, core.ModelSelection{ID: target.ID}, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	records.check(t, modelbridge.PurposeModelRecovery, f.session.ID, f.agent.ID, target)
@@ -46,7 +46,7 @@ func TestModelRecoveryDoesNotWaitForUsageWrite(t *testing.T) {
 	err = f.store.Update(f.ctx, func(_ *persistence.Tx) error {
 		ctx, cancel := context.WithTimeout(f.ctx, time.Second)
 		defer cancel()
-		return r.probeModel(ctx, core.ModelSelection{ID: target.ID})
+		return r.probeModel(ctx, core.ModelSelection{ID: target.ID}, time.Time{})
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -1,4 +1,4 @@
-// Package recall provides read-only, Agent-scoped access to durable conversation
+// Package recall provides read-only, Bot-scoped access to durable conversation
 // history. Its SQLite database is a disposable text index, never a source of
 // execution state. No operation opens a model or a Session runtime.
 package recall
@@ -41,8 +41,8 @@ type SearchRequest struct {
 	Query          string     `json:"query,omitempty" description:"Plain text, not an FTS expression. Required on the first page. Words are ANDed by default; ASCII/Latin terms match by word prefix, separator-delimited segments and camelCase sub-tokens (not arbitrary mid-word suffixes), while Chinese terms of 2+ characters match contiguous substrings via 2-grams. phrase requires the entire query to match consecutively."`
 	Match          string     `json:"match,omitempty" enum:"all,any,phrase" description:"Default all. all/any split on Unicode whitespace and match within one text part, not across a whole Session."`
 	CaseSensitive  bool       `json:"case_sensitive,omitempty"`
-	Scope          string     `json:"scope,omitempty" enum:"dialogue,all,tool,event" description:"Default dialogue (conversation messages, external IM messages, send_message replies, attachments; excludes tool logs and system events) unless kinds or tool role are specified explicitly. Use all to include tool calls/results and system events."`
-	SessionIDs     []string   `json:"session_ids,omitempty" description:"Omit to search all Sessions owned by the current Agent, including archived Sessions and inherited Fork history."`
+	Scope          string     `json:"scope,omitempty" enum:"dialogue,all,tool,event" description:"Use tool for tool logs or all to include dialogue and system events too. Defaults to dialogue unless kinds, tool_names, or the tool or system role is specified, in which case it defaults to all."`
+	SessionIDs     []string   `json:"session_ids,omitempty" description:"Omit to search this Bot's accessible sessions, including archived sessions, inherited Fork history and earlier turns in the current session before compaction."`
 	Source         string     `json:"source,omitempty"`
 	ComputerID     string     `json:"computer_id,omitempty" description:"Filter Sessions bound to a specific Computer ID."`
 	CWD            string     `json:"cwd,omitempty" description:"Filter Sessions whose working directory equals or sits under this path."`
@@ -50,7 +50,7 @@ type SearchRequest struct {
 	Archived       *bool      `json:"archived,omitempty"`
 	Roles          []string   `json:"roles,omitempty" description:"Optional user, assistant, tool or system role filter."`
 	Kinds          []string   `json:"kinds,omitempty" description:"message, observation, tool_call, tool_result, attachment, summary, event. Default excludes summary; original pre-compaction history remains searchable."`
-	ToolNames      []string   `json:"tool_names,omitempty" description:"Optional tool name filter for tool_call/tool_result blocks."`
+	ToolNames      []string   `json:"tool_names,omitempty" description:"Optional list of tool names to filter tool calls and results within the selected scope."`
 	After          *time.Time `json:"after,omitempty" description:"Inclusive original entry time, RFC3339."`
 	Before         *time.Time `json:"before,omitempty" description:"Exclusive original entry time, RFC3339."`
 	Order          string     `json:"order,omitempty" enum:"relevance,newest,oldest" description:"Default relevance (BM25 + dialogue weighting; best-effort ranking across pages if concurrent writes update corpus statistics). Use newest or oldest for strictly deterministic chronological pagination."`
@@ -135,10 +135,10 @@ type OutlineItem struct {
 	Preview        string    `json:"preview"`
 	Chars          int       `json:"chars"`
 	Ref            string    `json:"ref"`
-	ReadURL        string    `json:"read_url"`
+	ReadURL        string    `json:"read_url" description:"Read this item's text. For a paired tool step this reads the call."`
 	ResultChars    int       `json:"result_chars,omitempty"`
 	ResultRef      string    `json:"result_ref,omitempty"`
-	ResultReadURL  string    `json:"result_read_url,omitempty"`
+	ResultReadURL  string    `json:"result_read_url,omitempty" description:"Read the saved result of a paired tool call. Use offset and length for long results."`
 }
 
 type OutlinePage struct {

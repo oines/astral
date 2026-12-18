@@ -55,6 +55,10 @@ func schedulerSetProbeAt(t *testing.T, f *fixture, at time.Time) {
 	if err := f.store.Maintenance(f.ctx, modelFallbackKind, f.session.ID, &state); err != nil {
 		t.Fatal(err)
 	}
+	// Advance both the task deadline and the instance cooldown.
+	if at.Before(time.Now()) {
+		endModelCooldown(t, f, state.Preferred.ID)
+	}
 	state.NextProbeAt = at
 	if err := f.service.saveModelFallback(f.ctx, state); err != nil {
 		t.Fatal(err)

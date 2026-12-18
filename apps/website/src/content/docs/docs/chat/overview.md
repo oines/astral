@@ -40,7 +40,7 @@ Under the account's **Connected chats**, each group has two controls:
 - **Include group chat messages** (on by default): Ordinary messages delivered by the platform enter the session as context (including follow-up details while the Bot is working). Turn it off to archive ordinary chatter without adding it to context—only `@` mentions, replies, pokes, and the Bot's own messages enter the session. Re-enabling does not backfill messages from while it was off.
 - **Reply mode** (available when group messages are included):
   - **Reply when mentioned** (default): Responds only on real `@` mentions, replies to the Bot, or pokes where supported.
-  - **Participate proactively**: Also evaluates whether an idle Bot should chime in after 10 seconds of quiet or 60 seconds from the first pending message, using the Bot's [Group participation model](/docs/usage/bots/#group-participation-and-activity-summary-models).
+  - **Participate proactively**: Also evaluates whether an idle Bot should chime in after 10 seconds of quiet or 60 seconds from the first pending message, using the Bot's [Group participation model](/docs/usage/bots/#group-participation-model).
 
 The Bot only sees messages the platform delivers; earlier chat history before setup is not imported automatically.
 

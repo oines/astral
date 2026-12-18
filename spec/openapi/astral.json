@@ -142,6 +142,15 @@
           "boundary_notice": {
             "type": "string"
           },
+          "finish_reason": {
+            "type": "string"
+          },
+          "handoff_id": {
+            "type": "string"
+          },
+          "history_end_notice": {
+            "type": "string"
+          },
           "input_tokens": {
             "type": "integer"
           },
@@ -154,6 +163,9 @@
           "model_revision": {
             "type": "string"
           },
+          "omitted_tool_batch_id": {
+            "type": "string"
+          },
           "options": {
             "$ref": "#/components/schemas/astral_core_GenerationOptions"
           },
@@ -161,6 +173,9 @@
             "type": "string"
           },
           "through_id": {
+            "type": "string"
+          },
+          "tool_batch_overflow_notice": {
             "type": "string"
           },
           "usage": {
@@ -448,6 +463,9 @@
           },
           "context_digest": {
             "type": "string"
+          },
+          "handoff": {
+            "type": "boolean"
           },
           "model": {
             "$ref": "#/components/schemas/astral_core_ModelSpec"
@@ -2209,6 +2227,9 @@
           "deletion": {
             "type": "boolean"
           },
+          "handoff_enabled": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -2251,6 +2272,7 @@
           "updated_at",
           "name",
           "model_auto_restore",
+          "handoff_enabled",
           "allowed_computers"
         ],
         "type": "object"
@@ -5057,6 +5079,20 @@
         ],
         "type": "object"
       },
+      "astral_internal_harness_ToolPreview": {
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "astral_internal_harness_View": {
         "properties": {
           "agent_id": {
@@ -5790,6 +5826,9 @@
           },
           "subagent_activity_cursor": {
             "type": "string"
+          },
+          "tool_preview": {
+            "$ref": "#/components/schemas/astral_internal_harness_ToolPreview"
           },
           "view": {
             "$ref": "#/components/schemas/astral_internal_harness_View"
@@ -7099,6 +7138,7 @@
             "type": "string"
           },
           "read_url": {
+            "description": "Read this item's text. For a paired tool step this reads the call.",
             "type": "string"
           },
           "ref": {
@@ -7108,6 +7148,7 @@
             "type": "integer"
           },
           "result_read_url": {
+            "description": "Read the saved result of a paired tool call. Use offset and length for long results.",
             "type": "string"
           },
           "result_ref": {
@@ -7280,7 +7321,7 @@
             "type": "array"
           },
           "scope": {
-            "description": "Default dialogue (conversation messages, external IM messages, send_message replies, attachments; excludes tool logs and system events) unless kinds or tool role are specified explicitly. Use all to include tool calls/results and system events.",
+            "description": "Use tool for tool logs or all to include dialogue and system events too. Defaults to dialogue unless kinds, tool_names, or the tool or system role is specified, in which case it defaults to all.",
             "enum": [
               "dialogue",
               "all",
@@ -7290,7 +7331,7 @@
             "type": "string"
           },
           "session_ids": {
-            "description": "Omit to search all Sessions owned by the current Agent, including archived Sessions and inherited Fork history.",
+            "description": "Omit to search this Bot's accessible sessions, including archived sessions, inherited Fork history and earlier turns in the current session before compaction.",
             "items": {
               "type": "string"
             },
@@ -7300,7 +7341,7 @@
             "type": "string"
           },
           "tool_names": {
-            "description": "Optional tool name filter for tool_call/tool_result blocks.",
+            "description": "Optional list of tool names to filter tool calls and results within the selected scope.",
             "items": {
               "type": "string"
             },
@@ -8115,7 +8156,7 @@
     }
   },
   "info": {
-    "description": "Owner, Bot, bound Agent Gateway and authenticated Daemon interfaces. Streams use separate clients.",
+    "description": "Owner API, Bot API, Computer API and authenticated Daemon interfaces. Streams use separate clients.",
     "title": "Astral API",
     "version": "0.1.0"
   },
@@ -20860,7 +20901,7 @@
     },
     "/v1/sessions": {
       "get": {
-        "description": "List this Agent's Sessions across Computers, newest activity first. Returns lightweight metadata, includes archived Sessions by default, and never opens execution runtimes. Follow next_cursor to enumerate the fixed snapshot.",
+        "description": "List this Bot's accessible sessions across Computers, newest activity first. Returns lightweight metadata, includes archived sessions by default, and never opens execution runtimes. Follow next_cursor to enumerate the fixed snapshot.",
         "operationId": "agentSessions",
         "parameters": [
           {
@@ -20970,7 +21011,7 @@
     },
     "/v1/sessions/search": {
       "post": {
-        "description": "Search committed text across this Agent's Sessions. Defaults: scope=dialogue (user messages, assistant replies, IM observations and send_message; pass scope=all or scope=tool or tool_names to include tool calls/results), order=relevance (BM25 weighted by scope; best-effort ranking across pages under concurrent writes—use newest/oldest for strictly deterministic exhaustive pagination), all whitespace-separated terms, case-insensitive, 600 characters per passage, 50 passages per page. Pass group_by=session (with max_per_session 1–10, default 2) to fold hits by Session and return session_match_count. Supports computer_id, cwd, source, conversation_id, session_ids, roles, kinds, tool_names and after/before filters. ASCII/Latin terms match by word prefix, separator-delimited segments and camelCase sub-tokens (not arbitrary mid-word suffixes); Chinese 2+ character terms match contiguous substrings via 2-grams, with exact-scan fallback for single-character or punctuation queries. Independent Fork copies remain distinct; shared-rollout ancestors are deduplicated; pre-compaction originals remain searchable. Use each hit's read_url or /v1/sessions/{id}/outline to expand context.",
+        "description": "Search committed text across this Bot's accessible sessions, including earlier turns in the current session before compaction. By default, search dialogue in order of relevance. For tool logs use scope=tool or scope=all, optionally filtering by tool_names. Use group_by=session to group matches and get session_match_count. Independent Fork copies remain distinct and shared ancestors are deduplicated. Open a hit's read_url to read the passage or inspect nearby steps via /v1/sessions/{id}/outline.",
         "operationId": "agentSearchSessions",
         "requestBody": {
           "content": {
@@ -21180,7 +21221,7 @@
     },
     "/v1/sessions/{id}/outline": {
       "get": {
-        "description": "Return a compact chronological skeleton of a Session: user/assistant previews, paired tool_call+tool_result steps with error markers and spawn_agent child_session_id, character sizes, and exact ref/result_ref/read_url handles for on-demand full expansion via /v1/sessions/{id}/history. Supports view=steps|dialogue|user, anchoring around a ref, or filtering by after/before timestamps.",
+        "description": "Inspect a session in chronological order. Use view=steps for paired tool calls and results, errors and delegated child_session_id values, or view=dialogue or view=user for messages. On a paired step follow read_url for the tool call and result_read_url for the saved result. Both point to /v1/sessions/{id}/history. Anchor around a ref or filter by after/before timestamps.",
         "operationId": "agentSessionOutline",
         "parameters": [
           {

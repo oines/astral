@@ -1,6 +1,6 @@
 ---
 title: "Configure Bots"
-description: "Set a Bot's persona, model priority and fallback, group participation and activity summary models, and computer access."
+description: "Set a Bot's persona, model priority and fallback, the group participation model, and computer access."
 ---
 
 A **Bot** is a persistent assistant with its own persona, model policy, computer permissions, and chat accounts. Astral includes a default **Astral** Bot for everyday use; create additional Bots when you need separate trust levels (such as personal work vs. public group chats).
@@ -15,7 +15,7 @@ Use **Persona** for standing preferences that apply across this Bot's work (leav
 
 ## Model priority and fallback
 
-Under **Basic settings → Model priority**, place your preferred model first and add backups below it. Each row keeps its own reasoning setting; drag the handle on the left to reorder (saved automatically).
+Under **Basic settings → Models**, place your preferred model first and add backups below it. Each row keeps its own reasoning setting. Drag the handle on the left to reorder the list. Astral saves the changes automatically.
 
 When Astral falls back to a backup model, the conversation context is sent to that provider too—only list models you trust with this Bot's tasks.
 
@@ -26,14 +26,19 @@ When Astral falls back to a backup model, the conversation context is sent to th
   - **Off:** Once a session falls back to a backup, later turns continue using that backup. If every candidate fails, the task pauses until you fix a model and click continue.
   - **On:** While a task is running on a backup or waiting for a model, Astral sends a minimal probe to the preferred model every 60 seconds (or notices when another session succeeds on it) and switches back at the next safe boundary. Idle sessions do not poll; when a new run starts after cooldown, Astral probes before resuming. Probes are real model calls and may incur charges.
 
-## Group participation and activity summary models
+If Astral confirms that a model is unavailable because of a quota, rate limit, or service outage, other Bots, sessions, and subagents on the same server temporarily skip that model configuration and share recovery checks. Each Bot still decides whether to switch back based on its own settings. Separate configurations for the same model stay independent. A context limit error affects only the task that hit it.
 
-Both auxiliary models live under **Basic settings** and default to **Follow the current conversation model**. You can also pin either one to a fixed model (activity summaries can also be turned **Off**).
+## Let a Bot compact its own context
 
-- **Group participation model:** In “Follow” mode, uses the session's currently active model and reasoning setting (including a backup model after an automatic fallback). Sends a single request per batch; **it does not follow the fallback order on its own failure**—it simply skips that batch without affecting the main session.
-- **Activity summary model:** In “Follow” mode, tracks whichever model is actively executing the current run (following automatically after a main-run fallback) at that model's lowest available reasoning level (off when supported). **It does not follow the fallback order on timeout or error**—it drops the summary and keeps the default action hint without blocking the run.
+When a long task moves from research to implementation, a Bot can summarize its findings, decisions, and next steps to make room for the rest of the work. To let it choose when to do this, turn on **Allow proactive context compaction** under **Basic settings → Models**. This setting is off by default and applies to all of the Bot's sessions and subagents.
 
-When pinned to a fixed model, each always calls only that model and does not participate in fallback. While watching a live run with activity summaries enabled, a condensed summary of the task and recent steps is sent to the summary model's provider.
+Each session manages its own context and can keep recent messages alongside the summary. You can still read the full history. With either setting, Astral automatically compacts context as it approaches the limit, and you can [compact it manually](/docs/usage/conversations/#context-compaction-and-timezone) at any time.
+
+## Group participation model
+
+For group chats with **Join discussions** enabled, the **Participation model** decides whether the Bot should join in. Under **Basic settings → Models**, the default is **Follow the current conversation model**. This uses the session's active model and reasoning level, including any backup in use. You can also choose a fixed model for these decisions.
+
+Astral makes one request per batch of messages. If that request fails, the Bot skips that batch. The main conversation keeps its current model.
 
 ## Computer access, chat accounts, and external access
 

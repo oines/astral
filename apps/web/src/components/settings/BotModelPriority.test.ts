@@ -91,7 +91,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.clearAllMocks()
   vi.stubGlobal('window', new EventTarget())
-  fixture.agent = reactive({ id: 'bot', revision: 1, created_at: '', updated_at: '', name: 'Bot', allowed_computers: [], default_model_id: 'preferred', default_reasoning: { effort: 'high' }, model_priority: [{ id: 'preferred', reasoning: { effort: 'high' } }, { id: 'disabled', reasoning: {} }], model_auto_restore: false })
+  fixture.agent = reactive({ id: 'bot', revision: 1, created_at: '', updated_at: '', name: 'Bot', allowed_computers: [], default_model_id: 'preferred', default_reasoning: { effort: 'high' }, model_priority: [{ id: 'preferred', reasoning: { effort: 'high' } }, { id: 'disabled', reasoning: {} }], model_auto_restore: false, handoff_enabled: true })
   fixture.models = [{ id: 'preferred', name: 'Preferred', available: true }, { id: 'disabled', name: 'Paused', available: false }, { id: 'alternate', name: 'Alternate', available: true }] as Profile[]
   fixture.save.mockImplementation(async ({ body }) => ({ data: { ...body, revision: body.revision + 1 } }))
   fixture.apply.mockResolvedValue({ data: { updated: 3 } })
@@ -163,13 +163,25 @@ async function fire(node: TestNode, type: string, fields: Record<string, unknown
 }
 
 describe('Bot model priority settings', () => {
+  it('preserves the participation model and saved activity preferences when editing priorities', async () => {
+    const existing = {
+      probe_model_id: 'alternate', probe_reasoning: { effort: 'low' },
+      activity_summary_mode: 'model', activity_summary_model_id: 'old-profile', activity_summary_reasoning: { enabled: false },
+    }
+    Object.assign(fixture.agent!, existing)
+    const view = mount()
+    view.remove(1)
+    await settled()
+    expect(fixture.save).toHaveBeenCalledOnce()
+    expect(fixture.save.mock.calls[0]![0].body).toMatchObject({ ...existing, model_priority: [{ id: 'preferred' }] })
+  })
   it('reorders the complete list while keeping unavailable entries and per-model reasoning', async () => {
     const view = mount()
     view.move(1, -1)
     expect(view.policy.models.map(model => model.id)).toEqual(['disabled', 'preferred'])
     await settled()
     expect(fixture.save).toHaveBeenCalledOnce()
-    expect(fixture.save.mock.calls[0]![0].body).toMatchObject({ model_priority: [{ id: 'disabled', reasoning: {} }, { id: 'preferred', reasoning: { effort: 'high' } }], default_model_id: 'disabled', default_reasoning: {}, model_auto_restore: false })
+    expect(fixture.save.mock.calls[0]![0].body).toMatchObject({ model_priority: [{ id: 'disabled', reasoning: {} }, { id: 'preferred', reasoning: { effort: 'high' } }], default_model_id: 'disabled', default_reasoning: {}, model_auto_restore: false, handoff_enabled: true })
   })
   it('refuses duplicates and restores the confirmed list after a rejected complete save', async () => {
     const view = mount()

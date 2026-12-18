@@ -34,8 +34,10 @@ func unavailableFixtureWithPending(t *testing.T, pending int) (*testkit.Platform
 		t.Fatal(err)
 	}
 	defer releaseCore()
-	// Ordinary readable text, about 1.5 KiB per entry, not opaque provider data.
-	for i := range 40 {
+	// Seed enough readable history to cross the 32,768-token model's
+	// 27,853-token trigger even with a small pending inbox. The old 40
+	// observations measured about 23,900 tokens with the current prompt.
+	for i := range 52 {
 		text := fmt.Sprintf("Earlier conversation %d: ", i) + strings.Repeat("核对资料日期和统计口径，记录已确认事项及下一步。", 20)
 		if _, err = session.InjectContext(p.Context, core.Input{ID: fmt.Sprintf("prior-%d", i), Contexts: []core.Message{core.User(text)}}); err != nil {
 			t.Fatal(err)

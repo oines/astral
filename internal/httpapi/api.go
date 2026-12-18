@@ -503,8 +503,7 @@ func (a *API) usage(ctx context.Context, kind, id string) (Usage, error) {
 	for _, agent := range agents {
 		used := kind == "search" && agent.SearchProviderID == id
 		if kind == "models" || kind == "providers" {
-			used = modelIDs[agent.DefaultModelID] || modelIDs[agent.ProbeModelID] ||
-				agent.ActivitySummaryMode == "model" && modelIDs[agent.ActivitySummaryModelID]
+			used = modelIDs[agent.DefaultModelID] || modelIDs[agent.ProbeModelID]
 			for _, selection := range harness.AgentModelPriority(agent) {
 				used = used || modelIDs[selection.ID]
 			}

@@ -306,7 +306,7 @@ func extract(e core.Entry) []block {
 	}
 	if e.Message != nil {
 		m := e.Message
-		if m.Role == core.RoleDeveloper || m.Failed() || isIgnoredContextKind(m.ContextKind) {
+		if m.Role == core.RoleDeveloper || m.Failed() || isIgnoredContextKind(m.ContextKind) || e.Kind == core.EntryContext && m.ContextKind == core.HandoffReminderKind {
 			return nil
 		}
 		var metadata messages.Metadata

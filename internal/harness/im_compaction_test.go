@@ -15,17 +15,13 @@ func TestCompactionPromptFollowsCurrentIMBinding(t *testing.T) {
 	f := newFixture(t, 0, func(context.Context, int, map[string]any) any {
 		return textReply("confirmed context")
 	})
-	// Seven large-history compactions share this deadline. Leave enough room
+	// Several large-history compactions share this deadline. Leave enough room
 	// for macOS CI under the race detector without reducing coverage or history.
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	t.Cleanup(cancel)
 	f.ctx = ctx
-	compactPrompt := func(id string) string {
+	compactExisting := func(id string) string {
 		t.Helper()
-		if _, err := f.service.Submit(f.ctx, id, InputRequest{ID: domain.ID("input"), Text: strings.Repeat("conversation context ", 5000)}); err != nil {
-			t.Fatal(err)
-		}
-		f.idle(t, id)
 		if err := f.service.Compact(f.ctx, id, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -43,6 +39,14 @@ func TestCompactionPromptFollowsCurrentIMBinding(t *testing.T) {
 			t.Fatal(err)
 		}
 		return request.SystemPrompt
+	}
+	compactPrompt := func(id string) string {
+		t.Helper()
+		if _, err := f.service.Submit(f.ctx, id, InputRequest{ID: domain.ID("input"), Text: strings.Repeat("conversation context ", 5000)}); err != nil {
+			t.Fatal(err)
+		}
+		f.idle(t, id)
+		return compactExisting(id)
 	}
 	setBindings := func(bindings map[string]string) {
 		t.Helper()
@@ -91,6 +95,17 @@ func TestCompactionPromptFollowsCurrentIMBinding(t *testing.T) {
 	}
 	setBindings(map[string]string{f.session.ID: "first"})
 	check("binding an open Session", f.session.ID, imCompactionPrompt)
+	root, err := f.service.open(f.ctx, f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, inherit := range []bool{false, true} {
+		delegate := subagentTestSpawn(t, f, root, domain.ID("execution"), strings.Repeat("Review the delegated task. ", 4000), inherit)
+		subagentTestFinished(t, f, delegate.SessionID)
+		if got := compactExisting(delegate.SessionID); got != defaultPrompt {
+			t.Fatalf("subagent of an IM session did not use the Core prompt (inherit=%t)", inherit)
+		}
+	}
 	f.restart(t)
 	check("reopening a bound Session", f.session.ID, imCompactionPrompt)
 

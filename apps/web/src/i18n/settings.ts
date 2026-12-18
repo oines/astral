@@ -12,8 +12,6 @@ export const settingsEn = {
   agentsNoMatch: 'No matching Bots.', computersNoMatch: 'No matching Computers.',
   defaultModelHint: 'Used when starting a new conversation with this Bot.',
   followSessionModel: 'Follow the current conversation model',
-  activitySummaryModel: 'Activity summary model', activitySummaryReasoningDefault: 'Lowest available',
-  activitySummaryModelHint: 'Condensed details of the Bot’s work are sent to the selected model.',
   externalAccess: {
     title: 'External access', address: { botApi: 'Bot API address', acp: 'ACP WebSocket address' }, copyEndpoint: 'Copy {purpose} address',
     docs: 'Docs', docsLabel: '{purpose} docs',
@@ -100,8 +98,6 @@ export const settingsZh: typeof settingsEn = {
   agentsNoMatch: '没有匹配的 Bot。', computersNoMatch: '没有匹配的电脑。',
   defaultModelHint: '用此 Bot 新建会话时使用的模型。',
   followSessionModel: '跟随当前会话模型',
-  activitySummaryModel: '运行摘要模型', activitySummaryReasoningDefault: '最低可用档位',
-  activitySummaryModelHint: '会将精简后的运行步骤发送给所选模型。',
   externalAccess: {
     title: '外部接入', address: { botApi: 'Bot API 地址', acp: 'ACP WebSocket 地址' }, copyEndpoint: '复制 {purpose} 地址',
     docs: '使用文档', docsLabel: '{purpose} 使用文档',

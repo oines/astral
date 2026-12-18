@@ -57,7 +57,7 @@ func (r *runtime) messageToolFor(ctx context.Context, record domain.Session) (co
 // keeping the tool backend (including running Computer processes) and history.
 func (r *runtime) syncBindingConfig(ctx context.Context, record domain.Session) error {
 	definition, err := r.messageToolFor(ctx, record)
-	prompt := compactionPromptFor(record)
+	prompt := r.compactionPromptFor(record)
 	if err != nil || jsonEqual(definition, r.messageTool) && prompt == r.compactionPrompt {
 		return err
 	}

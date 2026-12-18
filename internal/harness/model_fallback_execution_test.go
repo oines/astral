@@ -169,17 +169,7 @@ func TestModelFallbackNaturalCompletionCancelsInflightRecoveryProbe(t *testing.T
 	case <-f.ctx.Done():
 		t.Fatal("fallback never started")
 	}
-	f.service.modelFallbackMu.Lock()
-	var state modelFallbackState
-	err := f.store.Maintenance(f.ctx, modelFallbackKind, f.session.ID, &state)
-	if err == nil {
-		state.NextProbeAt = time.Now().Add(-time.Second)
-		err = f.service.saveModelFallback(f.ctx, state)
-	}
-	f.service.modelFallbackMu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
+	modelFallbackTestMakeProbeDue(t, f)
 	select {
 	case <-probeStarted:
 	case <-time.After(5 * time.Second):
@@ -233,16 +223,7 @@ func TestModelFallbackProbeRequestPreservesUsableReasoningBudget(t *testing.T) {
 
 func modelFallbackTestMakeProbeDue(t *testing.T, f *fixture) {
 	t.Helper()
-	f.service.modelFallbackMu.Lock()
-	defer f.service.modelFallbackMu.Unlock()
-	var state modelFallbackState
-	if err := f.store.Maintenance(f.ctx, modelFallbackKind, f.session.ID, &state); err != nil {
-		t.Fatal(err)
-	}
-	state.NextProbeAt = time.Now().Add(-time.Second)
-	if err := f.service.saveModelFallback(f.ctx, state); err != nil {
-		t.Fatal(err)
-	}
+	schedulerSetProbeAt(t, f, time.Now().Add(-time.Second))
 }
 
 func TestModelFallbackWaitingSurvivesRestartAndProbeRecoveryReusesToolResult(t *testing.T) {
@@ -497,6 +478,7 @@ func TestModelFallbackKeepsBackupAcrossTurnsAndRestoresWhenConfirmed(t *testing.
 			wantModel, wantPrimary, wantProbes := backup.ID, int64(1), int64(0)
 			switch outcome {
 			case "other Session succeeded":
+				endModelCooldown(t, f, primaryID)
 				healthy.Store(true)
 				other, err := f.service.CreateSession(f.ctx, f.agent.ID, "Confirm provider recovery")
 				if err != nil {
@@ -771,6 +753,9 @@ func TestFallbackCanReturnToPreferredAfterBackupFailsWithAutoRestoreOff(t *testi
 		return modelFallbackTestResponse(request, 200, string(encode(textReply("Completed.")))), nil
 	})
 	for _, id := range []string{"prefer-failed", "backup-failed"} {
+		if id == "backup-failed" {
+			endModelCooldown(t, f, f.agent.DefaultModelID)
+		}
 		if _, err := f.service.Submit(f.ctx, f.session.ID, InputRequest{ID: id, Text: "Complete this turn."}); err != nil {
 			t.Fatal(err)
 		}

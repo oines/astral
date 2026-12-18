@@ -9,8 +9,9 @@ import (
 //go:embed prompts/im-compaction.md
 var imCompactionPrompt string
 
-func compactionPromptFor(record domain.Session) string {
-	if record.BindingID != "" {
+func (r *runtime) compactionPromptFor(record domain.Session) string {
+	// A child shares its root’s tool prefix, but summarizes its own work.
+	if r.subagent == nil && record.SubagentParentID == "" && record.BindingID != "" {
 		return imCompactionPrompt
 	}
 	// An unset Host override leaves the Core default in effect.

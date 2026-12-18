@@ -61,8 +61,15 @@ type activityToolName struct {
 	target string
 }
 
-// activityState belongs to one observed Session. Its owner serializes events,
-// request admission, and results. No stored value aliases an event payload.
+// The optional evidence collected for the retired model summarizer stays
+// separate from live activity. Production observers never allocate it.
+type activityEvidence struct {
+	reasoning [activityReasoningLimit]rune
+	tools     [activityToolLimit]activityToolStep
+}
+
+// activityState belongs to one observed Session. Its owner serializes events.
+// No stored value aliases an event payload.
 type activityState struct {
 	status        ActivityStatus
 	startedAt     time.Time
@@ -73,14 +80,13 @@ type activityState struct {
 	native        bool
 	streamedText  bool
 	lastSummary   string
-	tools         [activityToolLimit]activityToolStep
+	evidence      *activityEvidence
 	toolSize      int
 	toolCount     int
 	toolRevision  uint64
 	declared      [16]activityToolName
 	declaredSize  int
 
-	reasoning      [activityReasoningLimit]rune
 	reasoningNext  int
 	reasoningSize  int
 	reasoningChars uint64
@@ -119,18 +125,21 @@ func (s *activityState) apply(event core.Event, now time.Time) activityChange {
 		}
 		s.streamedText = false
 		if s.active {
-			s.generation++
-			s.clearReasoning()
-			s.native = false
-			return activityChange{publish: s.publish("working", "thinking", "rule", event.Sequence), cancel: true}
+			return s.clearAction(event.Sequence)
 		}
 	case core.EventMessageStart:
 		s.streamedText = false
-		if s.active && s.status.Source == "rule" {
-			return activityChange{publish: s.publish("working", "thinking", "rule", event.Sequence)}
+		if s.active {
+			return s.clearAction(event.Sequence)
 		}
 	case core.EventMessageUpdate:
-		if event.Model == nil || event.Model.Text == "" {
+		if event.Model == nil {
+			break
+		}
+		if event.Model.Type == "tool_call_delta" {
+			return s.clearAction(event.Sequence)
+		}
+		if event.Model.Text == "" {
 			break
 		}
 		switch event.Model.Type {
@@ -165,7 +174,17 @@ func (s *activityState) openSegment(now time.Time) bool {
 	s.status.Segment++
 	s.active = true
 	s.startedAt = now
-	return s.publish("working", "thinking", "rule", s.eventSequence)
+	return s.publish("working", "", "", s.eventSequence)
+}
+
+// Attempt and tool boundaries must not carry an earlier reasoning heading
+// into a request wait or a new action. Empty text lets each client show the
+// appropriate waiting or tool-preparation state from its own stream.
+func (s *activityState) clearAction(sequence uint64) activityChange {
+	s.generation++
+	s.clearReasoning()
+	s.native = false
+	return activityChange{publish: s.publish("working", "", "", sequence), cancel: true}
 }
 
 func (s *activityState) closeSegment(sequence uint64) activityChange {
@@ -182,7 +201,9 @@ func (s *activityState) resetSegment() {
 	s.startedAt = time.Time{}
 	s.clearReasoning()
 	s.toolCount, s.toolRevision, s.requestedToolRevision = 0, 0, 0
-	clear(s.tools[:s.toolSize])
+	if s.evidence != nil {
+		clear(s.evidence.tools[:s.toolSize])
+	}
 	clear(s.declared[:s.declaredSize])
 	s.toolSize, s.declaredSize = 0, 0
 }
@@ -204,42 +225,54 @@ func (s *activityState) publish(state, text, source string, sequence uint64) boo
 
 func (s *activityState) applyReasoning(text string, now time.Time) activityChange {
 	var change activityChange
+	if !s.native && s.status.Text != "thinking" && strings.TrimSpace(text) == "" {
+		return change
+	}
 	if !s.active {
-		if strings.TrimSpace(text) == "" {
-			return change
-		}
 		change.publish = s.openSegment(now)
 	}
 	before := s.reasoningChars
-	var heading string
-	for _, r := range text {
-		if !s.native {
-			s.reasoning[s.reasoningNext] = r
-			s.reasoningNext = (s.reasoningNext + 1) % len(s.reasoning)
-			s.reasoningSize = min(s.reasoningSize+1, len(s.reasoning))
+	if s.evidence != nil && !s.native {
+		for _, r := range text {
+			s.evidence.reasoning[s.reasoningNext] = r
+			s.reasoningNext = (s.reasoningNext + 1) % len(s.evidence.reasoning)
+			s.reasoningSize = min(s.reasoningSize+1, len(s.evidence.reasoning))
 			if !unicode.IsSpace(r) {
 				s.reasoningChars++
 			}
 		}
-		if r == '\n' {
-			if !s.lineTooLong {
-				if title := activityHeading(s.line[:s.lineSize]); title != "" {
-					heading = title
-				}
-			}
-			s.lineSize, s.lineTooLong = 0, false
-			continue
-		}
-		if !s.lineTooLong && s.lineSize+utf8.RuneLen(r) <= len(s.line) {
-			s.lineSize += utf8.EncodeRune(s.line[s.lineSize:], r)
-		} else {
+	}
+	// A streamed heading can span chunks. Keep at most one bounded line,
+	// skipping an oversized line through its next newline without re-encoding.
+	var heading string
+	for len(text) != 0 {
+		line, rest, newline := strings.Cut(text, "\n")
+		if len(line) > len(s.line)-s.lineSize {
 			s.lineTooLong = true
+		} else if !s.lineTooLong {
+			s.lineSize += copy(s.line[s.lineSize:], line)
 		}
+		if !newline {
+			break
+		}
+		if !s.lineTooLong {
+			if title := activityHeading(s.line[:s.lineSize]); title != "" {
+				heading = title
+			}
+		}
+		s.lineSize, s.lineTooLong = 0, false
+		text = rest
 	}
 	if heading != "" {
 		return s.publishHeading(heading, change)
 	}
 	if s.native {
+		return change
+	}
+	if s.status.Source != "summarizer" {
+		change.publish = s.publish("working", "thinking", "rule", s.eventSequence) || change.publish
+	}
+	if s.evidence == nil {
 		return change
 	}
 	if s.requested {
@@ -299,11 +332,14 @@ func (s *activityState) applyMessageEnd(event core.Event) activityChange {
 	for _, part := range event.Message.Content {
 		if part.Type == "tool_call" && part.ToolCall != nil && validActivityToolID(part.ToolCall.ID) {
 			call := part.ToolCall
-			s.declared[s.declaredSize] = activityToolName{
-				id:     strings.Clone(call.ID),
-				name:   activityHead(call.Name, 64),
-				target: activityToolTarget(call.Name, call.Arguments),
+			if s.declaredSize == 0 && s.status.Text != "" {
+				change = s.clearAction(event.Sequence)
 			}
+			tool := activityToolName{id: strings.Clone(call.ID), name: activityHead(call.Name, 64)}
+			if s.evidence != nil {
+				tool.target = activityToolTarget(call.Name, call.Arguments)
+			}
+			s.declared[s.declaredSize] = tool
 			s.declaredSize++
 			if s.declaredSize == len(s.declared) {
 				break
@@ -375,6 +411,15 @@ func activityCommandHead(command string) string {
 
 func validActivityToolID(id string) bool { return id != "" && len(id) <= 256 }
 
+func (s *activityState) declaredTool(id string) activityToolName {
+	for _, call := range s.declared[:s.declaredSize] {
+		if call.id == id && call.name != "" {
+			return call
+		}
+	}
+	return activityToolName{name: "tool"}
+}
+
 func (s *activityState) applyTool(event core.Event, now time.Time) activityChange {
 	if !validActivityToolID(event.ToolCallID) {
 		return activityChange{}
@@ -383,46 +428,47 @@ func (s *activityState) applyTool(event core.Event, now time.Time) activityChang
 	if !s.active {
 		change.publish = s.openSegment(now)
 	}
+	if s.evidence == nil {
+		if event.Type == core.EventToolStart {
+			name := s.declaredTool(event.ToolCallID).name
+			change.publish = s.publish("working", activityToolRule(name), "rule", event.Sequence) || change.publish
+		}
+		return change
+	}
 	state := "running"
 	if event.Type == core.EventToolEnd {
 		state = "finished"
 	}
 	index := 0
-	for index < s.toolSize && s.tools[index].id != event.ToolCallID {
+	for index < s.toolSize && s.evidence.tools[index].id != event.ToolCallID {
 		index++
 	}
-	if event.Type == core.EventToolUpdate && index == s.toolSize && s.toolSize == len(s.tools) {
+	if event.Type == core.EventToolUpdate && index == s.toolSize && s.toolSize == len(s.evidence.tools) {
 		return change
 	}
 	var tool activityToolStep
 	if index < s.toolSize {
-		tool = s.tools[index]
+		tool = s.evidence.tools[index]
 		if tool.State == state || tool.State == "finished" {
 			return change
 		}
-		copy(s.tools[index:], s.tools[index+1:s.toolSize])
+		copy(s.evidence.tools[index:], s.evidence.tools[index+1:s.toolSize])
 	} else {
-		tool = activityToolStep{id: strings.Clone(event.ToolCallID), activityTool: activityTool{Name: "tool"}}
-		for _, name := range s.declared[:s.declaredSize] {
-			if name.id == event.ToolCallID && name.name != "" {
-				tool.Name = name.name
-				tool.Target = name.target
-				break
-			}
-		}
-		if s.toolSize == len(s.tools) {
-			copy(s.tools[:], s.tools[1:])
+		call := s.declaredTool(event.ToolCallID)
+		tool = activityToolStep{id: strings.Clone(event.ToolCallID), activityTool: activityTool{Name: call.name, Target: call.target}}
+		if s.toolSize == len(s.evidence.tools) {
+			copy(s.evidence.tools[:], s.evidence.tools[1:])
 		} else {
 			s.toolSize++
 		}
 		s.toolCount = min(s.toolCount+1, 2)
 	}
 	tool.State = state
-	s.tools[s.toolSize-1] = tool
+	s.evidence.tools[s.toolSize-1] = tool
 	s.toolRevision++
 	s.revision++
 	change.progress = true
-	if s.status.Source == "rule" {
+	if s.status.Source == "rule" || s.status.Source == "" {
 		change.publish = s.publish("working", activityToolRule(tool.Name), "rule", event.Sequence) || change.publish
 	}
 	return change
@@ -442,7 +488,7 @@ func activityToolRule(name string) string {
 }
 
 func (s *activityState) ready(now time.Time) bool {
-	if !s.active || s.native || s.toolCount == 0 && s.reasoningChars == 0 {
+	if s.evidence == nil || !s.active || s.native || s.toolCount == 0 && s.reasoningChars == 0 {
 		return false
 	}
 	if s.requested {
@@ -456,12 +502,12 @@ func (s *activityState) candidate(now time.Time, userGoal string) (activityCandi
 		return activityCandidate{}, false
 	}
 	var reasoning string
-	if s.reasoningSize < len(s.reasoning) {
-		reasoning = string(s.reasoning[:s.reasoningSize])
+	if s.reasoningSize < len(s.evidence.reasoning) {
+		reasoning = string(s.evidence.reasoning[:s.reasoningSize])
 	} else {
 		var ordered [activityReasoningLimit]rune
-		count := copy(ordered[:], s.reasoning[s.reasoningNext:])
-		copy(ordered[count:], s.reasoning[:s.reasoningNext])
+		count := copy(ordered[:], s.evidence.reasoning[s.reasoningNext:])
+		copy(ordered[count:], s.evidence.reasoning[:s.reasoningNext])
 		reasoning = string(ordered[:])
 	}
 	reasoning = strings.TrimSpace(reasoning)
@@ -469,7 +515,7 @@ func (s *activityState) candidate(now time.Time, userGoal string) (activityCandi
 		return activityCandidate{}, false
 	}
 	tools := make([]activityTool, s.toolSize)
-	for i, tool := range s.tools[:s.toolSize] {
+	for i, tool := range s.evidence.tools[:s.toolSize] {
 		tools[i] = tool.activityTool
 	}
 	return activityCandidate{

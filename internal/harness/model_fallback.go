@@ -46,6 +46,30 @@ type modelFallbackState struct {
 	NextProbeAt       time.Time            `json:"next_probe_at,omitempty"`
 	PreferredFailedAt time.Time            `json:"preferred_failed_at,omitzero"`
 	PendingRestore    bool                 `json:"pending_restore,omitempty"`
+	RetryUntil        time.Time            `json:"retry_until,omitzero"`
+	Truncated         *truncatedCompaction `json:"truncated_compaction,omitempty"`
+}
+
+// A model switch writes a configuration entry. Only new messages or a
+// committed summary constitute progress past a truncated summary request.
+type truncatedCompaction struct {
+	LastMessageID string `json:"last_message_id"`
+	CompactionID  string `json:"compaction_id"`
+}
+
+func (state *modelFallbackState) observeFailedAttempt(attempt core.ModelAttempt, branch core.Projection) {
+	state.FailedModelID, _, _ = strings.Cut(attempt.Input.Model.ID, "~")
+	state.FailedRunID = attempt.RunID
+	if attempt.Purpose == "compaction" && attempt.Outcome.Reply != nil && attempt.Outcome.Reply.Message.FinishReason == core.FinishLength {
+		state.Truncated = &truncatedCompaction{branch.LastMessageID, branch.CompactionID}
+		state.PendingRestore = false
+	}
+}
+
+func (state *modelFallbackState) checkCompactionProgress(branch core.Projection) {
+	if before := state.Truncated; before != nil && (before.CompactionID != branch.CompactionID || before.LastMessageID != branch.LastMessageID) {
+		state.Truncated = nil
+	}
 }
 
 type modelFallbackProbe struct {
@@ -68,7 +92,7 @@ type modelFallbackScheduleUpdate struct {
 
 func fallbackScheduleState(state modelFallbackState) modelFallbackScheduleState {
 	return modelFallbackScheduleState{id: state.SessionID, agentID: state.AgentID, phase: state.Phase,
-		degraded:       state.Active.ID != "" && !jsonEqual(state.Active, state.Preferred),
+		degraded:       state.Truncated == nil && state.Active.ID != "" && !jsonEqual(state.Active, state.Preferred),
 		pendingRestore: state.PendingRestore, nextProbeAt: state.NextProbeAt}
 }
 
@@ -172,7 +196,10 @@ func (s *Service) setPreferredModel(ctx context.Context, id string, selection co
 	} else if !domain.IsMissing(settingsErr) {
 		return settingsErr
 	}
-	if jsonEqual(state.Preferred, selection) && jsonEqual(state.Active, selection) && len(state.Tried) == 0 && state.FailureKind == "" && state.Phase != "waiting" && state.Phase != "switching" && state.Phase != "failed" {
+	// A manual selection may retry this exact cooldown for this Session
+	// alone. A later outage (or config revision) has a different deadline.
+	retryUntil := s.modelRetryAt(ctx, selection.ID)
+	if !retryUntil.After(time.Now()) && jsonEqual(state.Preferred, selection) && jsonEqual(state.Active, selection) && len(state.Tried) == 0 && state.FailureKind == "" && state.Phase != "waiting" && state.Phase != "switching" && state.Phase != "failed" {
 		if baselineChanged {
 			return s.saveModelFallback(ctx, state)
 		}
@@ -180,10 +207,11 @@ func (s *Service) setPreferredModel(ctx context.Context, id string, selection co
 	}
 	state.Epoch++
 	state.Preferred, state.Active = selection, selection
+	state.RetryUntil = retryUntil
 	state.Tried = nil
 	state.FailureKind, state.FailureMessage, state.FailedModelID = "", "", ""
 	state.NextProbeAt = time.Time{}
-	state.PreferredFailedAt, state.PendingRestore = time.Time{}, false
+	state.PreferredFailedAt, state.PendingRestore, state.Truncated = time.Time{}, false, nil
 	if state.Phase == "switching" || state.Phase == "waiting" || state.Phase == "failed" {
 		state.Phase = "switching"
 	}
@@ -223,7 +251,7 @@ func (s *Service) modelFallbackSubagentSelection(ctx context.Context, id string)
 			state.Preferred, state.Active, state.Tried = desired, desired, nil
 			state.FailureKind, state.FailureMessage, state.FailedModelID = "", "", ""
 			state.NextProbeAt = time.Time{}
-			state.PreferredFailedAt, state.PendingRestore = time.Time{}, false
+			state.PreferredFailedAt, state.PendingRestore, state.Truncated = time.Time{}, false, nil
 			if state.Phase == "switching" || state.Phase == "waiting" || state.Phase == "failed" {
 				state.Phase = "switching"
 			}
@@ -276,6 +304,7 @@ func (r *runtime) prepareModelFallback(ctx context.Context, refreshPersistence f
 	if err != nil && !domain.IsMissing(err) {
 		return err
 	}
+	state.Truncated = nil // A new user task or explicit Continue can retry.
 	if state.Preferred.ID == "" {
 		state.Preferred = r.core.Load().Configuration().Selection
 	}
@@ -286,7 +315,7 @@ func (r *runtime) prepareModelFallback(ctx context.Context, refreshPersistence f
 		if err := s.Store.Get(ctx, "agents", r.agentID, &agent); err != nil {
 			return err
 		}
-		if agent.ModelAutoRestore && !s.preferredModelRecovered(state) && !time.Now().Before(state.NextProbeAt) {
+		if agent.ModelAutoRestore && !s.preferredModelRecovered(ctx, state) && !time.Now().Before(state.NextProbeAt) {
 			if _, probing := s.modelFallbackProbes[r.id]; probing {
 				return core.ErrBusy
 			}
@@ -295,7 +324,7 @@ func (r *runtime) prepareModelFallback(ctx context.Context, refreshPersistence f
 			s.modelFallbackProbes[r.id] = probe
 			s.modelFallbackMu.Unlock()
 			r.mu.Unlock()
-			probeErr := r.probeModel(probeCtx, state.Preferred)
+			probeErr := r.probeModel(probeCtx, state.Preferred, state.PreferredFailedAt)
 			cancel()
 			r.mu.Lock()
 			s.modelFallbackMu.Lock()
@@ -334,12 +363,18 @@ func (r *runtime) prepareModelFallback(ctx context.Context, refreshPersistence f
 				current.markPreferredFailed(time.Now())
 			}
 			state = current
+			state.Truncated = nil
 		}
 		state.Tried = nil
-		state.PendingRestore = agent.ModelAutoRestore && s.preferredModelRecovered(state)
+		state.PendingRestore = agent.ModelAutoRestore && s.preferredModelRecovered(ctx, state)
 		if agent.ModelAutoRestore && !state.PendingRestore {
 			state.Tried = []string{state.Preferred.ID}
 		}
+	}
+	// A direct Continue after exhaustion is an explicit retry. Newly
+	// accepted inputs still skip outages confirmed by other Sessions.
+	if state.Phase == "exhausted" && refreshPersistence == nil {
+		state.RetryUntil = s.modelRetryAt(ctx, state.Active.ID)
 	}
 	state.SessionID, state.AgentID = r.id, r.agentID
 	state.Epoch++
@@ -350,7 +385,7 @@ func (r *runtime) prepareModelFallback(ctx context.Context, refreshPersistence f
 	}
 	state.ObservedRunID = ""
 	if state.PendingRestore {
-		if available, _ := s.Models.Availability(ctx, state.Preferred.ID); available {
+		if s.fallbackModelAvailable(ctx, state.Preferred.ID) {
 			if err := r.core.Load().SelectModel(ctx, state.Preferred); err != nil {
 				return err
 			}
@@ -358,6 +393,22 @@ func (r *runtime) prepareModelFallback(ctx context.Context, refreshPersistence f
 		} else {
 			state.markPreferredFailed(time.Now())
 			state.Tried = []string{state.Preferred.ID}
+		}
+	}
+	// Skip a known outage before starting the Run, including for an existing
+	// Session, a queued child or a previously selected backup. Preserve intent.
+	if until := s.modelRetryAt(ctx, state.Active.ID); until.After(time.Now()) && !state.RetryUntil.Equal(until) {
+		var agent domain.Agent
+		if err := s.Store.Get(ctx, "agents", r.agentID, &agent); err != nil {
+			return err
+		}
+		if state.Active.ID == state.Preferred.ID {
+			state.markPreferredFailed(time.Now())
+			state.NextProbeAt = until
+			state.Tried = []string{state.Preferred.ID}
+		}
+		if next := s.nextModelFallbackCandidate(ctx, state, agent); next.ID != "" {
+			state.Active = next
 		}
 	}
 	s.cancelModelFallbackProbeLocked(r.id)
@@ -374,27 +425,6 @@ func (state *modelFallbackState) restorePreferred() {
 	state.Active, state.Tried = state.Preferred, nil
 	state.PendingRestore = false
 	state.NextProbeAt = time.Time{}
-}
-
-func (s *Service) preferredModelRecovered(state modelFallbackState) bool {
-	if state.PendingRestore {
-		return true
-	}
-	if state.PreferredFailedAt.IsZero() {
-		return false
-	}
-	s.modelSuccessMu.Lock()
-	defer s.modelSuccessMu.Unlock()
-	return s.modelLastSuccess[state.Preferred.ID].After(state.PreferredFailedAt)
-}
-
-func (s *Service) recordModelSuccess(id string) {
-	s.modelSuccessMu.Lock()
-	defer s.modelSuccessMu.Unlock()
-	if s.modelLastSuccess == nil {
-		s.modelLastSuccess = make(map[string]time.Time)
-	}
-	s.modelLastSuccess[id] = time.Now()
 }
 
 func (s *Service) cancelModelFallbackProbeLocked(id string) {
@@ -518,6 +548,7 @@ func (s *Service) suppressModelFallbackRun(ctx context.Context, id, runID string
 	terminalPending := fallbackArmed(state) && state.FailedRunID == runID ||
 		state.Phase == "active" && coreState.LastRun != nil && coreState.LastRun.ID == runID && coreState.LastRun.Status == "failed"
 	if terminalPending {
+		state.checkCompactionProgress(coreState.Branch)
 		// Final single/exhausted-model failures can be decided synchronously.
 		// Reporting must not require a polling worker merely to release an
 		// already-final terminal Run after a restart.
@@ -525,7 +556,7 @@ func (s *Service) suppressModelFallbackRun(ctx context.Context, id, runID string
 		if err := s.Store.Get(ctx, "agents", state.AgentID, &agent); err != nil {
 			return false, err
 		}
-		if !agent.ModelAutoRestore {
+		if !agent.ModelAutoRestore || state.Truncated != nil {
 			failedID := state.FailedModelID
 			if failedID == "" {
 				attempts, err := s.CoreStore.ScanAttempts(ctx, id, core.AttemptQuery{Reverse: true, Limit: 1})
@@ -543,8 +574,7 @@ func (s *Service) suppressModelFallbackRun(ctx context.Context, id, runID string
 				if candidate.ID == failedID || slices.Contains(state.Tried, candidate.ID) {
 					continue
 				}
-				available, _ := s.Models.Availability(ctx, candidate.ID)
-				remaining = remaining || available
+				remaining = remaining || s.fallbackModelAvailable(ctx, candidate.ID)
 			}
 			if !remaining {
 				state.Phase = "exhausted"
@@ -615,6 +645,7 @@ func (r *runtime) saveModelFallbackFailure(ctx context.Context, selection core.M
 		snapshot.Running || snapshot.State.LastRun == nil || snapshot.State.LastRun.ID != terminalRunID) {
 		return nil
 	}
+	state.checkCompactionProgress(snapshot.State.Branch)
 	if terminalRunID != "" {
 		var classified *core.ModelError
 		var api *models.APIError
@@ -626,7 +657,9 @@ func (r *runtime) saveModelFallbackFailure(ctx context.Context, selection core.M
 		if len(attempts.Attempts) > 0 {
 			attempt := attempts.Attempts[0]
 			if attempt.RunID == terminalRunID && attempt.Outcome != nil && attempt.Outcome.Status == "failed" {
-				selection.ID, _, _ = strings.Cut(attempt.Input.Model.ID, "~")
+				state.observeFailedAttempt(attempt, snapshot.State.Branch)
+				selection.ID = state.FailedModelID
+				s.modelHealth.failed(attempt.Input.Model.ID, failure)
 				modelFailure = true
 			}
 		}
@@ -639,6 +672,7 @@ func (r *runtime) saveModelFallbackFailure(ctx context.Context, selection core.M
 		runID = snapshot.State.LastRun.ID
 	}
 	state.Phase = "failed"
+	state.RetryUntil = time.Time{}
 	state.FailureKind, state.FailureMessage = kind, failure.Error()
 	state.FailedModelID, state.FailedRunID = selection.ID, runID
 	if state.FailedModelID == "" {
@@ -678,7 +712,7 @@ func (r *runtime) modelFallbackCallError(ctx context.Context, selection core.Mod
 		if candidate.ID == selection.ID || slices.Contains(state.Tried, candidate.ID) {
 			continue
 		}
-		if available, _ := s.Models.Availability(ctx, candidate.ID); available {
+		if s.fallbackModelAvailable(ctx, candidate.ID) {
 			return &core.ModelError{Code: classified.Code, Message: failure.Error(), Cause: failure}
 		}
 	}
@@ -687,9 +721,9 @@ func (r *runtime) modelFallbackCallError(ctx context.Context, selection core.Mod
 
 // Successful requests publish a process-local signal and give any recovery
 // confirmed during request preparation another safe selection boundary.
-func (r *runtime) recordModelFallbackSuccess(ctx context.Context, selection core.ModelSelection) {
+func (r *runtime) recordModelFallbackSuccess(ctx context.Context, ref string) {
 	s := r.service
-	s.recordModelSuccess(selection.ID)
+	s.modelHealth.succeeded(ref)
 	if !r.mu.TryLock() {
 		return
 	}
@@ -1108,7 +1142,7 @@ func (s *Service) nextModelFallbackCandidate(ctx context.Context, state modelFal
 		if slices.Contains(state.Tried, candidate.ID) {
 			continue
 		}
-		if available, _ := s.Models.Availability(ctx, candidate.ID); available {
+		if s.fallbackModelAvailable(ctx, candidate.ID) {
 			return candidate
 		}
 	}
@@ -1132,7 +1166,7 @@ func (s *Service) reconcileModelFallback(ctx context.Context, id string) error {
 	if err := s.Store.Maintenance(ctx, modelFallbackKind, id, &pending); err == nil && pending.Phase == "waiting" && pending.NextProbeAt.After(time.Now()) {
 		var agent domain.Agent
 		if err := s.Store.Get(ctx, "agents", pending.AgentID, &agent); err == nil && agent.ModelAutoRestore && !agent.Deletion &&
-			!s.preferredModelRecovered(pending) && s.nextModelFallbackCandidate(ctx, pending, agent).ID == "" {
+			!s.preferredModelRecovered(ctx, pending) && s.nextModelFallbackCandidate(ctx, pending, agent).ID == "" {
 			return nil
 		}
 	}
@@ -1190,6 +1224,7 @@ func (s *Service) reconcileModelFallback(ctx context.Context, id string) error {
 		r.mu.Unlock()
 		return err
 	}
+	state.checkCompactionProgress(snapshot.State.Branch)
 	if state.PendingRestore {
 		if snapshot.Maintenance {
 			err = core.ErrBusy
@@ -1206,7 +1241,7 @@ func (s *Service) reconcileModelFallback(ctx context.Context, id string) error {
 		}
 	}
 	if snapshot.Running || snapshot.Maintenance {
-		probe := snapshot.Running && agent.ModelAutoRestore && !state.PendingRestore && !jsonEqual(state.Active, state.Preferred) && !time.Now().Before(state.NextProbeAt)
+		probe := snapshot.Running && state.Truncated == nil && agent.ModelAutoRestore && !state.PendingRestore && !jsonEqual(state.Active, state.Preferred) && !time.Now().Before(state.NextProbeAt)
 		s.modelFallbackMu.Unlock()
 		r.mu.Unlock()
 		if probe {
@@ -1241,7 +1276,7 @@ func (s *Service) reconcileModelFallback(ctx context.Context, id string) error {
 			s.notify(id)
 			return err
 		}
-		if s.preferredModelRecovered(state) {
+		if s.preferredModelRecovered(ctx, state) {
 			state.PendingRestore = true
 			err = r.applyPendingModelRestoreLocked(ctx, &state)
 			if err != nil || state.Phase == "waiting" {
@@ -1276,8 +1311,7 @@ func (s *Service) reconcileModelFallback(ctx context.Context, id string) error {
 				attempt := attempts.Attempts[0]
 				if attempt.RunID == last.ID && attempt.Outcome != nil && attempt.Outcome.Status == "failed" {
 					state.Phase, state.FailureKind, state.FailureMessage = "failed", "model_response_failed", attempt.Outcome.Error
-					state.FailedModelID, _, _ = strings.Cut(attempt.Input.Model.ID, "~")
-					state.FailedRunID = last.ID
+					state.observeFailedAttempt(attempt, snapshot.State.Branch)
 				}
 			}
 		}
@@ -1311,7 +1345,7 @@ func (s *Service) reconcileModelFallback(ctx context.Context, id string) error {
 			}
 		} else {
 			state.Phase = "exhausted"
-			if agent.ModelAutoRestore {
+			if agent.ModelAutoRestore && state.Truncated == nil {
 				state.Phase, state.Resumable = "waiting", true
 				state.NextProbeAt = time.Now().Add(modelFallbackProbeDelay)
 				if r.subagent != nil && state.FailedRunID != "" && !slices.Contains(state.SuppressedRuns, state.FailedRunID) {
@@ -1392,14 +1426,14 @@ func (s *Service) probePreferredModel(ctx context.Context, r *runtime, intent mo
 		s.modelFallbackMu.Unlock()
 		return err
 	}
-	if _, probing := s.modelFallbackProbes[r.id]; probing || current.PendingRestore {
+	if _, probing := s.modelFallbackProbes[r.id]; probing || current.PendingRestore || current.Truncated != nil {
 		s.modelFallbackMu.Unlock()
 		return nil
 	}
 	probe := &modelFallbackProbe{cancel: cancel}
 	s.modelFallbackProbes[r.id] = probe
 	s.modelFallbackMu.Unlock()
-	probeErr := r.probeModel(probeCtx, intent.Preferred)
+	probeErr := r.probeModel(probeCtx, intent.Preferred, intent.PreferredFailedAt)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s.modelFallbackMu.Lock()
@@ -1411,7 +1445,7 @@ func (s *Service) probePreferredModel(ctx context.Context, r *runtime, intent mo
 	if err = s.Store.Maintenance(ctx, modelFallbackKind, r.id, &current); err != nil {
 		return err
 	}
-	if current.Epoch != intent.Epoch || !fallbackArmed(current) {
+	if current.Epoch != intent.Epoch || !fallbackArmed(current) || current.Truncated != nil {
 		return nil
 	}
 	if probeErr != nil {
@@ -1446,7 +1480,7 @@ func (r *runtime) applyPendingModelRestoreLocked(ctx context.Context, state *mod
 		state.PendingRestore = false
 		return s.saveModelFallback(ctx, *state)
 	}
-	if available, _ := s.Models.Availability(ctx, state.Preferred.ID); !available {
+	if !s.preferredModelRecovered(ctx, *state) || !s.fallbackModelAvailable(ctx, state.Preferred.ID) {
 		state.markPreferredFailed(time.Now())
 		return s.saveModelFallback(ctx, *state)
 	}
@@ -1468,13 +1502,20 @@ func (r *runtime) applyPendingModelRestoreLocked(ctx context.Context, state *mod
 	return nil
 }
 
-func (r *runtime) probeModel(ctx context.Context, selection core.ModelSelection) error {
+func (r *runtime) probeModel(ctx context.Context, selection core.ModelSelection, since time.Time) error {
 	s := r.service
 	probeCtx := modelbridge.WithSessionID(ctx, r.id)
 	resolved, err := s.Models.ResolveAuxiliary(probeCtx, selection)
 	if err != nil {
 		return err
 	}
+	return s.modelHealth.probe(ctx, resolved.Model.Spec().ID, since, func() error {
+		return r.sendModelProbe(probeCtx, selection, resolved)
+	})
+}
+
+func (r *runtime) sendModelProbe(probeCtx context.Context, selection core.ModelSelection, resolved modelbridge.AuxiliaryModel) error {
+	s := r.service
 	request, err := modelFallbackProbeRequest(resolved.ResolvedModel)
 	if err != nil {
 		return err
@@ -1502,7 +1543,6 @@ func (r *runtime) probeModel(ctx context.Context, selection core.ModelSelection)
 	if latest.Model.Spec() != resolved.Model.Spec() || !jsonEqual(latest.Snapshot, resolved.Snapshot) {
 		return errors.New("preferred model changed during recovery detection")
 	}
-	s.recordModelSuccess(selection.ID)
 	return nil
 }
 

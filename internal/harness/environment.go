@@ -239,7 +239,14 @@ func modelEnvironment(snapshot map[string]any, previous, current environmentMeta
 	}
 	if afterCompact {
 		if api, _ := snapshot["local_api"].(map[string]string); len(api) > 0 {
-			updates = append(updates, "Earlier turns in this Session were compacted; if exact pre-compaction details are needed, use history recall (the session-history skill).")
+			guidance := "Check local_api.capabilities_url for the Computer API history capability when you need details from earlier messages or saved tool results."
+			for _, skill := range discovery.Skills {
+				if skill.Name == "session-history" {
+					guidance = "Use the session-history skill to retrieve specific details from earlier messages or saved tool results when needed."
+					break
+				}
+			}
+			updates = append(updates, guidance)
 		}
 	}
 	if len(updates) > 0 {

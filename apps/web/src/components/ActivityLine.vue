@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { ChevronRight } from '@astral/icons'
 import { Collapse } from '@astral/ui'
 import type { ProcessItem, SessionState } from '../lib/session-state'
-import { toolPresentation } from '../lib/tool-presentation'
+import { runningCall, toolActivity } from '../lib/tool-activity'
 import { useAppStore } from '../stores/app'
 import Markdown from './Markdown.vue'
 import ProcessStep from './ProcessStep.vue'
@@ -16,6 +16,16 @@ const emit = defineEmits<{ expand: [] }>()
 const { t } = useI18n()
 const app = useAppStore()
 const open = ref(false)
+// The same step can move from a direct tool row into a group when the
+// next model request starts. Keep the user's open details across that move.
+const expandedTool = ref<string>()
+function onStepToggle(item: ProcessItem, direct = false) {
+  if (item.kind === 'tool' && props.items.length === 1) {
+    expandedTool.value = expandedTool.value === item.key ? undefined : item.key
+    if (direct) open.value = expandedTool.value !== undefined
+  }
+  emit('expand')
+}
 
 const toolItems = computed(() => props.items.filter((item): item is Extract<ProcessItem, { kind: 'tool' }> => item.kind === 'tool'))
 function isSyncRunning(item: Extract<ProcessItem, { kind: 'tool' }>) {
@@ -30,42 +40,58 @@ const backgroundTools = computed(() => toolItems.value.filter(item => isBackgrou
 const busy = computed(() => Boolean(props.active || runningTools.value.length || backgroundTools.value.length))
 const singleReasoning = computed(() => props.items.length === 1 && props.items[0]?.kind === 'reasoning' ? props.items[0] : undefined)
 const directSingleTool = computed(() => {
-  if (props.status || props.items.length !== 1 || props.items[0]?.kind !== 'tool') return undefined
+  if (props.status || (props.active && props.state.view?.approvals?.length) || props.items.length !== 1 || props.items[0]?.kind !== 'tool') return undefined
   const only = props.items[0]
   if (props.active && !isSyncRunning(only) && (!isBackgroundRunning(only) || props.state.view?.attempt?.state === 'running')) return undefined
   return only
 })
 
-const display = computed(() => {
-  if (props.status) return { key: `status:${props.status}`, label: props.status, target: '' }
-  if (props.active) {
-    if (props.state.view?.approvals?.length) return { key: 'approval', label: t('approval'), target: '' }
-    if (runningTools.value.length && runningTools.value.every(item => item.entry.tool?.invocation.call.name === 'exec_command')) {
-      return { key: 'waiting-command', label: t('waitingCommand'), target: '' }
-    }
-    const summary = props.state.activityStatus
-    if (summary?.text) {
-      const label = summary.source === 'rule' ? t(`activityRule.${summary.text}`) : summary.text
-      return { key: `activity:${label}`, label, target: '' }
-    }
-  }
-  const latest = runningTools.value.at(-1) ?? (props.active ? props.items.at(-1) : undefined)
+const targets = {
+  computer: (id: string) => app.computers.find(item => item.id === id)?.name,
+  agent: (id: string) => Object.values(props.state.subagentActivity ?? {}).findLast(item => item.child_session_id === id)?.name,
+}
+
+// Hints are separate from the transcript. In particular, argument text deltas
+// and the progress timer never invalidate this list.
+const pendingCalls = computed(() => {
   const attempt = props.state.view?.attempt
-  if (props.active && attempt?.state === 'running' && !runningTools.value.length && (latest?.kind !== 'reasoning' || !latest.streaming)) {
-    const key = props.state.previews[attempt.attempt_id] ? 'modelResponding' : 'waitingModel'
-    return { key, label: t(key), target: '' }
+  if (!props.active || attempt?.state !== 'running' || attempt.purpose !== 'generation') return []
+  const preview = props.state.previews[attempt.attempt_id]
+  if (!preview || preview.interrupted) return []
+  return Object.values(preview.parts)
+    .filter(part => part.type === 'tool_call_delta')
+    .map(part => part.tool ?? { name: '' })
+})
+
+const display = computed(() => {
+  if (props.status) return { key: props.status, label: props.status, target: '' }
+  if (props.active) {
+    const { view, activityStatus, previews, completedAttempts } = props.state
+    if (view?.approvals?.length) return { key: 'approval', label: t('approval'), target: '' }
+    const attempt = view?.attempt
+    const generating = attempt?.state === 'running' && !completedAttempts.has(attempt.attempt_id)
+    const preview = generating ? previews[attempt.attempt_id] : undefined
+    if (generating && !preview && !runningTools.value.length) {
+      return { key: 'waitingModel', label: t('waitingModel'), target: '' }
+    }
+    if (activityStatus?.source === 'native_reasoning' && activityStatus.text && !runningTools.value.length) {
+      return { key: activityStatus.text, label: activityStatus.text, target: '' }
+    }
+    if (pendingCalls.value.length) return toolActivity(pendingCalls.value, true, t, targets)
+    const latest = props.items.at(-1)
+    if (latest?.kind === 'tool' && latest.entry.tool?.invocation.call.name === 'handoff' && !latest.entry.tool.result?.is_error) {
+      return { key: 'handoff', label: t('toolActivity.handoff'), target: '' }
+    }
+    if (!runningTools.value.length) {
+      if (!preview?.interrupted && ((activityStatus?.source === 'rule' && activityStatus.text === 'thinking')
+        || (latest?.kind === 'reasoning' && latest.streaming && latest.text.trimStart()))) {
+        return { key: 'thinking', label: t('activityRule.thinking'), target: '' }
+      }
+      if (preview && !preview.interrupted) return { key: 'modelResponding', label: t('modelResponding'), target: '' }
+      return { key: 'working', label: t('working'), target: '' }
+    }
   }
-  if ((props.active || runningTools.value.length) && latest?.kind === 'tool') {
-    const info = toolPresentation(latest.entry, latest.entry.tool?.invocation.call.name === 'switch_computer' ? app.computers : undefined)
-    return { key: latest.key, label: info.label ? t(info.label) : info.name, target: info.target }
-  }
-  if (props.active && latest?.kind === 'reasoning') {
-    let end = latest.text.length
-    while (end && /\s/.test(latest.text[end - 1]!)) end--
-    const start = end ? latest.text.lastIndexOf('\n', end - 1) + 1 : 0
-    const line = end ? latest.text.slice(Math.max(start, latest.text.search(/\S/)), end) : ''
-    return { key: latest.key, label: line.replace(/^\s*(?:#{1,6}\s+|[-*]\s+)/, '').replace(/[*`]/g, ''), target: '' }
-  }
+  if (runningTools.value.length) return toolActivity(runningTools.value.map(item => runningCall(item.entry)), false, t, targets)
   if (!props.items.length) return { key: 'waiting', label: t('working'), target: '' }
   const names = toolItems.value.map(item => item.entry.tool!.invocation.call.name)
   const summary = names.length
@@ -81,17 +107,23 @@ const display = computed(() => {
   return { key: 'summary', label: summary, target: '' }
 })
 
-function toggle() { emit('expand'); open.value = !open.value }
+function toggle() {
+  emit('expand')
+  open.value = !open.value
+  expandedTool.value = undefined
+}
 </script>
 <template>
   <div class="activity">
     <ToolCall
       v-if="directSingleTool"
       :entry="directSingleTool.entry"
+      :activity="active && isSyncRunning(directSingleTool) ? display : undefined"
       :session-i-d="sessionID"
       :live="state.tools[directSingleTool.entry.tool!.invocation.execution_id]"
       :process="state.processes?.[directSingleTool.entry.tool!.invocation.execution_id]"
-      @expand="emit('expand')"
+      :initially-open="expandedTool === directSingleTool.key"
+      @expand="onStepToggle(directSingleTool, true)"
     >
       <template #progress>
         <RunProgress
@@ -105,7 +137,7 @@ function toggle() { emit('expand'); open.value = !open.value }
         type="button"
         class="activity-line"
         :aria-expanded="items.length ? open : undefined"
-        :aria-label="display.label || t('working')"
+        :aria-label="display.target ? display.label + ' ' + display.target : display.label"
         :disabled="!items.length"
         @click="toggle"
       >
@@ -159,9 +191,10 @@ function toggle() { emit('expand'); open.value = !open.value }
                 :key="item.key"
                 :data-scroll-anchor="item.key"
                 :item="item"
+                :initially-open="expandedTool === item.key"
                 :session-i-d="sessionID"
                 :state="state"
-                @expand="emit('expand')"
+                @expand="onStepToggle(item)"
               />
             </template>
           </div>

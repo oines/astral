@@ -17,38 +17,31 @@ import (
 	"github.com/oines/astral/internal/testkit"
 )
 
-func TestActivitySummaryUsesOneBoundedCallForTwoStreams(t *testing.T) {
+func TestActivityStreamsUseOnlyMainModelAndNativeHeadings(t *testing.T) {
 	for _, scenario := range []struct {
 		name     string
 		mode     string
 		watchers int
-		want     int64
 		acp      bool
 	}{
 		{name: "unobserved"},
 		{name: "disabled", mode: "disabled", watchers: 2},
-		{name: "shared", watchers: 2, want: 1},
-		{name: "ACP user goal", watchers: 1, want: 1, acp: true},
+		{name: "default", watchers: 2},
+		{name: "follow", mode: "follow", watchers: 2},
+		{name: "configured model", mode: "model", watchers: 2},
+		{name: "ACP user goal", watchers: 1, acp: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			const clientName = `Editor "Desk" & Lab`
 			const goalHead = "Compare password rules at http://example.test/docs."
 			goal := goalHead + " Preserve <scope> & original text.\n" + strings.Repeat("More background. ", 20) + "fixture-only-opaque-value"
 			var calls atomic.Int64
-			mainMayFinish := make(chan struct{})
-			p := testkit.New(t, 0, func(_ context.Context, _ int, body map[string]any) any {
-				if body["max_tokens"] == float64(40) || body["max_completion_tokens"] == float64(40) {
-					calls.Add(1)
-					wire := string(testkit.JSON(body["messages"]))
-					if !strings.Contains(wire, goalHead) ||
-						!strings.Contains(wire, "Checking secret handling.") ||
-						strings.Contains(wire, "fixture-only-opaque-value") || len(wire) > 3000 {
-						t.Error("summary request did not keep the bounded display input")
-					}
-					return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-						w.Header().Set("Content-Type", "text/event-stream")
-						fmt.Fprint(w, "data: {\"id\":\"summary\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Checking results\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
-					})
+			startReasoning, startHeading, mainMayFinish := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			cancelled := make(chan struct{})
+			defer close(cancelled)
+			p := testkit.New(t, 0, func(_ context.Context, _ int, _ map[string]any) any {
+				if calls.Add(1) != 1 {
+					t.Error("unexpected secondary model request")
 				}
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "text/event-stream")
@@ -57,11 +50,28 @@ func TestActivitySummaryUsesOneBoundedCallForTwoStreams(t *testing.T) {
 						fmt.Fprintf(w, "data: %s\n\n", raw)
 						w.(http.Flusher).Flush()
 					}
-					writeDelta(map[string]string{"role": "assistant", "reasoning_content": strings.Repeat("Checking secret handling. ", 15)}, nil)
-					select {
-					case <-r.Context().Done():
+					await := func(stage <-chan struct{}) bool {
+						select {
+						case <-stage:
+							return true
+						case <-r.Context().Done():
+							return false
+						case <-cancelled:
+							return false
+						}
+					}
+					if !await(startReasoning) {
 						return
-					case <-mainMayFinish:
+					}
+					// Exceed the former 300-character model threshold while
+					// leaving the first stage without a usable title.
+					writeDelta(map[string]string{"role": "assistant", "reasoning_content": strings.Repeat("Checking secret handling. ", 15)}, nil)
+					if !await(startHeading) {
+						return
+					}
+					writeDelta(map[string]string{"reasoning_content": "\n**Checking the rules**\n"}, nil)
+					if !await(mainMayFinish) {
+						return
 					}
 					writeDelta(map[string]string{"content": "The output is ready."}, "stop")
 					fmt.Fprint(w, "data: [DONE]\n\n")
@@ -75,6 +85,9 @@ func TestActivitySummaryUsesOneBoundedCallForTwoStreams(t *testing.T) {
 				t.Fatal(err)
 			}
 			p.Agent.ActivitySummaryMode = scenario.mode
+			if scenario.mode == "model" {
+				p.Agent.ActivitySummaryModelID = p.Profile.ID
+			}
 			if err := p.Harness.SaveAgent(p.Context, &p.Agent); err != nil {
 				t.Fatal(err)
 			}
@@ -96,21 +109,27 @@ func TestActivitySummaryUsesOneBoundedCallForTwoStreams(t *testing.T) {
 			} else {
 				invalidationOwnerPost(t, p, server, "/inputs", input)
 			}
-			if scenario.want > 0 {
-				for _, stream := range streams {
-					waitActivityStatus(t, p.Context, stream, "summarizer")
-				}
+			for _, stream := range streams {
+				waitActivityStatus(t, p.Context, stream, "working", "", "")
+			}
+			close(startReasoning)
+			for _, stream := range streams {
+				waitActivityStatus(t, p.Context, stream, "working", "rule", "thinking")
+			}
+			close(startHeading)
+			for _, stream := range streams {
+				waitActivityStatus(t, p.Context, stream, "working", "native_reasoning", "Checking the rules")
 			}
 			close(mainMayFinish)
 			for _, stream := range streams {
-				waitActivityStatus(t, p.Context, stream, "idle")
+				waitActivityStatus(t, p.Context, stream, "idle", "", "")
 			}
 			testkit.Await(t, p.Context, func() bool {
 				snapshot, err := p.Harness.Snapshot(p.Context, p.Session.ID)
 				return err == nil && snapshot.State.LastRun != nil && !snapshot.Running
 			})
-			if got := calls.Load(); got != scenario.want {
-				t.Fatalf("summary calls = %d, want %d", got, scenario.want)
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("all model calls = %d, want 1", got)
 			}
 			if !scenario.acp {
 				return
@@ -144,7 +163,7 @@ func TestActivitySummaryUsesOneBoundedCallForTwoStreams(t *testing.T) {
 	}
 }
 
-func waitActivityStatus(t *testing.T, ctx context.Context, stream *invalidationStream, want string) {
+func waitActivityStatus(t *testing.T, ctx context.Context, stream *invalidationStream, want, source, text string) {
 	t.Helper()
 	deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -155,7 +174,16 @@ func waitActivityStatus(t *testing.T, ctx context.Context, stream *invalidationS
 				t.Fatalf("activity stream ended waiting for %s: %+v", want, frame)
 			}
 			status := frame.event.ActivityStatus
-			if status != nil && (status.State == want || status.Source == want) {
+			if status == nil {
+				continue
+			}
+			if status.Source == "summarizer" {
+				t.Fatalf("unexpected generated summary %+v", status)
+			}
+			if status.State == want {
+				if status.Source != source || status.Text != text {
+					t.Fatalf("want source %q text %q, got %+v", source, text, status)
+				}
 				return
 			}
 		case <-deadline.Done():

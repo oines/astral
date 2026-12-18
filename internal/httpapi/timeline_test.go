@@ -480,6 +480,18 @@ func TestTimelineForkKeepsInheritedHistoryAndCurrentWriterTrace(t *testing.T) {
 }
 
 func TestTimelineCompactionFileBindingAndPlatformMetadata(t *testing.T) {
+	handoff, unit := timelineProjection(core.Entry{
+		ID:   "handoff-1",
+		Kind: core.EntryCompaction,
+		Compaction: &core.CompactionRecord{
+			HandoffID:      "assistant-1",
+			Summary:        "Resume with verification.",
+			BoundaryNotice: "Private model instructions.",
+		},
+	})
+	if handoff.Compaction == nil || handoff.Compaction.HandoffID != "assistant-1" || handoff.Compaction.BoundaryNotice != "" || unit != "compaction:handoff-1" {
+		t.Fatalf("unexpected handoff projection: %+v", handoff.Compaction)
+	}
 	compaction, unit := timelineProjection(core.Entry{
 		ID:   "cmp-1",
 		Kind: core.EntryCompaction,

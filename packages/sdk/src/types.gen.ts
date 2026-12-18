@@ -50,13 +50,18 @@ export type AstralCoreAttemptStatus = {
 export type AstralCoreCompactionRecord = {
     attempt_id?: string;
     boundary_notice?: string;
+    finish_reason?: string;
+    handoff_id?: string;
+    history_end_notice?: string;
     input_tokens: number;
     instructions?: string;
     model_id: string;
     model_revision?: string;
+    omitted_tool_batch_id?: string;
     options?: AstralCoreGenerationOptions;
     summary: string;
     through_id: string;
+    tool_batch_overflow_notice?: string;
     usage?: AstralCoreUsage;
 };
 
@@ -152,6 +157,7 @@ export type AstralCoreGenerationRecord = {
     attempt_id: string;
     configuration_id: string;
     context_digest: string;
+    handoff?: boolean;
     model: AstralCoreModelSpec;
 };
 
@@ -717,6 +723,7 @@ export type AstralInternalDomainAgent = {
     default_model_id?: string;
     default_reasoning?: AstralCoreReasoningOptions;
     deletion?: boolean;
+    handoff_enabled: boolean;
     id: string;
     model_auto_restore: boolean;
     model_priority?: Array<AstralCoreModelSelection>;
@@ -1568,6 +1575,11 @@ export type AstralInternalHarnessSessionSummary = {
     updated_at: string;
 };
 
+export type AstralInternalHarnessToolPreview = {
+    filename?: string;
+    name: string;
+};
+
 export type AstralInternalHarnessView = {
     agent_id: string;
     approvals: Array<AstralCorePendingApproval>;
@@ -1785,6 +1797,7 @@ export type AstralInternalHttpapiEvent = {
     process?: AstralInternalHarnessProcessStatus;
     subagent_activity?: Array<AstralInternalDomainSubagentActivity>;
     subagent_activity_cursor?: string;
+    tool_preview?: AstralInternalHarnessToolPreview;
     view?: AstralInternalHarnessView;
 };
 
@@ -2185,9 +2198,15 @@ export type AstralInternalRecallOutlineItem = {
     is_error?: boolean;
     kind: string;
     preview: string;
+    /**
+     * Read this item's text. For a paired tool step this reads the call.
+     */
     read_url: string;
     ref: string;
     result_chars?: number;
+    /**
+     * Read the saved result of a paired tool call. Use offset and length for long results.
+     */
     result_read_url?: string;
     result_ref?: string;
     role: string;
@@ -2272,16 +2291,16 @@ export type AstralInternalRecallSearchRequest = {
      */
     roles?: Array<string>;
     /**
-     * Default dialogue (conversation messages, external IM messages, send_message replies, attachments; excludes tool logs and system events) unless kinds or tool role are specified explicitly. Use all to include tool calls/results and system events.
+     * Use tool for tool logs or all to include dialogue and system events too. Defaults to dialogue unless kinds, tool_names, or the tool or system role is specified, in which case it defaults to all.
      */
     scope?: 'dialogue' | 'all' | 'tool' | 'event';
     /**
-     * Omit to search all Sessions owned by the current Agent, including archived Sessions and inherited Fork history.
+     * Omit to search this Bot's accessible sessions, including archived sessions, inherited Fork history and earlier turns in the current session before compaction.
      */
     session_ids?: Array<string>;
     source?: string;
     /**
-     * Optional tool name filter for tool_call/tool_result blocks.
+     * Optional list of tool names to filter tool calls and results within the selected scope.
      */
     tool_names?: Array<string>;
 };

@@ -32,7 +32,7 @@ const failed = computed(() => active.value.status === 'error' || active.value.st
       /><span class="sr-only">{{ saving || t('settingsSaving') }}</span>
     </template>
     <template v-else-if="active.status === 'error' || active.status === 'uncertain'">
-      <span>{{ active.status === 'uncertain' ? t('settingsUnconfirmed') : t('settingsNotApplied') }}<span v-if="active.error"> {{ active.error }}</span></span>
+      <span>{{ active.status === 'uncertain' ? t('settingsUnconfirmed') : t('settingsNotApplied') }}{{ active.error ? ` ${active.error}` : '' }}</span>
       <button
         type="button"
         class="text-button"

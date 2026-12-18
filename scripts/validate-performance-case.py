@@ -241,8 +241,13 @@ def _validate_case(case: dict, directory: Path, expected_seed: str | None = None
             sessions = env_integer(case, "ASTRAL_FALLBACK_WAIT_SESSIONS", 1)
             seconds = env_integer(case, "ASTRAL_FALLBACK_WAIT_SECONDS", 10)
             require(value.get("sessions") == sessions and value.get("requested_seconds") == seconds, "waiting scenario size mismatch")
-            require(value.get("initial_requests_after") == sessions and value.get("probe_requests_after") == (sessions if seconds == 65 else 0), "waiting request count mismatch")
-            require(value.get("total_requests") == sessions * (2 if seconds == 65 else 1), "waiting total request count mismatch")
+            # The comparison runner uses the same validator for both binaries.
+            # Older fixtures issued one request and probe per waiting Session.
+            mode = value.get("mode")
+            require(mode in ("shared_model_waiting", "exhausted_single_model_waiting"), "unknown waiting mode")
+            targets = 1 if mode == "shared_model_waiting" else sessions
+            require(value.get("initial_requests_after") == targets and value.get("probe_requests_after") == (targets if seconds == 65 else 0), "waiting request count mismatch")
+            require(value.get("total_requests") == targets * (2 if seconds == 65 else 1), "waiting total request count mismatch")
         else:
             require("success" not in value or value["success"] is True, "idle result explicitly failed")
             for field, name, default in (("requested_waiting_sessions", "ASTRAL_FALLBACK_IDLE_SESSIONS", 0), ("completed_maintenance_records", "ASTRAL_FALLBACK_IDLE_COMPLETE", 0), ("settled_children", "ASTRAL_FALLBACK_IDLE_CHILDREN", 0), ("requested_seconds", "ASTRAL_FALLBACK_IDLE_SECONDS", 10)):
