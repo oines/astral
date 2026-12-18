@@ -10,10 +10,10 @@ import (
 )
 
 func TestActivityStateSegmentsAndTerminal(t *testing.T) {
-	var state activityState
+	state := activityState{evidence: new(activityEvidence)}
 	now := time.Unix(100, 0)
 	start := state.apply(core.Event{Type: core.EventRunStart, RunID: "run", Sequence: 1}, now)
-	if !start.publish || state.status.Segment != 1 || state.status.State != "working" || state.status.Text != "thinking" {
+	if !start.publish || state.status.Segment != 1 || state.status.State != "working" || state.status.Text != "" {
 		t.Fatalf("start = %+v, status = %+v", start, state.status)
 	}
 	state.apply(activityTextEvent("reasoning_delta", strings.Repeat("文", 300), 2), now)
@@ -57,7 +57,7 @@ func TestActivityStateSegmentsAndTerminal(t *testing.T) {
 }
 
 func TestActivityStateNativeHeadingAndOpaqueReasoning(t *testing.T) {
-	var state activityState
+	state := activityState{evidence: new(activityEvidence)}
 	now := time.Unix(100, 0)
 	state.apply(core.Event{Type: core.EventRunStart, RunID: "run", Sequence: 1}, now)
 	state.apply(core.Event{Type: core.EventMessageUpdate, RunID: "run", Sequence: 2, Model: &core.ModelEvent{
@@ -95,7 +95,7 @@ func TestActivityStateNativeHeadingAndOpaqueReasoning(t *testing.T) {
 }
 
 func TestActivityStateRefreshUsesNewBoundedEvidence(t *testing.T) {
-	var state activityState
+	state := activityState{evidence: new(activityEvidence)}
 	now := time.Unix(100, 0)
 	state.apply(core.Event{Type: core.EventRunStart, RunID: "run", Sequence: 1}, now)
 	state.apply(activityTextEvent("reasoning_delta", strings.Repeat("旧", 1000), 2), now)
@@ -155,7 +155,7 @@ func TestActivityStateToolTargetsUseOnlyWhitelistedFields(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			var state activityState
+			state := activityState{evidence: new(activityEvidence)}
 			now := time.Unix(100, 0)
 			state.apply(core.Event{Type: core.EventRunStart, RunID: "run", Sequence: 1}, now)
 			message := &core.Message{Role: core.RoleAssistant, Content: []core.Content{{Type: "tool_call", ToolCall: &core.ToolCall{
@@ -179,7 +179,7 @@ func TestActivityStateToolTargetsUseOnlyWhitelistedFields(t *testing.T) {
 }
 
 func TestActivityStateAttemptFailureAndStopInvalidateResults(t *testing.T) {
-	var state activityState
+	state := activityState{evidence: new(activityEvidence)}
 	now := time.Unix(100, 0)
 	state.apply(core.Event{Type: core.EventRunStart, RunID: "run", Sequence: 1}, now)
 	state.apply(activityTextEvent("reasoning_delta", strings.Repeat("思", 300), 2), now)
@@ -204,7 +204,7 @@ func TestActivityStateAttemptFailureAndStopInvalidateResults(t *testing.T) {
 }
 
 func TestActivityStateMessageEndKeepsReasoningAfterStreamedBody(t *testing.T) {
-	var state activityState
+	state := activityState{evidence: new(activityEvidence)}
 	now := time.Unix(100, 0)
 	state.apply(core.Event{Type: core.EventRunStart, RunID: "run", Sequence: 1}, now)
 	state.apply(activityTextEvent("text_delta", "Initial response", 2), now)
@@ -221,4 +221,68 @@ func TestActivityStateMessageEndKeepsReasoningAfterStreamedBody(t *testing.T) {
 
 func activityTextEvent(kind, text string, sequence uint64) core.Event {
 	return core.Event{Type: core.EventMessageUpdate, RunID: "run", Sequence: sequence, Model: &core.ModelEvent{Type: kind, Text: text}}
+}
+
+func TestLiveActivityFollowsReasoningAndAttemptBoundaries(t *testing.T) {
+	var s activityState
+	now := time.Unix(100, 0)
+	seq := uint64(0)
+	check := func(e core.Event, source, text string) {
+		t.Helper()
+		seq++
+		e.Sequence, e.RunID = seq, "run"
+		change := s.apply(e, now)
+		if s.status.Text != text || s.status.Source != source || change.progress {
+			t.Fatalf("event %d got %+v change %+v, want source %q text %q", seq, s.status, change, source, text)
+		}
+	}
+	check(core.Event{Type: core.EventRunStart}, "", "")
+	check(core.Event{Type: core.EventMessageStart}, "", "")
+	check(activityTextEvent("reasoning_delta", "  \t", 0), "", "")
+	check(activityTextEvent("reasoning_delta", "planning", 0), "rule", "thinking")
+	check(activityTextEvent("reasoning_delta", "\n**Reviewing state**\n**partial", 0), "native_reasoning", "Reviewing state")
+	check(activityTextEvent("tool_call_delta", `{"path":`, 0), "", "")
+	check(activityTextEvent("reasoning_delta", " title**\n", 0), "rule", "thinking")
+	check(core.Event{Type: core.EventAttemptFailed, Attempt: &core.AttemptStatus{Purpose: "generation"}}, "", "")
+	check(core.Event{Type: core.EventAttemptStart, Attempt: &core.AttemptStatus{Purpose: "generation"}}, "", "")
+	check(activityTextEvent("reasoning_delta", "**Second attempt**\n", 0), "native_reasoning", "Second attempt")
+	check(core.Event{Type: core.EventMessageEnd, Message: &core.Message{Role: core.RoleAssistant, Content: []core.Content{
+		{Type: "tool_call", ToolCall: &core.ToolCall{ID: "read", Name: "read", Arguments: json.RawMessage(`{"path":"private"}`)}},
+	}}}, "", "")
+	if s.declared[0].target != "" {
+		t.Fatal("live observer extracted a model summary target")
+	}
+	check(core.Event{Type: core.EventToolStart, ToolCallID: "read"}, "rule", "reading")
+	check(core.Event{Type: core.EventMessageStart}, "", "")
+	check(activityTextEvent("reasoning_delta", "**工具完成**\n", 0), "native_reasoning", "工具完成")
+	check(activityTextEvent("text_delta", "answer", 0), "", "")
+	check(core.Event{Type: core.EventRunEnd}, "", "")
+}
+
+func TestLiveActivitySkipsSummaryEvidenceAndToolArgumentStream(t *testing.T) {
+	observer := &activityObserver{}
+	w := &ActivitySubscription{observer: observer, updates: make(chan ActivityStatus, 1)}
+	observer.watches = map[*ActivitySubscription]struct{}{w: {}}
+	w.Observe(core.Event{Type: core.EventRunStart, RunID: "run", Sequence: 1})
+	w.ObserveEntry(core.Entry{Kind: core.EntryMessage, InputID: "goal", RunID: "run", Sequence: 2, Message: &core.Message{Role: core.RoleUser, Content: core.Text("private task")}})
+	w.Observe(activityTextEvent("reasoning_delta", strings.Repeat("thinking", 4000), 3))
+	if observer.timer != nil || observer.cancel != nil || observer.goal != "" || observer.goalSeq != 0 || observer.state.evidence != nil || observer.calls != 0 || observer.state.reasoningChars != 0 {
+		t.Fatal("collected or scheduled an auxiliary model request")
+	}
+	w.Observe(activityTextEvent("reasoning_delta", "\n**Inspecting results**\n", 4))
+	if status := <-w.updates; status.Text != "Inspecting results" {
+		t.Fatalf("native heading not forwarded: %+v", status)
+	}
+	w.Observe(activityTextEvent("tool_call_delta", `{"content":"`, 5))
+	if status := <-w.updates; status.Text != "" || status.CoreSequence != 5 {
+		t.Fatalf("stale heading: %+v", status)
+	}
+	part := activityTextEvent("tool_call_delta", strings.Repeat("x", 1024), 6)
+	for range 10000 {
+		w.Observe(part)
+		part.Sequence++
+	}
+	if observer.seen != 5 || len(w.updates) != 0 {
+		t.Fatal("repeated tool fragments reached activity processing")
+	}
 }

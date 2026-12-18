@@ -19,7 +19,7 @@ function event(sequence: number, rest: Partial<CoreEvent>) {
 }
 
 function activity(seq: number, core_sequence: number, rest: Partial<ActivityStatus> = {}): SessionEvent {
-  return { epoch: 'server-a', activity_status: { run_id: 'run', segment: 1, state: 'working', text: 'Checking files', source: 'summarizer', seq, core_sequence, ...rest } }
+  return { epoch: 'server-a', activity_status: { run_id: 'run', segment: 1, state: 'working', text: 'Checking files', source: 'native_reasoning', seq, core_sequence, ...rest } }
 }
 
 describe('live generation counters', () => {
@@ -44,7 +44,7 @@ describe('live generation counters', () => {
     }
     expect(liveOutput(state)).toEqual({ tokens: 48, estimated: true })
     expect(state.previews.attempt!.parts[2]).toEqual({ type: 'tool_call_delta', text: '' })
-    expect(transcriptGroups(state).at(-1)?.status).toBe('preparing')
+    expect(transcriptGroups(state).at(-1)?.status).toBe('working')
     applyEvent(state, event(4, { type: 'tool_execution_update', execution_id: 'exec', progress: { text: 'not generated' } }))
     expect(liveOutput(state)?.tokens).toBe(48)
     const accepted = entry('accepted', 1, {
@@ -158,6 +158,8 @@ describe('reconciling live previews with durable history', () => {
     expect(transcriptGroups(state).at(-1)).toMatchObject({ status: 'modelAttempt', statusParams: { attempt: 2, max: 3 } })
     applyEvent(state, { ...event(9, { type: 'retry', attempt }), view: { ...view, event_sequence: 9, attempt } })
     expect(state.view?.attempt?.attempt_id).toBe('next')
+    applyEvent(state, event(12, { attempt_id: 'next', model: { type: 'tool_call_delta', content_index: 0, text: '{' } }))
+    expect(transcriptGroups(state).at(-1)?.status).toBe('working')
   })
 
   it('restores summary retry progress and ignores events preceding the snapshot boundary', () => {
@@ -581,5 +583,60 @@ describe('stable incremental transcript presentation', () => {
     applyEvent(state, { epoch: 'server-a', process: { execution_id: 'exec-1', running: false, exit_code: 0, has_output: true } })
     expect(state.processes['exec-1']?.running).toBe(false)
     expect(state.processes['exec-1']?.exit_code).toBe(0)
+  })
+})
+
+describe('handoff checkpoints', () => {
+  function handoff(id: string, sequence: number) {
+    const call = { id: 'self', name: 'handoff', arguments: { summary: `Resume ${id}` } }
+    const invocation = { session_id: 'session', run_id: 'run', turn_id: id, assistant_id: id, execution_id: `exec-${id}`, call }
+    const assistant = entry(id, sequence, {
+      run_id: 'run', message: { role: 'assistant', content: [{ type: 'reasoning', text: 'Keep the current plan' }, { type: 'tool_call', tool_call: call }] },
+    })
+    const receipt = entry(`receipt-${id}`, sequence + 1, {
+      run_id: 'run', kind: 'tool_result', tool: { invocation, result: { outcome: 'succeeded' } },
+    })
+    const checkpoint = entry(`checkpoint-${id}`, sequence + 2, {
+      run_id: 'run', kind: 'compaction', compaction: { handoff_id: id, summary: call.arguments.summary, input_tokens: 0, model_id: '', through_id: '' },
+    })
+    return { assistant, receipt, checkpoint }
+  }
+
+  it('replaces only the adopted execution, preserving reasoning, failures and the same live Run', () => {
+    const rejected = handoff('invalid', 1)
+    rejected.receipt.tool!.result = { outcome: 'not_executed', is_error: true, content: [{ type: 'text', text: 'Invalid arguments' }] }
+    const { assistant, receipt, checkpoint } = handoff('adopted', 3)
+    const state = fromSnapshot(snapshot([rejected.assistant, rejected.receipt, assistant, receipt]))
+    // A prepared receipt alone cannot prove the new window was committed.
+    expect(transcriptGroups(state)[0]?.blocks[0]).toMatchObject({ items: [{}, { entry: rejected.receipt }, {}, { entry: receipt }] })
+    applyEvent(state, { ...event(6, { type: 'committed' }), entry: checkpoint })
+    expect(transcriptGroups(state)).toMatchObject([
+      { role: 'assistant', blocks: [{ items: [{ kind: 'reasoning' }, { kind: 'tool', entry: rejected.receipt }, { kind: 'reasoning' }] }] },
+      { role: 'compaction', entries: [checkpoint] },
+      { role: 'assistant', runID: 'run', active: true },
+    ])
+  })
+
+  it('keeps one divider per handoff after pagination, repeated checkpoints and replay', () => {
+    const first = handoff('first', 1)
+    const second = handoff('second', 4)
+    const state = fromSnapshot(snapshot([second.checkpoint], [second.receipt]))
+    const [divider] = transcriptGroups(state)
+    expect(divider?.role).toBe('compaction')
+    for (const item of [second.receipt, second.assistant, first.checkpoint, first.receipt, first.assistant]) addEntry(state, item, true)
+    const complete = transcriptGroups(state)
+    expect(complete.map(group => group.role)).toEqual(['assistant', 'compaction', 'assistant', 'compaction', 'assistant'])
+    expect(new Set(complete.map(group => group.key)).size).toBe(complete.length)
+    expect(complete[3]?.key).toBe(divider?.key)
+    expect(complete.flatMap(group => group.blocks.flatMap(block => block.kind === 'process' ? block.items.map(item => item.kind) : []))).toEqual(['reasoning', 'reasoning'])
+    const replayed = reconcileSnapshot(state, snapshot([second.checkpoint, second.receipt, second.assistant]))
+    expect(transcriptGroups(replayed).map(group => group.key)).toEqual(complete.map(group => group.key))
+  })
+
+  it('leaves the preceding reply as the fork target when its handoff is hidden', () => {
+    const reply = entry('reply', 1, { run_id: 'run', message: { role: 'assistant', content: [{ type: 'text', text: 'Tests passed.' }] } })
+    const { assistant, receipt, checkpoint } = handoff('first', 2)
+    const state = fromSnapshot(snapshot([reply, assistant, receipt, checkpoint]))
+    expect(transcriptGroups(state)[0]?.entries.at(-1)).toBe(reply)
   })
 })

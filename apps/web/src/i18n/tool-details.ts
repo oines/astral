@@ -12,7 +12,7 @@ export const toolDetailsEn = {
   backgroundRunning: 'Running in background', executionWithBackground: '{summary} · {count} running in background',
   copyCommand: 'Copy command', copyOutput: 'Copy output', openFilePreview: 'Open in workspace', outputTruncated: 'Earlier output was truncated.',
   toolSpawnContext: 'Context', toolSpawnInherit: 'Inherit conversation', toolSpawnFresh: 'Start fresh', toolSpawnTask: 'Task',
-  compactedContext: 'Context compacted', compactionInstructions: 'Instructions', compactionSummary: 'Summary',
+  compactedContext: 'Context compacted', organizedContext: 'Context organized', compactionInstructions: 'Instructions', compactionSummary: 'Summary',
   showMore: 'Show more', showLess: 'Show less', collapseDetails: 'Collapse details',
   jumpToLatestNew: 'Jump to latest (new activity)',
 }
@@ -30,7 +30,7 @@ export const toolDetailsZh: typeof toolDetailsEn = {
   backgroundRunning: '后台运行中', executionWithBackground: '{summary} · {count} 个后台命令运行中',
   copyCommand: '复制命令', copyOutput: '复制输出', openFilePreview: '在侧栏查看', outputTruncated: '较早的输出已截断。',
   toolSpawnContext: '上下文', toolSpawnInherit: '继承当前会话', toolSpawnFresh: '独立开始', toolSpawnTask: '任务',
-  compactedContext: '已压缩上下文', compactionInstructions: '压缩要求', compactionSummary: '摘要',
+  compactedContext: '已压缩上下文', organizedContext: '已整理上下文', compactionInstructions: '压缩要求', compactionSummary: '摘要',
   showMore: '展开全部', showLess: '收起', collapseDetails: '收起详情',
   jumpToLatestNew: '回到最新消息（有新内容）',
 }

@@ -21,6 +21,7 @@ func timelineProjection(entry core.Entry) (core.Entry, string) {
 	entry.Input = nil
 	if entry.Compaction != nil {
 		entry.Compaction = &core.CompactionRecord{
+			HandoffID:    entry.Compaction.HandoffID,
 			Summary:      entry.Compaction.Summary,
 			Instructions: entry.Compaction.Instructions,
 		}

@@ -7,6 +7,7 @@ import (
 	"html"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	core "github.com/oines/astral-core"
@@ -73,22 +74,23 @@ func (b *activityBudget) release() {
 }
 
 type activityObserver struct {
-	runtime *runtime
-	core    *core.Session
-	mu      sync.Mutex
-	watches map[*ActivitySubscription]struct{}
-	state   activityState
-	seen    uint64
-	attempt string
-	goal    string
-	goalSeq uint64
-	timer   *time.Timer
-	due     time.Time
-	cancel  context.CancelFunc
-	retryAt time.Time
-	calls   int
-	errors  int
-	paused  bool
+	runtime   *runtime
+	core      *core.Session
+	mu        sync.Mutex
+	watches   map[*ActivitySubscription]struct{}
+	state     activityState
+	reasoning atomic.Bool
+	seen      uint64
+	attempt   string
+	goal      string
+	goalSeq   uint64
+	timer     *time.Timer
+	due       time.Time
+	cancel    context.CancelFunc
+	retryAt   time.Time
+	calls     int
+	errors    int
+	paused    bool
 }
 
 // ActivitySubscription only projects events already consumed by the real-time
@@ -157,40 +159,53 @@ func (w *ActivitySubscription) Close() {
 }
 
 func (w *ActivitySubscription) Observe(event core.Event) {
+	o := w.observer
 	switch event.Type {
-	case core.EventRunStart, core.EventRunEnd, core.EventContextApplied, core.EventAttemptStart,
-		core.EventAttemptFailed, core.EventMessageStart, core.EventMessageEnd,
-		core.EventToolStart, core.EventToolUpdate, core.EventToolEnd:
+	case core.EventRunStart, core.EventRunEnd, core.EventAttemptStart,
+		core.EventAttemptFailed, core.EventMessageStart, core.EventMessageEnd, core.EventToolStart:
 	case core.EventMessageUpdate:
-		if event.Model == nil || (event.Model.Type != "text_delta" && event.Model.Type != "reasoning_delta") {
+		if event.Model == nil {
+			return
+		}
+		switch event.Model.Type {
+		case "text_delta", "reasoning_delta":
+		case "tool_call_delta":
+			// Only the transition out of reasoning matters. Never take
+			// the observer lock on every fragment of a large file write.
+			if !o.reasoning.Load() {
+				return
+			}
+		default:
 			return
 		}
 	default:
 		return
 	}
-	o := w.observer
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if len(o.watches) == 0 || event.Sequence <= o.seen {
 		return
 	}
 	o.seen = event.Sequence
-	switch event.Type {
-	case core.EventRunStart:
-		o.attempt, o.calls, o.errors, o.paused = "", 0, 0, false
-		o.goal, o.goalSeq = "", 0
-		o.retryAt = time.Time{}
-	case core.EventAttemptStart:
-		if event.Attempt != nil && event.Attempt.Purpose == "generation" {
-			o.attempt = event.AttemptID
-		}
-	case core.EventAttemptFailed:
-		if event.AttemptID == o.attempt {
-			o.attempt = ""
-			o.cancelPending()
+	var now time.Time
+	if o.state.evidence != nil {
+		now = time.Now()
+		switch event.Type {
+		case core.EventRunStart:
+			o.attempt, o.calls, o.errors, o.paused = "", 0, 0, false
+			o.goal, o.goalSeq = "", 0
+			o.retryAt = time.Time{}
+		case core.EventAttemptStart:
+			if event.Attempt != nil && event.Attempt.Purpose == "generation" {
+				o.attempt = event.AttemptID
+			}
+		case core.EventAttemptFailed:
+			if event.AttemptID == o.attempt {
+				o.attempt = ""
+				o.cancelPending()
+			}
 		}
 	}
-	now := time.Now()
 	change := o.state.apply(event, now)
 	if change.cancel {
 		o.cancelPending()
@@ -210,7 +225,7 @@ func (w *ActivitySubscription) ObserveEntry(entry core.Entry) {
 	o := w.observer
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if len(o.watches) == 0 || entry.RunID != o.state.status.RunID || entry.Sequence <= o.goalSeq {
+	if o.state.evidence == nil || len(o.watches) == 0 || entry.RunID != o.state.status.RunID || entry.Sequence <= o.goalSeq {
 		return
 	}
 	o.goalSeq = entry.Sequence
@@ -249,6 +264,9 @@ func (r *runtime) stopActivity() {
 }
 
 func (o *activityObserver) cancelPending() {
+	if o.state.evidence == nil {
+		return
+	}
 	if o.timer != nil {
 		o.timer.Stop()
 		o.timer = nil
@@ -261,6 +279,7 @@ func (o *activityObserver) cancelPending() {
 }
 
 func (o *activityObserver) publish() {
+	o.reasoning.Store(o.state.status.Text == "thinking" || o.state.status.Source == "native_reasoning")
 	for w := range o.watches {
 		select {
 		case <-w.updates:
@@ -271,7 +290,7 @@ func (o *activityObserver) publish() {
 }
 
 func (o *activityObserver) schedule(now time.Time) {
-	if o.paused || o.cancel != nil || len(o.watches) == 0 || o.runtime.service.ctx.Err() != nil {
+	if o.state.evidence == nil || o.paused || o.cancel != nil || len(o.watches) == 0 || o.runtime.service.ctx.Err() != nil {
 		return
 	}
 	if now.Before(o.retryAt) {

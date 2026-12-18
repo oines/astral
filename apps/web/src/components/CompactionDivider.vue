@@ -16,6 +16,7 @@ const app = useAppStore()
 const day = useMessageDay(() => app.displayTimezone)
 const open = ref(false)
 const compaction = computed(() => props.entry.compaction)
+const label = computed(() => t(compaction.value?.handoff_id ? 'organizedContext' : 'compactedContext'))
 const hasDetails = computed(() => Boolean(compaction.value?.summary?.trim() || compaction.value?.instructions?.trim()))
 const timestamp = computed(() => createMessageTimeFormatter(locale.value, app.displayTimezone)(props.entry.time, day.value))
 
@@ -43,7 +44,7 @@ function toggle() {
         :aria-expanded="open"
         @click="toggle"
       >
-        <span>{{ t('compactedContext') }}</span>
+        <span>{{ label }}</span>
         <time
           v-if="timestamp"
           :datetime="timestamp.dateTime"
@@ -58,7 +59,7 @@ function toggle() {
         v-else
         class="compaction-label"
       >
-        <span>{{ t('compactedContext') }}</span>
+        <span>{{ label }}</span>
         <time
           v-if="timestamp"
           :datetime="timestamp.dateTime"

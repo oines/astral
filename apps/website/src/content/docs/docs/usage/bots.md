@@ -1,6 +1,6 @@
 ---
 title: "Configure Bots"
-description: "Set a Bot's persona, model priority and fallback, group participation and activity summary models, and computer access."
+description: "Set a Bot's persona, model priority and fallback, the group participation model, and computer access."
 ---
 
 A **Bot** is a persistent assistant with its own persona, model policy, computer permissions, and chat accounts. Astral includes a default **Astral** Bot for everyday use; create additional Bots when you need separate trust levels (such as personal work vs. public group chats).
@@ -34,14 +34,11 @@ When a long task moves from research to implementation, a Bot can summarize its 
 
 Each session manages its own context and can keep recent messages alongside the summary. You can still read the full history. With either setting, Astral automatically compacts context as it approaches the limit, and you can [compact it manually](/docs/usage/conversations/#context-compaction-and-timezone) at any time.
 
-## Group participation and activity summary models
+## Group participation model
 
-Both auxiliary models live under **Basic settings** and default to **Follow the current conversation model**. You can also pin either one to a fixed model (activity summaries can also be turned **Off**).
+For group chats with **Join discussions** enabled, the **Participation model** decides whether the Bot should join in. Under **Basic settings → Models**, the default is **Follow the current conversation model**. This uses the session's active model and reasoning level, including any backup in use. You can also choose a fixed model for these decisions.
 
-- **Group participation model:** In “Follow” mode, uses the session's currently active model and reasoning setting (including a backup model after an automatic fallback). Sends a single request per batch; **it does not follow the fallback order on its own failure**—it simply skips that batch without affecting the main session.
-- **Activity summary model:** In “Follow” mode, tracks whichever model is actively executing the current run (following automatically after a main-run fallback) at that model's lowest available reasoning level (off when supported). **It does not follow the fallback order on timeout or error**—it drops the summary and keeps the default action hint without blocking the run.
-
-When pinned to a fixed model, each always calls only that model and does not participate in fallback. While watching a live run with activity summaries enabled, a condensed summary of the task and recent steps is sent to the summary model's provider.
+Astral makes one request per batch of messages. If that request fails, the Bot skips that batch. The main conversation keeps its current model.
 
 ## Computer access, chat accounts, and external access
 

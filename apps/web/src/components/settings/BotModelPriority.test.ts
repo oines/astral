@@ -163,6 +163,18 @@ async function fire(node: TestNode, type: string, fields: Record<string, unknown
 }
 
 describe('Bot model priority settings', () => {
+  it('preserves the participation model and saved activity preferences when editing priorities', async () => {
+    const existing = {
+      probe_model_id: 'alternate', probe_reasoning: { effort: 'low' },
+      activity_summary_mode: 'model', activity_summary_model_id: 'old-profile', activity_summary_reasoning: { enabled: false },
+    }
+    Object.assign(fixture.agent!, existing)
+    const view = mount()
+    view.remove(1)
+    await settled()
+    expect(fixture.save).toHaveBeenCalledOnce()
+    expect(fixture.save.mock.calls[0]![0].body).toMatchObject({ ...existing, model_priority: [{ id: 'preferred' }] })
+  })
   it('reorders the complete list while keeping unavailable entries and per-model reasoning', async () => {
     const view = mount()
     view.move(1, -1)

@@ -5079,6 +5079,20 @@
         ],
         "type": "object"
       },
+      "astral_internal_harness_ToolPreview": {
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "astral_internal_harness_View": {
         "properties": {
           "agent_id": {
@@ -5812,6 +5826,9 @@
           },
           "subagent_activity_cursor": {
             "type": "string"
+          },
+          "tool_preview": {
+            "$ref": "#/components/schemas/astral_internal_harness_ToolPreview"
           },
           "view": {
             "$ref": "#/components/schemas/astral_internal_harness_View"

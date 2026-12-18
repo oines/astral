@@ -7,7 +7,7 @@ import type { ProcessItem, SessionState } from '../lib/session-state'
 import ToolCall from './ToolCall.vue'
 import Markdown from './Markdown.vue'
 
-defineProps<{ item: ProcessItem; sessionID: string; state: SessionState }>()
+defineProps<{ item: ProcessItem; sessionID: string; state: SessionState; initiallyOpen?: boolean }>()
 const emit = defineEmits<{ expand: [] }>()
 const { t } = useI18n()
 const open = ref(false)
@@ -17,6 +17,7 @@ function toggle() { emit('expand'); open.value = !open.value }
   <ToolCall
     v-if="item.kind === 'tool'"
     :entry="item.entry"
+    :initially-open="initiallyOpen"
     :session-i-d="sessionID"
     :live="state.tools[item.entry.tool!.invocation.execution_id]"
     :process="state.processes?.[item.entry.tool!.invocation.execution_id]"

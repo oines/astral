@@ -12,7 +12,7 @@ You can send messages while a Bot is still working:
 - **Queue (default):** Runs after the current turn finishes. You can edit, reorder, or delete queued messages before they are picked up.
 - **Steer now** (switch send mode, or press `Cmd/Ctrl + Enter`): Injects your correction into the active run as soon as possible.
 
-While the Bot works, the activity line shows live progress and settles into an action summary once done. Expand any step to inspect commands, output, image previews, and chat sends. To configure the model generating those summaries, see [Activity summary model](/docs/usage/bots/#group-participation-and-activity-summary-models).
+The activity line shows what the Bot is doing or waiting for. When the Bot works on several files at once, the line can group them into a single update. Expand it to see individual commands, tool output, image previews, and message delivery details.
 
 The ↓ count shows output tokens for the current run in the main session. The ≈ symbol marks an estimate. While a command is running, the timer can keep moving even if the token count stays still. Open **Context usage** in the composer to check remaining context space, or **Settings → Model usage** to compare Bots and models.
 
@@ -40,8 +40,11 @@ If one Bot handles both personal work and shared group chats, mark personal sess
 
 ## Context compaction and timezone
 
-- **Compaction:** As a session approaches the model's context window, Astral automatically summarizes earlier history while keeping the full transcript viewable. You can also trigger **Compact context** manually from the context-usage menu without blocking other sessions.
-- **Global timezone:** Set under **Settings → General → Timezone** for timestamps and all schedules. “Follow system” uses the Astral host's timezone—set an explicit timezone if your Server runs in a different region.
+As the session approaches the model’s context limit, Astral summarizes earlier messages. You can also choose **Compact context** from the context usage menu. In either case, click **Context compacted** in the conversation to read the summary.
+
+If you [allow proactive compaction](/docs/usage/bots/#let-a-bot-compact-its-own-context), the Bot can write its own summary and continue the same task. Click **Context organized** to see what it carried forward. You can still read the full conversation above either divider.
+
+To change the timezone used for timestamps and schedules, open **Settings → General → Timezone**. “Follow system” uses the Astral host's timezone. If your Server runs in another region, you can select your own timezone here.
 
 ## Storage cleanup
 

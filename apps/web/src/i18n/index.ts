@@ -1,3 +1,4 @@
+import { toolActivityEn, toolActivityZh } from './activity'
 import { authEn, authZh } from './auth'
 import { searchEn, searchZh } from './search'
 import { onboardingEn, onboardingZh } from './onboarding'
@@ -20,6 +21,7 @@ import { filesEn, filesZh } from './files'
 import { wakeEn, wakeZh } from './wake'
 import { usageEn, usageZh } from './usage'
 const en = {
+  toolActivity: toolActivityEn,
   ...usageEn,
   ...wakeEn,
   ...workspaceEn, ...filesEn,
@@ -70,6 +72,7 @@ const en = {
   disconnect: 'Sign out', loading: 'Loading…', empty: 'Nothing here yet.', inspect: 'Inspect', result: 'Result', source: 'Source', terminal: 'Terminal output',
 }
 const zh: typeof en = {
+  toolActivity: toolActivityZh,
   ...usageZh,
   ...wakeZh,
   ...workspaceZh, ...filesZh,

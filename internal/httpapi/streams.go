@@ -36,6 +36,7 @@ type Snapshot struct {
 	Processes                  []harness.ProcessStatus   `json:"processes,omitempty"`
 }
 type Event struct {
+	ToolPreview            *harness.ToolPreview      `json:"tool_preview,omitempty"`
 	Epoch                  string                    `json:"epoch"`
 	Core                   *core.Event               `json:"core,omitempty"`
 	Entry                  *core.Entry               `json:"entry,omitempty"`
@@ -249,6 +250,7 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 	}
 	sentCoreSequence := boundary.EventSequence
 	var pendingActivity harness.ActivityStatus
+	var toolPreviews harness.ToolPreviews
 	sendActivity := func() bool {
 		if pendingActivity.Seq == 0 || pendingActivity.CoreSequence > sentCoreSequence {
 			return true
@@ -333,6 +335,7 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			event := *frame.Core
+			preview := toolPreviews.Observe(&event)
 			// Durable content is sent once in Entry. Model events only need their
 			// ordered text deltas; opaque provider payloads are not UI data.
 			event.Message = nil
@@ -347,7 +350,7 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 				model.Metadata = nil
 				event.Model = &model
 			}
-			envelope := Event{Epoch: h.RuntimeID, Core: &event}
+			envelope := Event{Epoch: h.RuntimeID, Core: &event, ToolPreview: preview}
 			refreshView := event.Type == core.EventRunStart || event.Type == core.EventRunEnd || event.Type == core.EventApproval || event.Type == core.EventContextApplied || event.Attempt != nil || event.Type == core.EventMaintenanceStart || event.Type == core.EventMaintenanceEnd
 			if frame.Entry != nil {
 				entry, unit := timelineProjection(*frame.Entry)

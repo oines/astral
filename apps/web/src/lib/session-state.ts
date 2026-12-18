@@ -8,7 +8,7 @@ import { compareEventTime } from './event-time'
 import { deltaBytes } from './run-progress'
 import { countSessionEntry, startSessionHistorySize } from './session-cache'
 
-export interface PreviewPart { type: string; text: string }
+export interface PreviewPart { type: string; text: string; tool?: SessionEvent['tool_preview'] }
 export interface Preview { runID: string; parts: Record<number, PreviewPart>; interrupted?: boolean; outputBytes?: number }
 export interface LiveTool { name: string; text: string; started: boolean; ended: boolean; outputEnd?: number }
 export interface SessionState {
@@ -197,8 +197,13 @@ export function applyEvent(state: SessionState, envelope: SessionEvent): boolean
       // advance on new fragments until the committed usage replaces it.
       if (preview.interrupted) return true
       const part = p.parts[m.content_index] ??= { type: m.type, text: '' }
-      // No transcript uses partial JSON. Only the preparation state is visible.
-      if (m.type !== 'tool_call_delta') part.text += m.text ?? ''
+      if (m.type === 'tool_call_delta') {
+        // Retain the bounded display hint only. Argument fragments still
+        // count toward run progress, without repainting the transcript.
+        if (envelope.tool_preview) part.tool = markRaw(envelope.tool_preview)
+      } else {
+        part.text += m.text ?? ''
+      }
     }
   }
   if (e.execution_id && e.type.startsWith('tool_execution')) {
@@ -227,7 +232,7 @@ function applyActivity(state: SessionState, envelope: SessionEvent) {
       || (committed?.role === 'assistant' && committed.content?.some(part => part.type === 'text' && part.text))
     // A failed attempt may publish a new rule status at the same sequence. A
     // text delta or a body-only commit closes the segment, leaving only a clear.
-    const boundary = hasText ? e.sequence : e.type === 'attempt_failed' ? e.sequence - 1 : undefined
+    const boundary = hasText || e.type === 'attempt_start' ? e.sequence : e.type === 'attempt_failed' ? e.sequence - 1 : undefined
     if (boundary !== undefined) {
       state.activityBoundary = boundary
       if (current && current.core_sequence <= boundary) state.activityStatus = undefined
@@ -339,7 +344,7 @@ export interface TranscriptGroup {
   active?: boolean
 }
 
-export function executionStatus(view: SessionView, fallback = 'working'): Pick<TranscriptGroup, 'status' | 'statusParams'> {
+export function executionStatus(view: SessionView, fallback = 'working', responding = false): Pick<TranscriptGroup, 'status' | 'statusParams'> {
   if (view.status === 'stopping') return { status: 'stopping' }
   const attempt = view.attempt
   if (attempt?.state === 'retrying') return {
@@ -347,7 +352,7 @@ export function executionStatus(view: SessionView, fallback = 'working'): Pick<T
     statusParams: { attempt: attempt.attempt + 1, max: attempt.max_attempts, time: attempt.next_retry_at ?? '' },
   }
   if (attempt?.state === 'running') {
-    if (attempt.attempt <= 1) return { status: attempt.purpose === 'compaction' ? 'compacting' : fallback }
+    if (attempt.attempt <= 1 || responding) return { status: attempt.purpose === 'compaction' ? 'compacting' : fallback }
     return {
       status: attempt.purpose === 'compaction' ? 'compactionAttempt' : 'modelAttempt',
       statusParams: { attempt: attempt.attempt, max: attempt.max_attempts },
@@ -411,7 +416,11 @@ function buildDurableGroups(state: SessionState, entries: Entry[]): TranscriptGr
   // Durable messages own accepted content. Attempts are separate execution
   // records; tool lifecycle entries may repeat the same invocation.
   const tools = new Map<string, Entry>()
-  for (const entry of entries) if (entry.tool) tools.set(entry.tool.invocation.execution_id, entry)
+  let handoffs: Set<string> | undefined
+  for (const entry of entries) {
+    if (entry.tool) tools.set(entry.tool.invocation.execution_id, entry)
+    if (entry.compaction?.handoff_id) (handoffs ??= new Set()).add(entry.compaction.handoff_id)
+  }
   const calls = new Map<string, Entry>()
   for (const entry of tools.values()) {
     const invocation = entry.tool!.invocation
@@ -422,7 +431,7 @@ function buildDurableGroups(state: SessionState, entries: Entry[]): TranscriptGr
   function assistant(runID: string | undefined, key: string) {
     let group = groups.at(-1)
     if (group?.role !== 'assistant' || group.runID !== runID) {
-      const boundary = group?.role === 'user' ? group.key : 'start'
+      const boundary = group && group.role !== 'assistant' ? group.key : 'start'
       group = { key: runID ? `run:${runID}:${boundary}` : key, role: 'assistant', runID, entries: [], blocks: [] }
       groups.push(group)
     }
@@ -441,6 +450,9 @@ function buildDurableGroups(state: SessionState, entries: Entry[]): TranscriptGr
   }
   function tool(entry: Entry) {
     const invocation = entry.tool!.invocation
+    // Only a committed checkpoint replaces the exclusive handoff call. A
+    // failed or interrupted attempt still needs its own tool details.
+    if (handoffs?.has(invocation.assistant_id)) return
     if (shownTools.has(invocation.execution_id)) return
     shownTools.add(invocation.execution_id)
     const group = assistant(invocation.run_id, `run:${invocation.run_id}:${entry.id}`)
@@ -471,7 +483,9 @@ function buildDurableGroups(state: SessionState, entries: Entry[]): TranscriptGr
       groups.push({ key: entry.id, role: 'user', entries: [entry], blocks: [] })
     } else if (entry.kind === 'message' && message?.role === 'assistant' && !message.is_error && !['error', 'cancelled'].includes(message.finish_reason ?? '')) {
       const group = assistant(entry.run_id, `run:${entry.run_id}:${entry.id}`)
-      group.entries.push(entry)
+      // The hidden call is an incomplete batch boundary. Leave the fork
+      // action anchored to the preceding reply, while keeping its reasoning.
+      if (!handoffs?.has(entry.id)) group.entries.push(entry)
       for (const [index, part] of (message.content ?? []).entries()) {
         const key = `${entry.generation?.attempt_id || entry.id}:${index}`
         if (part.type === 'text' && part.text) group.blocks.push({ kind: 'text', key, text: part.text })
@@ -500,7 +514,7 @@ export function liveTranscriptGroups(state: SessionState, durable: TranscriptGro
   function assistant(runID: string | undefined, key: string) {
     let group = groups.at(-1)
     if (group?.role !== 'assistant' || group.runID !== runID) {
-      const boundary = group?.role === 'user' ? group.key : 'start'
+      const boundary = group && group.role !== 'assistant' ? group.key : 'start'
       group = { key: runID ? `run:${runID}:${boundary}` : key, role: 'assistant', runID, entries: [], blocks: [] }
       groups.push(group)
     }
@@ -514,20 +528,20 @@ export function liveTranscriptGroups(state: SessionState, durable: TranscriptGro
     return block
   }
   const runID = state.view?.run_id
-  let preparing = false
   for (const [attempt, preview] of Object.entries(state.previews)) {
     const group = assistant(preview.runID, `run:${preview.runID}:live`)
     for (const [index, part] of Object.entries(preview.parts).sort(([a], [b]) => Number(a) - Number(b))) {
       const key = `${attempt}:${index}`
       if (part.type === 'text_delta' && part.text) group.blocks.push({ kind: 'text', key, text: part.text, streaming: true })
       else if (part.type === 'reasoning_delta' && part.text) process(group, { kind: 'reasoning', key, text: part.text, streaming: true })
-      else if (part.type === 'tool_call_delta' && preview.runID === runID) preparing = true
     }
   }
   if (runID && !state.completedRuns.has(runID)) {
     const group = assistant(runID, `run:${runID}:live`)
     group.active = true
-    Object.assign(group, executionStatus(state.view!, preparing ? 'preparing' : 'working'))
+    const attempt = state.view!.attempt
+    const responding = attempt?.purpose === 'generation' && (!!state.previews[attempt.attempt_id] || state.completedAttempts.has(attempt.attempt_id))
+    Object.assign(group, executionStatus(state.view!, 'working', responding))
     process(group).active = true
   } else if (state.view && ['compacting', 'stopping'].includes(state.view.status) && !runID) {
     const group: TranscriptGroup = { key: 'maintenance', role: 'assistant', entries: [], blocks: [], active: true, ...executionStatus(state.view, 'compacting') }

@@ -1575,6 +1575,11 @@ export type AstralInternalHarnessSessionSummary = {
     updated_at: string;
 };
 
+export type AstralInternalHarnessToolPreview = {
+    filename?: string;
+    name: string;
+};
+
 export type AstralInternalHarnessView = {
     agent_id: string;
     approvals: Array<AstralCorePendingApproval>;
@@ -1792,6 +1797,7 @@ export type AstralInternalHttpapiEvent = {
     process?: AstralInternalHarnessProcessStatus;
     subagent_activity?: Array<AstralInternalDomainSubagentActivity>;
     subagent_activity_cursor?: string;
+    tool_preview?: AstralInternalHarnessToolPreview;
     view?: AstralInternalHarnessView;
 };
 

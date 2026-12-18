@@ -22,12 +22,12 @@ import '../tool-details.css'
 
 const TerminalViewer = defineAsyncComponent(() => import('./TerminalViewer.vue'))
 
-const props = defineProps<{ entry: Entry; sessionID: string; live?: LiveTool; process?: ProcessStatus }>()
+const props = defineProps<{ entry: Entry; sessionID: string; live?: LiveTool; process?: ProcessStatus; activity?: { label: string; target: string }; initiallyOpen?: boolean }>()
 const emit = defineEmits<{ expand: [] }>()
 const { t } = useI18n()
 const app = useAppStore()
 const surface = useSurfaceStore()
-const open = ref(false)
+const open = ref(props.initiallyOpen)
 const targetEl = ref<HTMLElement>()
 const targetTruncated = ref(false)
 const { copy: copyCmd, copied: copiedCmd } = useClipboard()
@@ -41,6 +41,7 @@ const toolName = computed(() => tool.value?.invocation.call.name)
 const presentation = computed(() => toolPresentation(props.entry, toolName.value === 'switch_computer' ? app.computers : undefined))
 const fileTarget = computed(() => fileToolTarget(props.entry))
 
+const headingTarget = computed(() => props.activity ? props.activity.target || presentation.value.command : presentation.value.target)
 const syncActive = computed(() => Boolean(props.live?.started && !props.live?.ended))
 const label = computed(() => {
   if (syncActive.value && toolName.value === 'exec_command') return t('waitingCommand')
@@ -157,12 +158,12 @@ const showFallbackText = computed(() => {
           class="spinner"
           aria-hidden="true"
         />
-        <span class="tool-name">{{ label }}</span><span
-          v-if="presentation.target"
+        <span class="tool-name">{{ activity?.label ?? label }}</span><span
+          v-if="headingTarget"
           ref="targetEl"
           class="tool-target"
-          :title="presentation.target"
-        >{{ presentation.target }}</span>
+          :title="presentation.target || activity?.target"
+        >{{ headingTarget }}</span>
         <slot name="progress" />
         <ChevronRight
           class="disclosure-chevron"
