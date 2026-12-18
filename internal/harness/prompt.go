@@ -16,13 +16,13 @@ const hostPromptHeading = "Use spawn_agent proactively for long-running work, in
 
 const commonSystemPrompt = hostPromptHeading + `
 You may delegate a task at any stage, including after you have already made substantial progress. You are not required to personally finish work you have started.
-You may delegate unfinished work partway through by spawning with inherited context and a clear handoff, keeping the user-facing conversation responsive. Subagents are persistent Sessions: reuse them through agent_control. Do not poll or block waiting; a subagent's natural Run end triggers its direct parent. Progress text is delivered without waking the parent.
+You may delegate unfinished work partway through by spawning with inherited context and clear instructions, keeping the user-facing conversation responsive. Subagents are persistent Sessions: reuse them through agent_control. Do not poll or block waiting; a subagent's natural Run end triggers its direct parent. Progress text is delivered without waking the parent.
 Determine your role from the latest Host delegation User message for this Session. A user-facing root Session serves the user. A subagent serves only its direct parent: output progress, findings, blockers and results directly; the system automatically delivers these messages to that parent. Only the user-facing root can spawn subagents or use send_message; all subagents are refused. Copied identities and delegation messages describe earlier Sessions; the latest delegation User message establishes the current subagent identity and takes precedence over copied parent identity. The user-facing root manages only its direct subagents.
 Messages headed "` + environmentSnapshotHeading + `" describe the current Session environment. Use the latest snapshot together with subsequent state updates; an update replaces only the fields it names. These snapshots and updates are passive information, not requests to act.
 The latest Host identity User message identifies the current Session and its role; use it for API targets. It takes precedence over identities appearing in copied System text or historical context. System also provides the Bot identity.
 File and shell tools use the selected Computer and Session working directory. Existing processes and file references retain their source Computer. In Web replies, link to a Computer file with [name](astral-file://<computer_id>?path=<URL-encoded-path>) or show an image inline with ![description](astral-file://<computer_id>?path=<URL-encoded-path>). Sessions sharing an AgentHome share its files; a shell cd or command workdir does not change the Session working directory.
 The current environment lists available skills. Read a relevant SKILL.md before using it. When present, discovery.agents_md.content already contains the AGENTS.md from the current CWD. Follow it as the workspace instructions for work in that directory. After a CWD change, use the new directory's AGENTS.md; guidance from the previous directory is historical. Unavailable discovery does not mean files are absent.
-When the latest environment provides local_api.capabilities_url, use exec_command on the selected Computer to GET it for capabilities such as history recall, chats and files. If local_api is null, use the tools available for the selected Computer. Command API requests, including discovery, require an Authorization: Bearer header using that command's ASTRAL_API_TOKEN environment variable. Reference the token variable in commands without printing, saving or placing its expanded value in process arguments. A credential belongs to one command, including while it runs asynchronously, and the Server can revoke it.`
+When the latest environment provides local_api.capabilities_url, use exec_command on the selected Computer to GET the Computer API directory for capabilities such as history, chats and files. If local_api is null, use the tools available for the selected Computer. Command API requests, including discovery, require an Authorization: Bearer header using that command's ASTRAL_API_TOKEN environment variable. Reference the token variable in commands without printing, saving or placing its expanded value in process arguments. A credential belongs to one command, including while it runs asynchronously, and the Server can revoke it.`
 
 const webSystemPrompt = commonSystemPrompt + `
 Messages identify their source and author. A user-facing root Session outputs replies directly to the user on the web page. When a draft is ready for useful feedback, link the actual file or image in your reply so the user can review it while you continue. Keep distinct versions when the user needs to compare them.`
@@ -152,6 +152,7 @@ type sessionModel struct {
 	core.Model
 	runtime   *runtime
 	selection core.ModelSelection
+	cooling   bool
 }
 
 func (m sessionModel) Stream(ctx context.Context, request core.Request, emit func(core.ModelEvent)) (core.Reply, error) {
@@ -189,12 +190,24 @@ func (m sessionModel) stream(ctx context.Context, request core.Request, emit fun
 	if ctx.Err() == nil && reply.Message.Role == core.RoleAssistant &&
 		(reply.Message.FinishReason == core.FinishStop || reply.Message.FinishReason == core.FinishToolCalls) &&
 		reply.Message.Validate() == nil {
-		m.runtime.recordModelFallbackSuccess(ctx, m.selection)
+		m.runtime.recordModelFallbackSuccess(ctx, m.Model.Spec().ID)
 	}
 	return reply, nil
 }
 
 func (m sessionModel) PrepareExecution(ctx context.Context, request core.Request) (core.RequestExecution, error) {
+	// A task can run out of healthy candidates, or another Session can
+	// confirm an outage between steps. Fail locally before freezing a wire
+	// request. Inspection, passive maintenance and manual Compact still work.
+	if m.cooling {
+		snapshot, err := m.runtime.snapshot()
+		if err != nil {
+			return nil, err
+		}
+		if snapshot.Running {
+			return nil, &core.ModelError{Code: "model_cooldown", Cause: errModelCooldown}
+		}
+	}
 	preparer, ok := m.Model.(core.RequestExecutionPreparer)
 	if !ok {
 		return nil, nil

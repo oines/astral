@@ -175,9 +175,10 @@ func fallbackCompactFixture(t *testing.T, largeBackup bool) (*fixture, domain.Mo
 	if err := f.store.Get(f.ctx, "models", f.agent.DefaultModelID, &primary); err != nil {
 		t.Fatal(err)
 	}
-	// The same history fits, but lies inside Core's default 16k compaction
-	// reserve. A new short driving input cannot consume this 12k headroom.
-	window := view.EstimatedInput + 12000
+	// Keep the complete history inside the window but beyond its dynamic
+	// compaction trigger (15% of the window, capped at 32,768 tokens).
+	headroom := min(12000, view.EstimatedInput/8)
+	window := view.EstimatedInput + headroom
 	primary.Overrides = map[string]json.RawMessage{"context_window": encode(window)}
 	if err := f.service.Models.SaveProfile(f.ctx, &primary); err != nil {
 		t.Fatal(err)
@@ -196,7 +197,7 @@ func fallbackCompactFixture(t *testing.T, largeBackup bool) (*fixture, domain.Mo
 	}
 	// Verify the profile update still resolves the ordinary production model.
 	resolved, err := f.service.Models.ResolveSelection(f.ctx, core.ModelSelection{ID: primary.ID})
-	if err != nil || resolved.Model.Spec().ContextWindow != view.EstimatedInput+12000 {
+	if err != nil || resolved.Model.Spec().ContextWindow != view.EstimatedInput+headroom {
 		t.Fatalf("primary model did not use the calibrated window: %v", err)
 	}
 	return f, backup, session.State()
@@ -581,8 +582,8 @@ func TestModelFallbackPriorityRestoreReanchorsAndTriggersAutoCompaction(t *testi
 			case 2:
 				return modelFallbackTestResponse(request, 200, responsesModelReply(modelName, "Primary recovered turn 1.", 350000, 500)), nil
 			case 3:
-				// 368,200 > 384,000 - 16,384 (367,616) while heuristic estimate stays tiny.
-				return modelFallbackTestResponse(request, 200, responsesModelReply(modelName, "Primary recovered turn 2 crosses threshold.", 368000, 200)), nil
+				// 352,200 > 384,000 - 32,768 (351,232) while heuristic estimate stays tiny.
+				return modelFallbackTestResponse(request, 200, responsesModelReply(modelName, "Primary recovered turn 2 crosses threshold.", 352000, 200)), nil
 			default:
 				return modelFallbackTestResponse(request, 200, responsesModelReply(modelName, "Primary reply after auto-compaction.", 24000, 100)), nil
 			}
@@ -643,21 +644,21 @@ func TestModelFallbackPriorityRestoreReanchorsAndTriggersAutoCompaction(t *testi
 		t.Fatalf("primary did not re-anchor after recovery: got %d want 350500 err=%v", view.EstimatedInput, err)
 	}
 
-	// 5. Second recovered turn crosses 384,000 - 16,384 = 367,616. Give this recent
+	// 5. Second recovered turn crosses 384,000 - 32,768 = 351,232. Give this recent
 	// turn >20k heuristic tokens so Core's default KeepRecentTokens=20000 retains it
 	// while keeping Turns 1..3 (including Backup's native history) compactable.
-	// Total heuristic history remains ~30k, so only the remapped 368,200 anchor
+	// Total heuristic history remains ~30k, so only the remapped 352,200 anchor
 	// can trigger automatic compaction.
 	submit("turn-4", "Second recovered turn crosses threshold. "+strings.Repeat("Recent turn details retained verbatim after compaction. ", 2000))
 	if primarySummary.Load() != 0 {
 		t.Fatalf("compacted early: summaries=%d", primarySummary.Load())
 	}
 	view, err = f.service.InspectContext(f.ctx, f.session.ID)
-	if err != nil || view.EstimatedInput != 368200 {
-		t.Fatalf("primary baseline lost before threshold turn: got %d want 368200 err=%v", view.EstimatedInput, err)
+	if err != nil || view.EstimatedInput != 352200 {
+		t.Fatalf("primary baseline lost before threshold turn: got %d want 352200 err=%v", view.EstimatedInput, err)
 	}
 	sessionView, err := f.service.View(f.ctx, f.session.ID)
-	if err != nil || sessionView.ContextUsage == nil || sessionView.ContextUsage.InputTokens != 368000 || sessionView.ContextUsage.ContextWindow != 384000 {
+	if err != nil || sessionView.ContextUsage == nil || sessionView.ContextUsage.InputTokens != 352000 || sessionView.ContextUsage.ContextWindow != 384000 {
 		t.Fatalf("UI context usage mismatch: %+v err=%v", sessionView.ContextUsage, err)
 	}
 

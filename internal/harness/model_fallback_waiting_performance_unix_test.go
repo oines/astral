@@ -201,6 +201,14 @@ func TestModelFallbackWaitingPerformance(t *testing.T) {
 		if _, err := f.service.Submit(f.ctx, id, InputRequest{ID: fmt.Sprintf("synthetic-quota-wait-%02d", i), Text: "Continue this synthetic task when its model can generate again."}); err != nil {
 			t.Fatal(err)
 		}
+		if i == 0 {
+			// Later tasks must see the confirmed outage. Simultaneous
+			// requests are allowed to finish on their frozen model.
+			eventually(t, f.ctx, func() bool {
+				var state modelFallbackState
+				return f.store.Maintenance(f.ctx, modelFallbackKind, id, &state) == nil && state.Phase == "waiting"
+			})
+		}
 	}
 	// Poll setup only. Start the measured interval after every task has
 	// durably entered waiting and the initial failure notifications settle.
@@ -222,7 +230,7 @@ func TestModelFallbackWaitingPerformance(t *testing.T) {
 	}
 	statesBefore, versionsBefore := fallbackWaitingStates(t, f, ids)
 	initialBefore, probesBefore, errorsBefore := transport.snapshot()
-	if len(initialBefore) != sessions || len(probesBefore) != 0 || len(errorsBefore) != 0 {
+	if len(initialBefore) != 1 || len(probesBefore) != 0 || len(errorsBefore) != 0 {
 		t.Fatalf("waiting setup requests: initial=%d probes=%d errors=%v", len(initialBefore), len(probesBefore), errorsBefore)
 	}
 	filesBefore := performanceFixtureSnapshot(t, f)
@@ -250,15 +258,14 @@ func TestModelFallbackWaitingPerformance(t *testing.T) {
 	}
 	wantProbes := 0
 	if seconds == 65 {
-		wantProbes = sessions
+		wantProbes = 1
 	}
-	requestsCorrect := len(initialAfter) == sessions && len(probesAfter) == wantProbes && len(requestErrors) == 0 && f.count() == 0
+	requestsCorrect := len(initialAfter) == 1 && len(probesAfter) == wantProbes && len(requestErrors) == 0 && f.count() == 0
 	versionsStable := reflect.DeepEqual(versionsBefore, versionsAfter)
 	var intervals []int64
 	probeIntervalsCorrect := true
-	// Requests and their first probes each occur once per Session. Pair their
-	// chronological order to verify the observed minimum interval without
-	// adding test headers or changing production request preparation.
+	// All Sessions use one configuration, so its one recovery probe must
+	// respect the cooldown measured from the original failed request.
 	for i, at := range probesAfter {
 		if i >= len(initialAfter) {
 			probeIntervalsCorrect = false
@@ -307,7 +314,7 @@ func TestModelFallbackWaitingPerformance(t *testing.T) {
 	stopStable := len(stoppedInitial) == len(initialAfter) && len(stoppedProbes) == len(probesAfter)
 	success := requestsCorrect && versionsStable && stillWaiting && scheduledCorrectly && probeIntervalsCorrect && toolsAbsent && noHotGC && noShortWindowWALGrowth && stopCancelled && stopStable
 	result := map[string]any{
-		"success": success, "mode": "exhausted_single_model_waiting", "sessions": sessions, "requested_seconds": seconds,
+		"success": success, "mode": "shared_model_waiting", "sessions": sessions, "requested_seconds": seconds,
 		"scope":            "Host/Core/SDK/SQLite waiting after synthetic quota exhaustion; unchanged real 60-second recovery detection; offline transport; no hot-window polling or forced GC",
 		"profiles_enabled": os.Getenv("ASTRAL_PERFORMANCE_PROFILE") == "1",
 		"resource_before":  before, "resource_after": after, "resources": performanceDifference(before, after),

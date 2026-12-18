@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CodeAct history recall runner for the Astral Computer API."""
+"""Read session history through the Astral Computer API."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -328,7 +328,7 @@ def build_parser():
     parser.add_argument("--timeout", type=timeout_seconds, default=60.0, metavar="SECONDS")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    run_p = sub.add_parser("run", help="execute a CodeAct Python script with recall helpers preloaded")
+    run_p = sub.add_parser("run", help="execute a CodeAct Python script with session history helpers preloaded")
     run_p.add_argument("script", help="path to Python script or '-' for stdin")
 
     ctx_p = sub.add_parser("context", help="show current Bot, session, and Computer context")

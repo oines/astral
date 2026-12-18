@@ -45,8 +45,8 @@ github.com/mfridman/interpolate v0.0.2 h1:pnuTK7MQIxxFz1Gr+rjSIx9u7qVjf5VOoM/u6B
 github.com/mfridman/interpolate v0.0.2/go.mod h1:p+7uk6oE07mpE/Ik1b8EckO0O4ZXiGAfshKBWLUM9Xg=
 github.com/ncruces/go-strftime v0.1.9 h1:bY0MQC28UADQmHmaF5dgpLmImcShSi2kHU9XLdhx/f4=
 github.com/ncruces/go-strftime v0.1.9/go.mod h1:Fwc5htZGVVkseilnfgOVb9mKy6w1naJmn9CehxcKcls=
-github.com/oines/astral-core v0.0.0-20261213140801-63d1088ac333 h1:dzPDNTpIyejn01MYjygcX6z8hmpbTb0StVFR0VCe4Jw=
-github.com/oines/astral-core v0.0.0-20261213140801-63d1088ac333/go.mod h1:JmuaJ0nTvTlNcA9Fw/uNOBocO8t1W7k4Bj7bE+gLHXQ=
+github.com/oines/astral-core v0.0.0-20261218160352-d770bb731cd6 h1:fWn08F9kztdkUj2JfmIoix2HlYHQkWl1YPS0WPZNyfs=
+github.com/oines/astral-core v0.0.0-20261218160352-d770bb731cd6/go.mod h1:JmuaJ0nTvTlNcA9Fw/uNOBocO8t1W7k4Bj7bE+gLHXQ=
 github.com/philhofer/fwd v1.2.0 h1:e6DnBTl7vGY+Gz322/ASL4Gyp1FspeMvx1RNDoToZuM=
 github.com/philhofer/fwd v1.2.0/go.mod h1:RqIHx9QI14HlwKwm98g9Re5prTQ6LdeRQn+gXJFxsJM=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=

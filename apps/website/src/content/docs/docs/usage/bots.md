@@ -15,7 +15,7 @@ Use **Persona** for standing preferences that apply across this Bot's work (leav
 
 ## Model priority and fallback
 
-Under **Basic settings → Model priority**, place your preferred model first and add backups below it. Each row keeps its own reasoning setting; drag the handle on the left to reorder (saved automatically).
+Under **Basic settings → Models**, place your preferred model first and add backups below it. Each row keeps its own reasoning setting. Drag the handle on the left to reorder the list. Astral saves the changes automatically.
 
 When Astral falls back to a backup model, the conversation context is sent to that provider too—only list models you trust with this Bot's tasks.
 
@@ -25,6 +25,14 @@ When Astral falls back to a backup model, the conversation context is sent to th
 - **Automatically restore preferred model** (off by default):
   - **Off:** Once a session falls back to a backup, later turns continue using that backup. If every candidate fails, the task pauses until you fix a model and click continue.
   - **On:** While a task is running on a backup or waiting for a model, Astral sends a minimal probe to the preferred model every 60 seconds (or notices when another session succeeds on it) and switches back at the next safe boundary. Idle sessions do not poll; when a new run starts after cooldown, Astral probes before resuming. Probes are real model calls and may incur charges.
+
+If Astral confirms that a model is unavailable because of a quota, rate limit, or service outage, other Bots, sessions, and subagents on the same server temporarily skip that model configuration and share recovery checks. Each Bot still decides whether to switch back based on its own settings. Separate configurations for the same model stay independent. A context limit error affects only the task that hit it.
+
+## Let a Bot compact its own context
+
+When a long task moves from research to implementation, a Bot can summarize its findings, decisions, and next steps to make room for the rest of the work. To let it choose when to do this, turn on **Allow proactive context compaction** under **Basic settings → Models**. This setting is off by default and applies to all of the Bot's sessions and subagents.
+
+Each session manages its own context and can keep recent messages alongside the summary. You can still read the full history. With either setting, Astral automatically compacts context as it approaches the limit, and you can [compact it manually](/docs/usage/conversations/#context-compaction-and-timezone) at any time.
 
 ## Group participation and activity summary models
 

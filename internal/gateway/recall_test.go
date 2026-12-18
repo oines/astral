@@ -17,11 +17,17 @@ import (
 	"github.com/oines/astral/internal/harness"
 	"github.com/oines/astral/internal/recall"
 	"github.com/oines/astral/internal/testkit"
+	testshell "github.com/oines/astral/internal/testkit/shell"
 )
 
 func TestRecallThroughComputerGatewayWithoutUsableModel(t *testing.T) {
 	long := strings.Repeat("背景🙂", 1500) + "电脑权限 first decision" + strings.Repeat("背景", 500) + "电脑权限 second decision"
-	p := testkit.New(t, 1, func(context.Context, int, map[string]any) any { return testkit.Text(long) })
+	p := testkit.New(t, 1, func(_ context.Context, n int, _ map[string]any) any {
+		if n == 1 {
+			return testkit.Tool("exec_command", map[string]any{"cmd": testshell.Print("saved_result"), "login": false})
+		}
+		return testkit.Text(long)
+	})
 	if _, err := p.Harness.Submit(p.Context, p.Session.ID, harness.InputRequest{ID: "first", Text: "start"}); err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +149,18 @@ func TestRecallThroughComputerGatewayWithoutUsableModel(t *testing.T) {
 	if len(outline.Items) < 2 || outline.View != "steps" {
 		t.Fatalf("outline around ref: %+v", outline)
 	}
+	toolIndex := slices.IndexFunc(outline.Items, func(step recall.OutlineItem) bool { return step.ToolName == "exec_command" })
+	if toolIndex < 0 {
+		t.Fatal("missing saved command step")
+	}
+	step := outline.Items[toolIndex]
+	for kind, path := range map[string]string{"tool_call": step.ReadURL, "tool_result": step.ResultReadURL} {
+		var page recall.HistoryPage
+		call("GET", path+"&before=0&after=0&offset=0&length=512", nil, &page, 200)
+		if len(page.Items) != 1 || page.Items[0].Kind != kind || !strings.Contains(page.Items[0].Text, "saved_result") {
+			t.Fatalf("outline did not link to the saved %s: %+v", kind, page)
+		}
+	}
 	var userOutline recall.OutlinePage
 	call("GET", "/v1/sessions/"+p.Session.ID+"/outline?view=user&limit=10", nil, &userOutline, 200)
 	if len(userOutline.Items) != 1 || userOutline.Items[0].Role != "user" {
@@ -183,8 +201,14 @@ func TestRecallThroughComputerGatewayWithoutUsableModel(t *testing.T) {
 	}
 	var historyDocs CapabilityDocument
 	call("GET", historyURL, nil, &historyDocs, 200)
-	if !strings.Contains(strings.Join(historyDocs.Notes, " "), "read_url") || historyDocs.OpenAPI["paths"].(map[string]any)["/v1/sessions/search"] == nil {
-		t.Fatal("history discovery does not include instructions and actual schemas")
+	notes := strings.Join(historyDocs.Notes, " ")
+	for _, term := range []string{"scope=tool", "scope=all", "tool_names", "read_url", "result_read_url", "/rollout"} {
+		if !strings.Contains(notes, term) {
+			t.Fatalf("history discovery omitted %s", term)
+		}
+	}
+	if historyDocs.OpenAPI["paths"].(map[string]any)["/v1/sessions/search"] == nil {
+		t.Fatal("history discovery omitted the search schema")
 	}
 	var contract map[string]any
 	call("GET", "/v1/openapi.json", nil, &contract, 200)

@@ -29,7 +29,7 @@ vi.mock('../components/Composer.vue', () => ({ default: defineComponent({ props:
 } }) }))
 
 beforeEach(() => {
-  fixture.agents = [{ id: 'bot', revision: 1, created_at: '', updated_at: '', name: 'Bot', default_model_id: 'disabled', default_reasoning: { effort: 'high' }, allowed_computers: [], model_auto_restore: false, model_priority: [{ id: 'disabled', reasoning: { effort: 'high' } }, { id: 'available', reasoning: { effort: 'low' } }] }]
+  fixture.agents = [{ id: 'bot', revision: 1, created_at: '', updated_at: '', name: 'Bot', default_model_id: 'disabled', default_reasoning: { effort: 'high' }, allowed_computers: [], model_auto_restore: false, handoff_enabled: false, model_priority: [{ id: 'disabled', reasoning: { effort: 'high' } }, { id: 'available', reasoning: { effort: 'low' } }] }]
   fixture.availableModels = [{ id: 'available', available: true }] as Profile[]
   fixture.views = []
   fixture.current = undefined

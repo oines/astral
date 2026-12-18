@@ -469,7 +469,7 @@ func TestEnvironmentAfterCompactScansAgainAndAppendsFullSnapshot(t *testing.T) {
 	if len(view.Request.Messages) < 3 || view.Request.Messages[0].ContextKind != "summary" ||
 		view.Request.Messages[1].ContextKind != "compaction.boundary" || view.Request.Messages[1].Content[0].Text != core.DefaultCompactionBoundaryNotice ||
 		last.ContextKind != environmentKind || !strings.Contains(last.Content[0].Text, "changed during compaction") ||
-		!strings.Contains(last.Content[0].Text, "session-history") {
+		!strings.Contains(last.Content[0].Text, "Computer API history capability") {
 		t.Fatalf("post-compaction request missing boundary notice or fresh environment recall update: %+v", view.Request.Messages)
 	}
 	var metadata environmentMetadata

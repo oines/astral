@@ -69,8 +69,7 @@ type Service struct {
 	modelFallbackScheduleMu sync.Mutex
 	modelFallbackUpdates    map[string]modelFallbackScheduleUpdate
 	modelFallbackWake       chan struct{}
-	modelSuccessMu          sync.Mutex
-	modelLastSuccess        map[string]time.Time
+	modelHealth             modelHealth
 	processWatchMu          sync.Mutex
 	processWatchers         map[string]map[chan ProcessStatus]struct{}
 	activityBudget          activityBudget
@@ -262,7 +261,7 @@ func (r *runtime) initialize(ctx context.Context) (err error) {
 		}
 		r.subagent = &settings
 	}
-	r.compactionPrompt = compactionPromptFor(record)
+	r.compactionPrompt = r.compactionPromptFor(record)
 	r.messageTool, err = r.messageToolFor(ctx, prefix)
 	if err != nil {
 		return err
@@ -384,8 +383,8 @@ func (r *runtime) coreConfig(record domain.Session) core.Config {
 	config := core.Config{
 		Store: r.sessionCoreStore(), ResolveModel: r.resolveModel, RestoreModel: r.restoreModel, EstimateTokensReadOnly: modelbridge.EstimateTokens,
 		SystemPrompt: systemPromptFor(record), Tools: r.hostTools(),
-		Compaction: core.CompactionPolicy{SystemPrompt: r.compactionPrompt}, CollectContextReadOnly: r.collectContext,
-		MaxContextBytes: 64 << 20, MaxParallelTools: 8,
+		Compaction: core.CompactionPolicy{SystemPrompt: r.compactionPrompt, ResolveHandoff: r.resolveHandoff, ToolBatchOverflowNotice: toolBatchOverflowNotice}, CollectContextReadOnly: r.collectContext,
+		MaxContextBytes: 64 << 20, MaxParallelTools: 114514,
 		Retry: core.RetryPolicy{MaxAttempts: 5},
 	}
 	if r.subagent != nil {
@@ -400,7 +399,15 @@ func (r *runtime) resolveModel(ctx context.Context, selection core.ModelSelectio
 	if err != nil {
 		return core.ResolvedModel{}, &core.ModelError{Code: "model_unavailable", Cause: err}
 	}
-	resolved.Model = sessionModel{Model: resolved.Model, runtime: r, selection: selection}
+	// Freeze the availability decision with this new request. Restoring a
+	// previously frozen attempt deliberately bypasses the check.
+	until := r.service.modelHealth.retryAt(resolved.Model.Spec().ID)
+	cooling := until.After(time.Now())
+	if cooling {
+		var state modelFallbackState
+		cooling = r.service.Store.Maintenance(ctx, modelFallbackKind, r.id, &state) != nil || !state.RetryUntil.Equal(until)
+	}
+	resolved.Model = sessionModel{Model: resolved.Model, runtime: r, selection: selection, cooling: cooling}
 	return resolved, nil
 }
 

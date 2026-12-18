@@ -38,7 +38,7 @@ type Contract struct {
 
 func New() *Contract { return &Contract{Paths: map[string]any{}, Schemas: map[string]any{}} }
 func (c *Contract) Document() map[string]any {
-	return map[string]any{"openapi": "3.1.0", "info": map[string]any{"title": "Astral API", "version": "0.1.0", "description": "Owner, Bot, bound Agent Gateway and authenticated Daemon interfaces. Streams use separate clients."},
+	return map[string]any{"openapi": "3.1.0", "info": map[string]any{"title": "Astral API", "version": "0.1.0", "description": "Owner API, Bot API, Computer API and authenticated Daemon interfaces. Streams use separate clients."},
 		"paths": c.Paths, "components": map[string]any{"schemas": c.Schemas, "securitySchemes": map[string]any{
 			"desktop":         map[string]any{"type": "apiKey", "in": "header", "name": "Authorization", "description": "Desktop TOKEN; private runtime identity accepted only from loopback."},
 			"webSessionHTTP":  map[string]any{"type": "apiKey", "in": "cookie", "name": "astral_session", "description": "Browser session for HTTP requests only."},

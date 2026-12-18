@@ -32,6 +32,7 @@ const searches = useQuery(listSearchProvidersQuery())
 const selected = computed(() => app.agents.find(a => a.id === route.query.agent))
 const resource = computed(() => `agent:${selected.value?.id || ''}`)
 const selectedSearch = computed(() => saves.value(`${resource.value}/search`, selected.value?.search_provider_id || ''))
+const handoffScope = computed(() => `${resource.value}/handoff`)
 const activitySummaryScope = computed(() => `${resource.value}/activity-summary`)
 const activitySummary = computed(() => {
   const bot = selected.value
@@ -61,7 +62,7 @@ const visibleAgents = computed(() => app.agents.filter(a => a.name.toLocaleLower
 const computers = computed(() => app.computers.filter(c => !c.temporary && (!c.revoked || selected.value?.allowed_computers?.includes(c.id))))
 const allowedComputers = computed(() => app.computers.filter(c => !c.temporary && !c.revoked && selected.value?.allowed_computers?.includes(c.id)))
 
-function newBot() { action.error.value = ''; creating.value = { ...newMeta(), name: '', avatar: '', default_model_id: '', model_auto_restore: false, allowed_computers: [] } }
+function newBot() { action.error.value = ''; creating.value = { ...newMeta(), name: '', avatar: '', default_model_id: '', model_auto_restore: false, handoff_enabled: false, allowed_computers: [] } }
 function openAgent(id: string) { void router.push({ path: '/settings/agents', query: { agent: id } }) }
 async function latest(id: string) {
   const value = (await request(listAgents())).find(a => a.id === id)
@@ -259,6 +260,18 @@ function preventDeleteDismiss(event: Event) { if (action.busy.value) event.preve
             :key="selected.id"
             :agent="selected"
           />
+          <SettingsRow
+            :label="t('botHandoff')"
+            :description="t('botHandoffHint')"
+          >
+            <Switch
+              :model-value="saves.value(handoffScope, selected.handoff_enabled ?? false)"
+              :label="t('botHandoff')"
+              :disabled="saves.state(handoffScope).status === 'uncertain'"
+              @update:model-value="update(selected!.id, 'handoff', { handoff_enabled: $event }, $event)"
+            />
+          </SettingsRow>
+          <SettingsFeedback :scope="handoffScope" />
           <SettingsRow
             :label="t('probeModel')"
             :description="t('probeModelHint')"

@@ -3684,7 +3684,7 @@ export const agentUpdateSchedule = <ThrowOnError extends boolean = false>(option
 });
 
 /**
- * List this Agent's Sessions across Computers, newest activity first. Returns lightweight metadata, includes archived Sessions by default, and never opens execution runtimes. Follow next_cursor to enumerate the fixed snapshot.
+ * List this Bot's accessible sessions across Computers, newest activity first. Returns lightweight metadata, includes archived sessions by default, and never opens execution runtimes. Follow next_cursor to enumerate the fixed snapshot.
  */
 export const agentSessions = <ThrowOnError extends boolean = false>(options?: Options<AgentSessionsData, ThrowOnError>): RequestResult<AgentSessionsResponses, AgentSessionsErrors, ThrowOnError> => (options?.client ?? client).get<AgentSessionsResponses, AgentSessionsErrors, ThrowOnError>({
     security: [{
@@ -3697,7 +3697,7 @@ export const agentSessions = <ThrowOnError extends boolean = false>(options?: Op
 });
 
 /**
- * Search committed text across this Agent's Sessions. Defaults: scope=dialogue (user messages, assistant replies, IM observations and send_message; pass scope=all or scope=tool or tool_names to include tool calls/results), order=relevance (BM25 weighted by scope; best-effort ranking across pages under concurrent writes—use newest/oldest for strictly deterministic exhaustive pagination), all whitespace-separated terms, case-insensitive, 600 characters per passage, 50 passages per page. Pass group_by=session (with max_per_session 1–10, default 2) to fold hits by Session and return session_match_count. Supports computer_id, cwd, source, conversation_id, session_ids, roles, kinds, tool_names and after/before filters. ASCII/Latin terms match by word prefix, separator-delimited segments and camelCase sub-tokens (not arbitrary mid-word suffixes); Chinese 2+ character terms match contiguous substrings via 2-grams, with exact-scan fallback for single-character or punctuation queries. Independent Fork copies remain distinct; shared-rollout ancestors are deduplicated; pre-compaction originals remain searchable. Use each hit's read_url or /v1/sessions/{id}/outline to expand context.
+ * Search committed text across this Bot's accessible sessions, including earlier turns in the current session before compaction. By default, search dialogue in order of relevance. For tool logs use scope=tool or scope=all, optionally filtering by tool_names. Use group_by=session to group matches and get session_match_count. Independent Fork copies remain distinct and shared ancestors are deduplicated. Open a hit's read_url to read the passage or inspect nearby steps via /v1/sessions/{id}/outline.
  */
 export const agentSearchSessions = <ThrowOnError extends boolean = false>(options: Options<AgentSearchSessionsData, ThrowOnError>): RequestResult<AgentSearchSessionsResponses, AgentSearchSessionsErrors, ThrowOnError> => (options.client ?? client).post<AgentSearchSessionsResponses, AgentSearchSessionsErrors, ThrowOnError>({
     security: [{
@@ -3741,7 +3741,7 @@ export const agentHistory = <ThrowOnError extends boolean = false>(options: Opti
 });
 
 /**
- * Return a compact chronological skeleton of a Session: user/assistant previews, paired tool_call+tool_result steps with error markers and spawn_agent child_session_id, character sizes, and exact ref/result_ref/read_url handles for on-demand full expansion via /v1/sessions/{id}/history. Supports view=steps|dialogue|user, anchoring around a ref, or filtering by after/before timestamps.
+ * Inspect a session in chronological order. Use view=steps for paired tool calls and results, errors and delegated child_session_id values, or view=dialogue or view=user for messages. On a paired step follow read_url for the tool call and result_read_url for the saved result. Both point to /v1/sessions/{id}/history. Anchor around a ref or filter by after/before timestamps.
  */
 export const agentSessionOutline = <ThrowOnError extends boolean = false>(options: Options<AgentSessionOutlineData, ThrowOnError>): RequestResult<AgentSessionOutlineResponses, AgentSessionOutlineErrors, ThrowOnError> => (options.client ?? client).get<AgentSessionOutlineResponses, AgentSessionOutlineErrors, ThrowOnError>({
     security: [{
