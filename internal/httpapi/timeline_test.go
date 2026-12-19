@@ -49,6 +49,17 @@ func TestTimelineProjectionPreservesImageGeometryAndDisplayTextWithoutModelEnvel
 	}
 }
 
+func TestCommandCompletionIsInternal(t *testing.T) {
+	message := core.User("<command_sessions>123: exited</command_sessions>")
+	message.ContextKind = "command_sessions"
+	for _, kind := range []core.EntryKind{core.EntryContext, core.EntryMessage} {
+		projected, unit := timelineProjection(core.Entry{ID: "completion", Kind: kind, Message: &message})
+		if projected.Message != nil || unit != "" {
+			t.Fatalf("completion leaked into transcript as %s", kind)
+		}
+	}
+}
+
 func TestTimelineExternalBatchKeepsDisplayAndSourceButHidesInternalDriver(t *testing.T) {
 	original := core.Entry{ID: "external-batch", Kind: core.EntryContext, Message: &core.Message{
 		Role: core.RoleUser, ContextKind: "external.events", Content: core.Text("trusted model notice and escaped external payload"),

@@ -34,7 +34,7 @@ func TestProcessObserverAsyncLifecyclePersistenceAndPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r.markProcessAsync("exec-async-1")
+	r.finishProcessStart("exec-async-1", true)
 
 	select {
 	case status := <-watch:
@@ -134,6 +134,7 @@ func TestProcessObserverAsyncLifecyclePersistenceAndPurge(t *testing.T) {
 	syncObs.append([]byte("sync output"))
 	syncObs.closeOutput()
 	syncObs.markExited(0, nil)
+	r.finishProcessStart("exec-sync-1", false)
 	if _, _, err := f.service.ObserveProcessOutput(f.ctx, f.session.ID, "exec-sync-1"); !domain.IsMissing(err) {
 		t.Fatalf("synchronous command output should not be persisted, got err=%v", err)
 	}
@@ -146,6 +147,38 @@ func TestProcessObserverAsyncLifecyclePersistenceAndPurge(t *testing.T) {
 	}
 	if _, _, err := f.service.ObserveProcessOutput(f.ctx, f.session.ID, "exec-async-1"); !domain.IsMissing(err) {
 		t.Fatalf("purged process output remained accessible: %v", err)
+	}
+}
+
+func TestProcessExitsBeforeYieldResultIsDelivered(t *testing.T) {
+	f := newFixture(t, 0, nil)
+	r, err := f.service.open(f.ctx, f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A process may exit between the SDK's yield decision and Host receipt.
+	const execution = "yield-race"
+	watch, stop := f.service.WatchProcesses(f.session.ID)
+	defer stop()
+	obs := r.registerObserver(execution)
+	obs.append([]byte("late output"))
+	obs.closeOutput()
+	obs.markExited(17, nil)
+	r.finishProcessStart(execution, true)
+	eventually(t, f.ctx, func() bool {
+		obs.mu.Lock()
+		defer obs.mu.Unlock()
+		return obs.persisted
+	})
+	if len(watch) != 1 {
+		t.Fatalf("expected one terminal status, got %d", len(watch))
+	}
+	if status := <-watch; status.Running || status.ExitCode == nil || *status.ExitCode != 17 {
+		t.Fatalf("unexpected terminal status: %+v", status)
+	}
+	got, _, err := f.service.ObserveProcessOutput(f.ctx, f.session.ID, execution)
+	if err != nil || got.Running || got.ExitCode == nil || *got.ExitCode != 17 || got.Output != "late output" {
+		t.Fatalf("lost fast async exit: %+v, %v", got, err)
 	}
 }
 

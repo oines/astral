@@ -229,19 +229,18 @@ func (o *processObserver) snapshotLocked() (ProcessOutputSnapshot, int64) {
 
 func (o *processObserver) markAsync() {
 	o.mu.Lock()
+	defer o.mu.Unlock()
 	if o.async {
-		o.mu.Unlock()
 		return
 	}
 	o.async = true
-	status := o.statusLocked()
-	exited := o.exited
-	o.mu.Unlock()
-
-	o.runtime.service.publishProcessStatus(o.sessionID, status)
-	if exited {
+	if o.exited {
 		go o.finalizeAsync()
+		return
 	}
+	// Serialize the running notification with exit. Only finalizeAsync
+	// publishes terminal status, after the output has drained.
+	o.runtime.service.publishProcessStatus(o.sessionID, o.statusLocked())
 }
 
 func (o *processObserver) markExited(code int, err error) {
@@ -268,8 +267,6 @@ func (o *processObserver) markExited(code int, err error) {
 
 	if async {
 		go o.finalizeAsync()
-	} else {
-		o.runtime.dropSyncObserver(o.executionID, o)
 	}
 }
 
@@ -320,6 +317,8 @@ func (o *processObserver) finalizeAsync() {
 		return
 	}
 	o.mu.Lock()
+	// Give the tool time to post its completion before an idle runtime can be evicted.
+	o.runtime.touch()
 	o.persisted = true
 	o.mu.Unlock()
 	o.runtime.pruneEndedObservers()
@@ -444,29 +443,23 @@ func (r *runtime) registerObserver(executionID string) *processObserver {
 	return obs
 }
 
-func (r *runtime) markProcessAsync(executionID string) {
+// Wait can finish just after the SDK yields a terminal and before Execute
+// returns. Only the initial result can tell us whether to keep the observer.
+func (r *runtime) finishProcessStart(executionID string, yielded bool) {
 	r.processMu.Lock()
 	obs := r.processObservers[executionID]
-	r.processMu.Unlock()
-	if obs != nil {
-		obs.markAsync()
-	}
-}
-
-func (r *runtime) dropSyncObserver(executionID string, target *processObserver) {
-	r.processMu.Lock()
-	if r.processObservers[executionID] == target {
+	if !yielded {
 		delete(r.processObservers, executionID)
 	}
 	r.processMu.Unlock()
+	if yielded && obs != nil {
+		obs.markAsync()
+	}
 }
 
 func (r *runtime) hasActiveProcessObservers() bool {
 	r.processMu.Lock()
 	defer r.processMu.Unlock()
-	if len(r.processes) != 0 {
-		return true
-	}
 	for _, obs := range r.processObservers {
 		obs.mu.Lock()
 		active := !obs.exited || (obs.async && !obs.persisted) || len(obs.subs) != 0

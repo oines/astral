@@ -252,7 +252,7 @@ func TestFallbackSchedulerClassifiesOrdinaryActiveTerminalValidationFailure(t *t
 
 // Exercise the real queue/deadline/Store loop while a controlled executor owns
 // one Session. It makes a wake-during-reconcile interleaving deterministic.
-func schedulerLoopFixture(t *testing.T, reconcile func(context.Context, string) error) (*Service, *domain.Agent) {
+func schedulerLoopFixture(t *testing.T, phase string, reconcile func(context.Context, string) error) (*Service, *domain.Agent) {
 	t.Helper()
 	store, err := persistence.Open(t.TempDir())
 	if err != nil {
@@ -260,16 +260,23 @@ func schedulerLoopFixture(t *testing.T, reconcile func(context.Context, string) 
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
-	agent := domain.Agent{Meta: domain.Meta{ID: "synthetic-scheduler-agent"}, Name: "Synthetic scheduler policy"}
+	agent := domain.Agent{Meta: domain.Meta{ID: "synthetic-scheduler-agent"}, Name: "Synthetic scheduler policy", ModelAutoRestore: phase == "waiting"}
 	if err := store.Save(ctx, "agents", &agent.Meta, &agent); err != nil {
 		t.Fatal(err)
 	}
-	state := modelFallbackState{SessionID: "synthetic-scheduler-session", AgentID: agent.ID, Phase: "active",
+	state := modelFallbackState{SessionID: "synthetic-scheduler-session", AgentID: agent.ID, Phase: phase,
 		Preferred: core.ModelSelection{ID: "synthetic-model"}, Active: core.ModelSelection{ID: "synthetic-model"}}
-	if err := store.SaveMaintenance(ctx, modelFallbackKind, state.SessionID, "active", state); err != nil {
+	if phase == "waiting" {
+		state.NextProbeAt = time.Now().Add(time.Hour)
+	}
+	if err := store.SaveMaintenance(ctx, modelFallbackKind, state.SessionID, phase, state); err != nil {
 		t.Fatal(err)
 	}
 	s := &Service{Store: store, ctx: ctx, cancel: cancel, modelFallbackUpdates: map[string]modelFallbackScheduleUpdate{}, modelFallbackWake: make(chan struct{}, 1)}
+	if phase == "waiting" {
+		// Let the test synchronize with the initial restore and first queue drain.
+		s.modelFallbackUpdates[state.SessionID] = modelFallbackScheduleUpdate{state: fallbackScheduleState(state)}
+	}
 	s.modelFallbackWorkers.Add(1)
 	go s.runModelFallbackWorker(reconcile)
 	t.Cleanup(func() {
@@ -288,7 +295,7 @@ func schedulerLoopFixture(t *testing.T, reconcile func(context.Context, string) 
 func TestFallbackSchedulerKeepsForceReceivedDuringActiveWorker(t *testing.T) {
 	first, second, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var calls atomic.Int64
-	s, _ := schedulerLoopFixture(t, func(ctx context.Context, _ string) error {
+	s, _ := schedulerLoopFixture(t, "active", func(ctx context.Context, _ string) error {
 		switch calls.Add(1) {
 		case 1:
 			close(first)
@@ -328,7 +335,7 @@ func TestFallbackSchedulerKeepsForceReceivedDuringActiveWorker(t *testing.T) {
 
 func TestFallbackSchedulerPermanentPolicyErrorWaitsForResourceChange(t *testing.T) {
 	var calls atomic.Int64
-	s, agent := schedulerLoopFixture(t, func(context.Context, string) error {
+	s, agent := schedulerLoopFixture(t, "active", func(context.Context, string) error {
 		calls.Add(1)
 		return domain.Forbidden("synthetic policy needs correction")
 	})
@@ -344,4 +351,40 @@ func TestFallbackSchedulerPermanentPolicyErrorWaitsForResourceChange(t *testing.
 		t.Fatal(err)
 	}
 	eventually(t, ctx, func() bool { return calls.Load() == 2 })
+}
+
+func TestFallbackSchedulerPolicyWakeSurvivesQueuedDeadline(t *testing.T) {
+	rechecked := make(chan struct{}, 1)
+	s, agent := schedulerLoopFixture(t, "waiting", func(context.Context, string) error {
+		select {
+		case rechecked <- struct{}{}:
+		default:
+		}
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	eventually(t, ctx, func() bool {
+		s.modelFallbackScheduleMu.Lock()
+		defer s.modelFallbackScheduleMu.Unlock()
+		return len(s.modelFallbackUpdates) == 0
+	})
+	var state modelFallbackState
+	if err := s.Store.Maintenance(ctx, modelFallbackKind, "synthetic-scheduler-session", &state); err != nil {
+		t.Fatal(err)
+	}
+	// Reproduce the gap between enqueuing a future deadline and signalling
+	// its wake channel. The agent change reaches the select first.
+	s.modelFallbackScheduleMu.Lock()
+	s.modelFallbackUpdates[state.SessionID] = modelFallbackScheduleUpdate{state: fallbackScheduleState(state)}
+	s.modelFallbackScheduleMu.Unlock()
+	agent.ModelPriority = []core.ModelSelection{{ID: "new-backup"}}
+	if err := s.Store.Save(ctx, "agents", &agent.Meta, agent); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-rechecked:
+	case <-ctx.Done():
+		t.Fatal("future deadline displaced immediate policy check")
+	}
 }

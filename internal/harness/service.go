@@ -99,7 +99,6 @@ type runtime struct {
 	tools                    *standardtools.Set
 	environmentMu            sync.Mutex
 	processMu                sync.Mutex
-	processes                map[string]standardtools.Process
 	processObservers         map[string]*processObserver
 	usageHead                string
 	messageTool              core.ToolDefinition
@@ -206,7 +205,7 @@ func (s *Service) openMode(ctx context.Context, id string, execution bool) (*run
 		}
 		return found, err
 	}
-	r := &runtime{service: s, id: id, ready: make(chan struct{}), processes: map[string]standardtools.Process{}}
+	r := &runtime{service: s, id: id, ready: make(chan struct{})}
 	r.touch()
 	r.runtimeUsers.Add(1)
 	s.runtimes[id] = r
@@ -382,7 +381,7 @@ func (r *runtime) initialize(ctx context.Context) (err error) {
 func (r *runtime) coreConfig(record domain.Session) core.Config {
 	config := core.Config{
 		Store: r.sessionCoreStore(), ResolveModel: r.resolveModel, RestoreModel: r.restoreModel, EstimateTokensReadOnly: modelbridge.EstimateTokens,
-		SystemPrompt: systemPromptFor(record), Tools: r.hostTools(),
+		SystemPrompt: systemPromptFor(record), Tools: r.hostTools(), ToolSession: r.bindToolSession,
 		Compaction: core.CompactionPolicy{SystemPrompt: r.compactionPrompt, ResolveHandoff: r.resolveHandoff, ToolBatchOverflowNotice: toolBatchOverflowNotice}, CollectContextReadOnly: r.collectContext,
 		MaxContextBytes: 64 << 20, MaxParallelTools: 114514,
 		Retry: core.RetryPolicy{MaxAttempts: 5},

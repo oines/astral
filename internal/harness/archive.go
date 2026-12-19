@@ -197,9 +197,6 @@ func (s *Service) archiveSession(ctx context.Context, agentID, id string, title 
 		if err := wake.PauseSessions(ctx, tx, ids); err != nil {
 			return err
 		}
-		if err := retireArchivedProcessHandles(ctx, tx, ids); err != nil {
-			return err
-		}
 		return tx.SaveMaintenance(ctx, archiveCleanupKind, id, "pending", archiveCleanup{AgentID: root.AgentID, RootID: id, IDs: ids})
 	})
 	unlock()
@@ -399,27 +396,6 @@ func (s *Service) finishArchivedSession(ctx context.Context, id string) error {
 		checkpoint.SkipThroughVersion = state.Version
 		return tx.SaveMaintenance(ctx, "subagent_delivery", id, "complete", checkpoint)
 	})
-}
-
-func retireArchivedProcessHandles(ctx context.Context, tx *persistence.Tx, ids []string) error {
-	rows, err := tx.SessionProcessHandles(ctx, ids)
-	if err != nil {
-		return err
-	}
-	for _, row := range rows {
-		var handle processHandle
-		if err := json.Unmarshal(row.Data, &handle); err != nil {
-			return err
-		}
-		if handle.Retired {
-			continue
-		}
-		handle.Retired = true
-		if err := tx.Save(ctx, "process_handles", &handle.Meta, &handle); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // ResumeSessionArchives completes only explicitly interrupted archive work.

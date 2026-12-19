@@ -65,11 +65,9 @@ func replayDeleteSubagentDisconnectedProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.processMu.Lock()
-	processes := len(r.processes)
-	r.processMu.Unlock()
-	if childCalls.Load() < 2 || processes != 1 {
-		t.Fatalf("the real child Run did not yield a live remote process: model calls=%d processes=%d", childCalls.Load(), processes)
+	processes := r.liveProcessStatuses()
+	if childCalls.Load() < 2 || len(processes) != 1 || !processes[0].Running {
+		t.Fatalf("the real child Run did not yield a live remote process: model calls=%d processes=%+v", childCalls.Load(), processes)
 	}
 	session := r.core.Load()
 	subagentRecoveryStopWorker(f)

@@ -27,3 +27,27 @@ func TestProcessOutputSummaryKeepsEmbeddedNUL(t *testing.T) {
 		t.Fatalf("process summary: %+v, %v", rows, err)
 	}
 }
+
+func TestPurgeSessionProcessesIncludesLegacyHandles(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for _, id := range []string{"removed", "kept"} {
+		legacy := struct {
+			domain.Meta
+			SessionID string `json:"session_id"`
+		}{Meta: domain.Meta{ID: id}, SessionID: id}
+		if err := store.Save(t.Context(), "process_handles", &legacy.Meta, &legacy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Update(t.Context(), func(tx *Tx) error { return tx.PurgeSessionProcesses(t.Context(), "removed") }); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.Retained(t.Context(), "process_handles")
+	if err != nil || len(rows) != 1 || rows[0].ID != "kept" {
+		t.Fatalf("unexpected retained handles: %+v, %v", rows, err)
+	}
+}

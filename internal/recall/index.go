@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	core "github.com/oines/astral-core"
+	"github.com/oines/astral-core/standardtools"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/keylock"
 	"github.com/oines/astral/internal/messages"
@@ -409,7 +410,7 @@ func extract(e core.Entry) []block {
 
 func isIgnoredContextKind(kind string) bool {
 	switch kind {
-	case "astral.environment", "astral.identity", "astral.model", "astral.time", "im.trigger", "im.reply_reminder", "external.wakeup":
+	case standardtools.CommandCompletionKind, "astral.environment", "astral.identity", "astral.model", "astral.time", "im.trigger", "im.reply_reminder", "external.wakeup":
 		return true
 	default:
 		return false
