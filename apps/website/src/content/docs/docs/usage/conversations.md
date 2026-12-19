@@ -16,6 +16,8 @@ The activity line shows what the Bot is doing or waiting for. When the Bot works
 
 The ↓ count shows output tokens for the current run in the main session. The ≈ symbol marks an estimate. While a command is running, the timer can keep moving even if the token count stays still. Open **Context usage** in the composer to check remaining context space, or **Settings → Model usage** to compare Bots and models.
 
+While a build or test runs, the Bot can end its turn and return to the same session to check the result. It resumes automatically only if it requested a notification when starting the command. **Stop** cancels that wake-up. The command may still be running on the computer.
+
 Clicking **Stop** halts the active run, but already modified files or sent external messages are not rolled back. When a session shows **Continue**, you can resume directly or add a clarifying message first.
 
 ## Subagents

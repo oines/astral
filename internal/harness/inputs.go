@@ -442,7 +442,9 @@ func (s *Service) Deliver(ctx context.Context, id string, observation core.Messa
 	var receipt InputReceipt
 	session := r.core.Load()
 	if kind == core.InputContext {
-		receipt, err = r.injectPassiveLocked(ctx, input, false)
+		var passive core.InputReceipt
+		passive, err = r.injectPassiveLocked(ctx, input, false)
+		receipt = r.receiptView(passive)
 	} else {
 		receipt, err = r.accept(ctx, input, kind)
 	}
@@ -608,57 +610,68 @@ func (r *runtime) accept(ctx context.Context, input core.Input, kind core.InputK
 }
 
 func (r *runtime) acceptInput(ctx context.Context, input core.Input, kind core.InputKind, fromWeb bool) (InputReceipt, error) {
-	var record domain.Session
-	if err := r.service.Store.Get(ctx, "sessions", r.id, &record); err != nil {
-		return InputReceipt{}, err
-	}
-	if record.Deletion != nil {
-		return InputReceipt{}, domain.Missing("Session", r.id)
-	}
-	if err := persistence.CheckSessionRunnable(ctx, record, r.service.Store); err != nil {
-		return InputReceipt{}, err
-	}
-	if err := r.service.agentAvailable(ctx, record.AgentID); err != nil {
-		return InputReceipt{}, err
-	}
-	// Use the binding at acceptance, after any unlocked attachment preparation.
-	if fromWeb && record.BindingID != "" {
-		input.Message.Content[0].Text += "\n" + messages.WebReplyReminder
-	}
-	var receipt core.InputReceipt
-	var err error
-	switch kind {
-	case core.InputSteer:
-		receipt, err = r.core.Load().Steer(ctx, input)
-	default:
-		receipt, err = r.core.Load().FollowUp(ctx, input)
-	}
-	if err != nil {
-		return r.receiptView(receipt), err
-	}
+	receipt, err := r.enqueueInputLocked(ctx, input, kind, fromWeb)
 	value := r.receiptView(receipt)
-	// Acceptance is durable. An already active worker will reach the next
-	// eligible boundary; a completed/idle worker is explicitly activated here.
-	// When Core is busy only with Host-tracked maintenance (InjectContext or
-	// Compact), hand activation to that maintenance completion so accepted
-	// driving inputs are not stranded on an idle Session.
-	launchErr := r.continueRunLocked(ctx, true)
-	if errors.Is(launchErr, core.ErrBusy) {
-		if snapshot, snapErr := r.snapshot(); snapErr == nil && !snapshot.Running {
-			if pending, fbErr := r.service.ModelFallbackPending(ctx, r.id); fbErr == nil && !pending {
-				if r.maintenanceTrackedLocked() {
-					r.activateAfterMaintenance.Store(true)
-				} else if !snapshot.Maintenance {
-					launchErr = r.continueRunLocked(ctx, true)
-				}
-			}
-		}
+	if err != nil {
+		return value, err
 	}
+	_, launchErr := r.activateLocked(ctx, true)
 	if launchErr != nil && !errors.Is(launchErr, core.ErrBusy) && !errors.Is(launchErr, core.ErrNotContinuable) {
 		value.Error = launchErr.Error()
 	}
 	r.service.notify(r.id)
 	return value, nil
+}
+
+func (r *runtime) enqueueInputLocked(ctx context.Context, input core.Input, kind core.InputKind, fromWeb bool) (core.InputReceipt, error) {
+	var record domain.Session
+	if err := r.service.Store.Get(ctx, "sessions", r.id, &record); err != nil {
+		return core.InputReceipt{}, err
+	}
+	if record.Deletion != nil {
+		return core.InputReceipt{}, domain.Missing("Session", r.id)
+	}
+	if err := persistence.CheckSessionRunnable(ctx, record, r.service.Store); err != nil {
+		return core.InputReceipt{}, err
+	}
+	if err := r.service.agentAvailable(ctx, record.AgentID); err != nil {
+		return core.InputReceipt{}, err
+	}
+	// Use the binding at acceptance, after any unlocked attachment preparation.
+	if fromWeb && record.BindingID != "" {
+		input.Message.Content[0].Text += "\n" + messages.WebReplyReminder
+	}
+	session, err := r.readableCore()
+	if err != nil {
+		return core.InputReceipt{}, err
+	}
+	if kind == core.InputSteer {
+		return session.Steer(ctx, input)
+	}
+	return session.FollowUp(ctx, input)
+}
+
+func (r *runtime) activateLocked(ctx context.Context, accepted bool) (*core.Run, error) {
+	// Acceptance is durable. An already active worker will reach the next
+	// eligible boundary; a completed/idle worker is explicitly activated here.
+	// When Core is busy only with Host-tracked maintenance (InjectContext or
+	// Compact), hand activation to that maintenance completion so accepted
+	// driving inputs are not stranded on an idle Session.
+	run, launchErr := r.startRunLocked(ctx, accepted)
+	if errors.Is(launchErr, core.ErrBusy) {
+		if snapshot, snapErr := r.snapshot(); snapErr == nil && !snapshot.Running {
+			if r.maintenanceTrackedLocked() {
+				// A just-finished Run can still look active to fallback during
+				// maintenance. Recheck it at the maintenance boundary.
+				r.activateAfterMaintenance.Store(true)
+			} else if !snapshot.Maintenance {
+				if pending, fbErr := r.service.ModelFallbackPending(ctx, r.id); fbErr == nil && !pending {
+					run, launchErr = r.startRunLocked(ctx, accepted)
+				}
+			}
+		}
+	}
+	return run, launchErr
 }
 func (s *Service) Receipt(ctx context.Context, sessionID, inputID string) (InputReceipt, error) {
 	if _, err := s.storedSession(ctx, sessionID); err != nil {

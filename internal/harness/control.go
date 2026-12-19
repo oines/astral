@@ -251,6 +251,11 @@ func (r *runtime) continueLocked(ctx context.Context) error {
 }
 
 func (r *runtime) continueRunLocked(ctx context.Context, accepted bool) error {
+	_, err := r.startRunLocked(ctx, accepted)
+	return err
+}
+
+func (r *runtime) startRunLocked(ctx context.Context, accepted bool) (*core.Run, error) {
 	var refreshPersistence func() context.Context
 	if accepted {
 		durable := context.WithoutCancel(ctx)
@@ -266,28 +271,28 @@ func (r *runtime) continueRunLocked(ctx context.Context, accepted bool) error {
 		defer func() { cancel() }()
 	}
 	if err := r.requireRunnable(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	snapshot, err := r.snapshot()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if snapshot.Running || snapshot.Maintenance {
-		return core.ErrBusy
+		return nil, core.ErrBusy
 	}
 	if pending, err := r.service.ModelFallbackPending(ctx, r.id); err != nil {
-		return err
+		return nil, err
 	} else if pending {
-		return core.ErrBusy
+		return nil, core.ErrBusy
 	}
 	if err := r.finishInterruptedTools(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	if err := r.prepareModelFallback(ctx, refreshPersistence); err != nil {
-		return err
+		return nil, err
 	}
 	if err := r.syncBusinessConfig(ctx); err != nil {
-		return errors.Join(err, r.abandonModelFallbackStart(ctx))
+		return nil, errors.Join(err, r.abandonModelFallbackStart(ctx))
 	}
 	run, err := r.core.Load().Continue(ctx)
 	if err == nil {
@@ -301,7 +306,7 @@ func (r *runtime) continueRunLocked(ctx context.Context, accepted bool) error {
 		err = errors.Join(err, r.abandonModelFallbackStart(ctx))
 	}
 	r.service.notify(r.id)
-	return err
+	return run, err
 }
 
 func (s *Service) StopACPRun(ctx context.Context, id, runID string) error {

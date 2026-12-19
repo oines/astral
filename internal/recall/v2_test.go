@@ -63,7 +63,7 @@ func TestExtractV2NoiseFilteringScopesAndLosslessRead(t *testing.T) {
 	}
 
 	// Control-plane contexts that must be ignored completely.
-	ignored := []string{"astral.environment", "astral.identity", "astral.model", "astral.time", "im.trigger", "im.reply_reminder", "external.wakeup"}
+	ignored := []string{"astral.environment", "astral.identity", "astral.model", "astral.time", "im.trigger", "im.reply_reminder", "external.wakeup", "command_sessions"}
 	for _, kind := range ignored {
 		m := core.User("ignored-noise-" + kind)
 		m.ContextKind = kind

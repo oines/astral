@@ -114,10 +114,10 @@ func (a *passiveAdmission) inject(input core.Input) (core.InputReceipt, error) {
 
 // Caller holds runtime.mu on entry and return. Any follow-on Host mutation
 // must recheck the persisted owner/binding and the captured Core handle.
-func (r *runtime) injectPassiveLocked(ctx context.Context, input core.Input, external bool) (InputReceipt, error) {
+func (r *runtime) injectPassiveLocked(ctx context.Context, input core.Input, external bool) (core.InputReceipt, error) {
 	admission, err := r.preparePassiveLocked(ctx, "", external)
 	if err != nil {
-		return InputReceipt{}, err
+		return core.InputReceipt{}, err
 	}
 	r.mu.Unlock()
 	receipt, err := admission.inject(input)
@@ -126,5 +126,5 @@ func (r *runtime) injectPassiveLocked(ctx context.Context, input core.Input, ext
 	if err == nil || cleared {
 		r.service.notify(r.id)
 	}
-	return r.receiptView(receipt), err
+	return receipt, err
 }

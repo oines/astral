@@ -2,9 +2,7 @@ package harness
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -400,11 +398,17 @@ func TestArchiveSuppressesColdInterruptedRunUntilExplicitNewTask(t *testing.T) {
 }
 
 func TestArchiveClosesManagedProcessAndRetiresItsHandle(t *testing.T) {
-	f := newFixture(t, 1, func(_ context.Context, n int, _ map[string]any) any {
-		if n == 1 {
+	var handle atomic.Int64
+	f := newFixture(t, 1, func(_ context.Context, n int, request map[string]any) any {
+		switch n {
+		case 1:
 			return toolReply("archive-process", "exec_command", map[string]any{"cmd": testshell.Sleep(time.Minute), "login": false, "yield_time_ms": 250})
+		case 2:
+			handle.Store(int64(lastHandle(request)))
+		case 3:
+			return toolReply("poll-retired", "write_stdin", map[string]any{"session_id": handle.Load(), "chars": ""})
 		}
-		return textReply("Keep the yielded process owned by this Session.")
+		return textReply("Done.")
 	})
 	if _, err := f.service.Submit(f.ctx, f.session.ID, InputRequest{ID: "process-task", Text: "Start a managed process."}); err != nil {
 		t.Fatal(err)
@@ -414,39 +418,17 @@ func TestArchiveClosesManagedProcessAndRetiresItsHandle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.processMu.Lock()
-	processes := len(r.processes)
-	r.processMu.Unlock()
-	if processes != 1 {
-		t.Fatalf("fixture did not retain a managed process: %d", processes)
-	}
-	rows, err := f.store.List(f.ctx, "process_handles")
-	if err != nil || len(rows) != 1 {
-		t.Fatalf("fixture did not expose its process handle: %d %v", len(rows), err)
-	}
-	var original processHandle
-	if err := json.Unmarshal(rows[0].Data, &original); err != nil {
-		t.Fatal(err)
+	if active := r.liveProcessStatuses(); len(active) != 1 || !active[0].Running || handle.Load() <= 0 {
+		t.Fatalf("expected a live managed process, got %+v", active)
 	}
 	archiveSet(t, f, f.session.ID, true)
-	eventually(t, f.ctx, func() bool { r.processMu.Lock(); defer r.processMu.Unlock(); return len(r.processes) == 0 })
-	var retired processHandle
-	if err := f.store.Get(f.ctx, "process_handles", original.ID, &retired); err != nil || !retired.Retired {
-		t.Fatalf("archive retained a usable old process handle: %+v %v", retired, err)
-	}
+	eventually(t, f.ctx, func() bool { return !r.hasActiveProcessObservers() })
 	archiveSet(t, f, f.session.ID, false)
-	current, err := f.service.open(f.ctx, f.session.ID)
-	if err != nil {
+	if _, err := f.service.Submit(f.ctx, f.session.ID, InputRequest{ID: "poll-old", Text: "Check that process."}); err != nil {
 		t.Fatal(err)
 	}
-	id, err := strconv.Atoi(original.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, err = (hostTool{runtime: current}).translate(f.ctx, core.Invocation{SessionID: f.session.ID, Call: core.ToolCall{Name: "write_stdin", Arguments: encode(map[string]int{"session_id": id})}})
-	if err == nil {
-		t.Fatal("restoring the Session reused a retired process handle")
-	}
+	f.idle(t, f.session.ID)
+	assertStdinNotExecuted(t, f, "poll-retired")
 }
 
 func TestArchiveSerializesExistingAdmissionAndConcurrentSpawn(t *testing.T) {

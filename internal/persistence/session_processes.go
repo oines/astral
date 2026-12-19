@@ -40,6 +40,8 @@ func (s *Store) ProcessOutputSummaries(ctx context.Context, sessionID string) ([
 	return results, rows.Err()
 }
 
+// Include legacy process_handles so deleting a pre-upgrade Session removes
+// its stored bindings as well as its command output.
 func (tx *Tx) PurgeSessionProcesses(ctx context.Context, sessionID string) error {
 	rows, err := tx.tx.QueryContext(ctx, `SELECT kind,id,revision FROM documents
 		WHERE kind IN ('process_outputs','process_handles') AND json_extract(data,'$.session_id')=?`, sessionID)
@@ -67,17 +69,4 @@ func (tx *Tx) PurgeSessionProcesses(ctx context.Context, sessionID string) error
 		}
 	}
 	return nil
-}
-
-func (tx *Tx) SessionProcessHandles(ctx context.Context, sessionIDs []string) ([]Record, error) {
-	ids, err := json.Marshal(sessionIDs)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := tx.tx.QueryContext(ctx, `SELECT id,revision,data FROM documents WHERE kind='process_handles'
-		AND json_extract(data,'$.session_id') IN (SELECT value FROM json_each(?)) ORDER BY id`, string(ids))
-	if err != nil {
-		return nil, err
-	}
-	return readDocuments(rows)
 }

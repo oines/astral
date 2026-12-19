@@ -368,6 +368,20 @@ func lastHandle(request map[string]any) int {
 	return value
 }
 
+func assertStdinNotExecuted(t *testing.T, f *fixture, callID string) {
+	t.Helper()
+	for _, entry := range subagentTestEntries(t, f, f.session.ID) {
+		if entry.Kind != sessions.EntryToolResult || entry.Tool.Invocation.Call.ID != callID {
+			continue
+		}
+		if result := entry.Tool.Result; !result.IsError || result.Outcome != sessions.OutcomeNotExecuted || result.Code != "target_unavailable" {
+			t.Fatalf("old terminal ID should fail before dispatch: %+v", result)
+		}
+		return
+	}
+	t.Fatalf("missing write_stdin result for %s", callID)
+}
+
 func TestSessionKeepsProcessOnOriginalComputerAndRetiresHandlesAcrossRestart(t *testing.T) {
 	var f *fixture
 	var first, old, newHandle atomic.Int64
@@ -391,9 +405,6 @@ func TestSessionKeepsProcessOnOriginalComputerAndRetiresHandlesAcrossRestart(t *
 		case 6:
 			return toolReply("stale", "write_stdin", map[string]any{"session_id": old.Load(), "chars": "\u0003"})
 		case 7:
-			if !strings.Contains(string(encode(request)), "earlier Server runtime") {
-				t.Error("old process handle was not rejected")
-			}
 			return toolReply("new", "exec_command", map[string]any{"cmd": testshell.Sleep(30 * time.Second), "login": false, "yield_time_ms": 250})
 		case 8:
 			newHandle.Store(int64(lastHandle(request)))
@@ -410,14 +421,75 @@ func TestSessionKeepsProcessOnOriginalComputerAndRetiresHandlesAcrossRestart(t *
 	if view.ComputerID != f.daemons[1].Credentials.ComputerID || view.LastRun.Status != "completed" {
 		t.Fatalf("switch/completion failed: %+v", view)
 	}
+	if rows, err := f.store.List(f.ctx, "process_handles"); err != nil || len(rows) != 0 {
+		t.Fatalf("Host stored a duplicate terminal mapping: %d, %v", len(rows), err)
+	}
+	if err := f.store.Get(f.ctx, "counters", "process", &domain.Meta{}); !domain.IsMissing(err) {
+		t.Fatalf("Host still allocates separate numeric handles: %v", err)
+	}
 	f.restart(t)
 	if _, err := f.service.Submit(f.ctx, f.session.ID, InputRequest{ID: "second", Text: "continue"}); err != nil {
 		t.Fatal(err)
 	}
 	f.idle(t, f.session.ID)
-	if first.Load() < 1 || old.Load() <= first.Load() || newHandle.Load() <= old.Load() {
-		t.Fatalf("public handles were reused across restart: %d %d %d", first.Load(), old.Load(), newHandle.Load())
+	assertStdinNotExecuted(t, f, "stale")
+	// IDs are unique within one SDK tool set. A fresh set has a fresh random start.
+	if first.Load() < 1 || old.Load() < 1 || first.Load() == old.Load() || newHandle.Load() < 1 {
+		t.Fatalf("invalid SDK terminal IDs: %d %d %d", first.Load(), old.Load(), newHandle.Load())
 	}
+}
+
+func TestTerminalIDBelongsToSessionAndRechecksOriginalGrant(t *testing.T) {
+	var handle atomic.Int64
+	f := newFixture(t, 1, func(_ context.Context, n int, request map[string]any) any {
+		if n == 1 {
+			return toolReply("long", "exec_command", map[string]any{"cmd": testshell.Sleep(time.Minute), "login": false, "yield_time_ms": 250})
+		}
+		handle.Store(int64(lastHandle(request)))
+		return textReply("Ready.")
+	})
+	if _, err := f.service.Submit(f.ctx, f.session.ID, InputRequest{ID: "terminal", Text: "Start a command."}); err != nil {
+		t.Fatal(err)
+	}
+	f.idle(t, f.session.ID)
+	r, err := f.service.open(f.ctx, f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := sessions.Invocation{SessionID: r.id, Call: sessions.ToolCall{Name: "write_stdin", Arguments: encode(map[string]any{"session_id": handle.Load(), "chars": ""})}}
+	for _, tool := range r.tools.Tools() {
+		if tool.Definition().Name != inv.Call.Name {
+			continue
+		}
+		// The model-facing number must identify the SDK terminal directly.
+		sdk := tool.(sessions.TargetedTool)
+		inv.Binding, err = sdk.Bind(f.ctx, inv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		foreign := inv
+		foreign.SessionID = "another-session"
+		if _, err = sdk.Bind(f.ctx, foreign); err == nil {
+			t.Fatal("terminal was accessible across Sessions")
+		}
+		wrapped := hostTool{Tool: tool, runtime: r}
+		if _, err = wrapped.Bind(f.ctx, inv); err != nil {
+			t.Fatal(err)
+		}
+		f.agent.AllowedComputers, f.agent.DefaultComputerID = nil, ""
+		if err = f.service.SaveAgent(f.ctx, &f.agent); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = wrapped.Bind(f.ctx, inv); err == nil {
+			t.Fatal("bound a terminal on a revoked Computer")
+		}
+		var rejected *sessions.ToolError
+		if _, err = wrapped.Execute(f.ctx, inv, nil); !errors.As(err, &rejected) || rejected.Outcome != sessions.OutcomeNotExecuted || rejected.Code != "computer_unavailable" {
+			t.Fatalf("authorization not rechecked after binding: %v", err)
+		}
+		return
+	}
+	t.Fatal("write_stdin missing")
 }
 
 func TestPassiveObservationAndAtomicTriggerDoNotDuplicateOrInventActivation(t *testing.T) {

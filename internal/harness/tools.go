@@ -4,16 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"strconv"
-	"strings"
-	"time"
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral-core/standardtools"
 	"github.com/oines/astral/internal/domain"
-	"github.com/oines/astral/internal/persistence"
 	"github.com/oines/astral/internal/search"
 )
 
@@ -25,16 +20,6 @@ type hostTool struct {
 type preparingHostTool struct {
 	hostTool
 	core.ToolArgumentPreparer
-}
-
-type processHandle struct {
-	domain.Meta
-	RuntimeID  string                  `json:"runtime_id"`
-	AgentID    string                  `json:"agent_id"`
-	SessionID  string                  `json:"session_id"`
-	InternalID int                     `json:"internal_id"`
-	Binding    domain.ExecutionBinding `json:"binding"`
-	Retired    bool                    `json:"retired"`
 }
 
 func (r *runtime) hostTools() []core.Tool {
@@ -117,20 +102,15 @@ func (t hostTool) Bind(ctx context.Context, inv core.Invocation) (json.RawMessag
 	if inv.SessionID != r.id {
 		return nil, notExecuted("session_mismatch", domain.Forbidden("tool belongs to another Session"))
 	}
-	if t.Definition().Name == "write_stdin" {
-		mapped, handle, err := t.translate(ctx, inv)
+	if inv.Call.Name == "write_stdin" {
+		// The SDK's terminal registry owns the session ID and original
+		// execution binding, even after switching Computers.
+		original, err := t.Tool.(core.TargetedTool).Bind(ctx, inv)
 		if err != nil {
 			return nil, err
 		}
-		if err = r.service.Hub.Validate(ctx, handle.Binding); err != nil {
-			return nil, notExecuted("original_computer", err)
-		}
-		original, err := t.Tool.(core.TargetedTool).Bind(ctx, mapped)
-		if err != nil {
+		if err := t.validateBinding(ctx, original); err != nil {
 			return nil, err
-		}
-		if !jsonEqual(json.RawMessage(original), json.RawMessage(encode(handle.Binding))) {
-			return nil, notExecuted("process_binding", domain.Conflict("original process binding changed"))
 		}
 		return original, nil
 	}
@@ -141,25 +121,16 @@ func (t hostTool) Bind(ctx context.Context, inv core.Invocation) (json.RawMessag
 	return encode(b), nil
 }
 
-func (t hostTool) translate(ctx context.Context, inv core.Invocation) (core.Invocation, processHandle, error) {
-	var args standardtools.StdinRequest
-	if err := json.Unmarshal(inv.Call.Arguments, &args); err != nil {
-		return inv, processHandle{}, notExecuted("process_handle", err)
+func (t hostTool) validateBinding(ctx context.Context, raw json.RawMessage) error {
+	r := t.runtime
+	var binding domain.ExecutionBinding
+	if json.Unmarshal(raw, &binding) != nil || binding.SessionID != r.id || binding.AgentID != r.agentID {
+		return notExecuted("invalid_binding", domain.Forbidden("tool has no valid execution binding"))
 	}
-	var handle processHandle
-	if err := t.runtime.service.Store.Get(ctx, "process_handles", strconv.Itoa(args.SessionID), &handle); err != nil {
-		return inv, handle, notExecuted("stale_process_handle", domain.Missing("process handle", strconv.Itoa(args.SessionID)))
+	if err := r.service.Hub.Validate(ctx, binding); err != nil {
+		return notExecuted("computer_unavailable", err)
 	}
-	if handle.RuntimeID != t.runtime.service.RuntimeID || handle.AgentID != t.runtime.agentID || handle.SessionID != inv.SessionID || handle.Retired {
-		return inv, handle, notExecuted("stale_process_handle", domain.Conflict("this process handle is retired or belongs to an earlier Server runtime"))
-	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(inv.Call.Arguments, &raw); err != nil {
-		return inv, handle, err
-	}
-	raw["session_id"] = encode(handle.InternalID)
-	inv.Call.Arguments = encode(raw)
-	return inv, handle, nil
+	return nil
 }
 
 func (t hostTool) Execute(ctx context.Context, inv core.Invocation, emit func(core.ToolProgress)) (execution core.ToolExecution, callErr error) {
@@ -181,73 +152,20 @@ func (t hostTool) Execute(ctx context.Context, inv core.Invocation, emit func(co
 		}
 	}()
 	r := t.runtime
-	original := inv
 	if err := r.requireRunnable(ctx); err != nil {
 		return core.ToolExecution{}, notExecuted("session_archived", err)
 	}
-	var handle processHandle
-	var err error
-	if t.Definition().Name == "write_stdin" {
-		inv, handle, err = t.translate(ctx, inv)
-		if err != nil {
-			return core.ToolExecution{}, err
-		}
-		if err = r.service.Hub.Validate(ctx, handle.Binding); err != nil {
-			return core.ToolExecution{}, notExecuted("original_computer", err)
-		}
-	}
-	var binding domain.ExecutionBinding
-	if json.Unmarshal(inv.Binding, &binding) != nil || binding.SessionID != r.id || binding.AgentID != r.agentID {
-		return core.ToolExecution{}, notExecuted("invalid_binding", domain.Forbidden("tool has no valid execution binding"))
-	}
-	// Authorize every dispatch, including interactions with an existing process.
-	if err = r.service.Hub.Validate(ctx, binding); err != nil {
-		return core.ToolExecution{}, notExecuted("computer_unavailable", err)
+	// Recheck the grant at dispatch, including after a queued approval.
+	if err := t.validateBinding(ctx, inv.Binding); err != nil {
+		return core.ToolExecution{}, err
 	}
 	execution, callErr = t.Tool.Execute(ctx, inv, emit)
-	if execution.Result == nil {
-		return execution, callErr
-	}
-	result := execution.Result
-	if t.Definition().Name == "exec_command" || t.Definition().Name == "write_stdin" {
-		persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		var command standardtools.CommandResult
-		if json.Unmarshal(result.Details, &command) == nil {
-			if command.SessionID > 0 {
-				internalID := command.SessionID
-				if handle.ID == "" {
-					handle, err = r.registerHandle(persist, internalID, binding)
-					if err != nil {
-						r.processMu.Lock()
-						process := r.processes[original.ExecutionID]
-						r.processMu.Unlock()
-						var stopErr error
-						if process != nil {
-							stopErr = process.Terminate(persist)
-						}
-						return core.ToolExecution{Result: &core.ToolResult{Content: core.Text("Command started, but its process handle could not be recorded. Termination was requested. Reconcile its effects before repeating."), Outcome: core.OutcomeUnknown}},
-							&core.ToolError{Code: "process_handle_unrecorded", Outcome: core.OutcomeUnknown, Cause: errors.Join(err, stopErr)}
-					}
-				}
-				publicID, _ := strconv.Atoi(handle.ID)
-				command.SessionID = publicID
-				result.Details = encode(command)
-				for i := range result.Content {
-					if result.Content[i].Type == "text" {
-						result.Content[i].Text = strings.Replace(result.Content[i].Text, fmt.Sprintf("Process running with session ID %d\n", internalID), fmt.Sprintf("Process running with session ID %d\n", publicID), 1)
-					}
-				}
-				if t.Definition().Name == "exec_command" {
-					r.markProcessAsync(original.ExecutionID)
-				}
-			} else if handle.ID != "" {
-				handle.Retired = true
-				if err = r.service.Store.Save(persist, "process_handles", &handle.Meta, &handle); err != nil {
-					return execution, errors.Join(callErr, err)
-				}
-			}
+	if inv.Call.Name == "exec_command" {
+		var result struct {
+			SessionID int `json:"session_id"`
 		}
+		yielded := execution.Result != nil && json.Unmarshal(execution.Result.Details, &result) == nil && result.SessionID > 0
+		r.finishProcessStart(inv.ExecutionID, yielded)
 	}
 	return execution, callErr
 }
@@ -285,31 +203,6 @@ func (r *runtime) snapshotAfterInterruptedTools(ctx context.Context) (core.Sessi
 	return r.snapshot()
 }
 
-func (r *runtime) registerHandle(ctx context.Context, internalID int, b domain.ExecutionBinding) (processHandle, error) {
-	handle := processHandle{RuntimeID: r.service.RuntimeID, AgentID: r.agentID, SessionID: r.id, InternalID: internalID, Binding: b}
-	err := r.service.Store.Update(ctx, func(tx *persistence.Tx) error {
-		var counter struct {
-			domain.Meta
-			Value int64 `json:"value"`
-		}
-		err := tx.Get(ctx, "counters", "process", &counter)
-		if err != nil && !domain.IsMissing(err) {
-			return err
-		}
-		counter.ID = "process"
-		if counter.Value >= 1<<53-1 {
-			return domain.Conflict("process handle space exhausted")
-		}
-		counter.Value++
-		if err = tx.Save(ctx, "counters", &counter.Meta, &counter); err != nil {
-			return err
-		}
-		handle.ID = strconv.FormatInt(counter.Value, 10)
-		return tx.Save(ctx, "process_handles", &handle.Meta, &handle)
-	})
-	return handle, err
-}
-
 type trackedBackend struct {
 	runtime *runtime
 	backend standardtools.Backend
@@ -327,25 +220,17 @@ func (b *trackedBackend) StartProcess(ctx context.Context, inv core.Invocation, 
 		return nil, err
 	}
 	observer := b.runtime.registerObserver(inv.ExecutionID)
-	tracked := &trackedProcess{
-		Process:   process,
-		runtime:   b.runtime,
-		execution: inv.ExecutionID,
-		observer:  observer,
-		output:    &observedOutput{ReadCloser: process.Output(), observer: observer},
-	}
-	b.runtime.processMu.Lock()
-	b.runtime.processes[inv.ExecutionID] = tracked
-	b.runtime.processMu.Unlock()
-	return tracked, nil
+	return &trackedProcess{
+		Process:  process,
+		observer: observer,
+		output:   &observedOutput{ReadCloser: process.Output(), observer: observer},
+	}, nil
 }
 
 type trackedProcess struct {
 	standardtools.Process
-	runtime   *runtime
-	execution string
-	observer  *processObserver
-	output    io.ReadCloser
+	observer *processObserver
+	output   io.ReadCloser
 }
 
 func (p *trackedProcess) Output() io.ReadCloser {
@@ -354,11 +239,6 @@ func (p *trackedProcess) Output() io.ReadCloser {
 
 func (p *trackedProcess) Wait() (int, error) {
 	code, err := p.Process.Wait()
-	p.runtime.processMu.Lock()
-	delete(p.runtime.processes, p.execution)
-	p.runtime.processMu.Unlock()
-	if p.observer != nil {
-		p.observer.markExited(code, err)
-	}
+	p.observer.markExited(code, err)
 	return code, err
 }
