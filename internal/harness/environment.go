@@ -85,7 +85,13 @@ func (r *runtime) collectContext(ctx context.Context, boundary core.ContextBound
 	batch := append(identity, environment...)
 	if boundary.Reason == "boundary" || boundary.Reason == "after_compact" {
 		var runID string
-		if session := r.core.Load(); session != nil {
+		// Snapshot deep-copies the last tool batch, including media. Prefer
+		// the Run ID already observed at commit, also for child sessions.
+		if active := r.runProgress.Load(); active != nil {
+			runID = active.runID
+		} else if session := r.core.Load(); session != nil {
+			// A lost commit response can be confirmed via LookupCommit
+			// without the Host seeing the start record.
 			runID = session.Snapshot().RunID
 		}
 		batch = appendTimeUpdate(batch, boundary, runID, zone, time.Now().In(location))

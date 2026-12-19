@@ -6,8 +6,8 @@ import (
 	core "github.com/oines/astral-core"
 )
 
-// RunProgress is the accepted output of the active root Run. The browser adds
-// the unfinished attempt's deltas until its committed total replaces them.
+// RunProgress tracks the active Run for context collection. Only root
+// sessions accumulate output for the browser's live token count.
 type RunProgress struct {
 	StartedAt    time.Time `json:"started_at"`
 	OutputTokens int       `json:"output_tokens"`
@@ -31,7 +31,7 @@ func (r *runtime) recordRunProgress(entries []core.Entry, version uint64) {
 			next = &RunProgress{StartedAt: e.Time, runID: e.Run.ID, version: version}
 		case e.Run != nil:
 			next = nil
-		case e.Generation != nil && e.Message != nil && e.Message.Role == core.RoleAssistant:
+		case r.subagent == nil && e.Generation != nil && e.Message != nil && e.Message.Role == core.RoleAssistant:
 			if next == nil || next.runID != e.RunID {
 				continue
 			}

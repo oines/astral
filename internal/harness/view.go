@@ -132,7 +132,7 @@ func (s *Service) View(ctx context.Context, id string) (View, error) {
 	}
 	if snapshot.Running {
 		view.Status, view.RunID, view.Error = "running", snapshot.RunID, ""
-		if p := r.runProgress.Load(); p != nil && p.runID == snapshot.RunID && p.version <= state.Version {
+		if p := r.runProgress.Load(); r.subagent == nil && p != nil && p.runID == snapshot.RunID && p.version <= state.Version {
 			view.RunProgress = p
 		}
 	}

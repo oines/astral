@@ -35,7 +35,7 @@ func (r *runtime) sessionCoreStore() core.Store {
 func (s subagentWakeStore) Commit(ctx context.Context, id string, commit core.Commit) (core.Receipt, error) {
 	receipt, err := s.Store.Commit(ctx, id, commit)
 	if err == nil {
-		if s.runtime.subagent == nil && id == s.runtime.id {
+		if id == s.runtime.id {
 			s.runtime.recordRunProgress(commit.Entries, receipt.Version)
 		}
 		s.runtime.service.wakeSubagents(id)

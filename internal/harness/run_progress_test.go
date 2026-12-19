@@ -108,6 +108,13 @@ func TestRunProgressNotPublishedForChildSession(t *testing.T) {
 	if err != nil || view.RunID == "" || view.RunProgress != nil {
 		t.Fatalf("unexpected child run progress: %s %+v %v", view.RunID, view.RunProgress, err)
 	}
+	r, err := f.service.open(f.ctx, child.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := r.runProgress.Load(); p == nil || p.runID != view.RunID {
+		t.Fatal("child context collection cannot read the active Run ID without copying tool payloads")
+	}
 	unblock()
 	subagentTestFinished(t, f, child.SessionID)
 }
