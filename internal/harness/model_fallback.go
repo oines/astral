@@ -966,6 +966,9 @@ func (s *Service) runModelFallbackWorker(reconcile func(context.Context, string)
 		previous, tracked := entries[state.id]
 		if tracked && revision != previous.agentRevision && state.phase == "waiting" {
 			forced[state.id] = true
+		}
+		// A queued deadline must not postpone a wake until it is dispatched.
+		if forced[state.id] {
 			due = time.Now()
 		}
 		if restore && (state.phase == "active" || state.pendingRestore) {
