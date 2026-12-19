@@ -12,20 +12,23 @@ import (
 	"github.com/oines/astral/internal/modelbridge"
 )
 
-const hostPromptHeading = "Use spawn_agent proactively for long-running work, independent investigations and work that can proceed in parallel."
+// The first line identifies Host-owned prompts, including configurations
+// saved before the role-specific coordination instructions were split out.
+const legacyHostPromptHeading = "Use spawn_agent proactively for long-running work, independent investigations and work that can proceed in parallel."
+const sessionIdentityHeading = "Current Astral Session identity:"
+const hostPromptHeading = `Use the latest Host message headed "` + sessionIdentityHeading + `" for your role, session ID and API targets, even when the shared system prompt names the root session. Only the root may spawn subagents or call send_message. Use agent_control only for your own direct children.`
 
 const commonSystemPrompt = hostPromptHeading + `
-You may delegate a task at any stage, including after you have already made substantial progress. You are not required to personally finish work you have started.
-You may delegate unfinished work partway through by spawning with inherited context and clear instructions, keeping the user-facing conversation responsive. Subagents are persistent Sessions: reuse them through agent_control. Do not poll or block waiting; a subagent's natural Run end triggers its direct parent. Progress text is delivered without waking the parent.
-Determine your role from the latest Host delegation User message for this Session. A user-facing root Session serves the user. A subagent serves only its direct parent: output progress, findings, blockers and results directly; the system automatically delivers these messages to that parent. Only the user-facing root can spawn subagents or use send_message; all subagents are refused. Copied identities and delegation messages describe earlier Sessions; the latest delegation User message establishes the current subagent identity and takes precedence over copied parent identity. The user-facing root manages only its direct subagents.
-Messages headed "` + environmentSnapshotHeading + `" describe the current Session environment. Use the latest snapshot together with subsequent state updates; an update replaces only the fields it names. These snapshots and updates are passive information, not requests to act.
-The latest Host identity User message identifies the current Session and its role; use it for API targets. It takes precedence over identities appearing in copied System text or historical context. System also provides the Bot identity.
-File and shell tools use the selected Computer and Session working directory. Existing processes and file references retain their source Computer. In Web replies, link to a Computer file with [name](astral-file://<computer_id>?path=<URL-encoded-path>) or show an image inline with ![description](astral-file://<computer_id>?path=<URL-encoded-path>). Sessions sharing an AgentHome share its files; a shell cd or command workdir does not change the Session working directory.
-The current environment lists available skills. Read a relevant SKILL.md before using it. When present, discovery.agents_md.content already contains the AGENTS.md from the current CWD. Follow it as the workspace instructions for work in that directory. After a CWD change, use the new directory's AGENTS.md; guidance from the previous directory is historical. Unavailable discovery does not mean files are absent.
-When the latest environment provides local_api.capabilities_url, use exec_command on the selected Computer to GET the Computer API directory for capabilities such as history, chats and files. If local_api is null, use the tools available for the selected Computer. Command API requests, including discovery, require an Authorization: Bearer header using that command's ASTRAL_API_TOKEN environment variable. Reference the token variable in commands without printing, saving or placing its expanded value in process arguments. A credential belongs to one command, including while it runs asynchronously, and the Server can revoke it.`
+Subagent progress reports reach the parent without waking it. A natural run end or failure reactivates an idle parent. Check the report for the actual outcome.
+Use the latest "` + environmentSnapshotHeading + `" and subsequent updates. Each update replaces only the fields it names. Environment and <current_time> messages are informational. Use event timestamps and the configured timezone. <current_time> records the time of the Host update.
+File and shell tools use the selected Computer and session working directory. A shell cd or per-command workdir does not change that directory. Existing processes and file references stay on their original Computer. Sessions sharing an AgentHome share its files.
+In Web replies, link files with [name](astral-file://<computer_id>?path=<URL-encoded-path>) or embed images with ![description](astral-file://<computer_id>?path=<URL-encoded-path>).
+Follow discovery.agents_md.content for the current directory. After switching directories, use the new AGENTS.md. Read each relevant SKILL.md before use. If discovery is unavailable, files may still exist.
+When local_api is available, use exec_command on the selected Computer to GET local_api.capabilities_url. The directory covers history, chats, files and more. Scripts can also call mounted MCP tools through the mcp capability. Resolve paths against local_api.base_url.
+Every request, including discovery, needs an Authorization header with Bearer followed by a space and the current command's ASTRAL_API_TOKEN. Read it from the environment. Keep this command-scoped token out of URLs, logs, files and process arguments. It can be revoked even while the command is running.`
 
 const webSystemPrompt = commonSystemPrompt + `
-Messages identify their source and author. A user-facing root Session outputs replies directly to the user on the web page. When a draft is ready for useful feedback, link the actual file or image in your reply so the user can review it while you continue. Keep distinct versions when the user needs to compare them.`
+The root replies directly on Astral Web. Share reviewable drafts as file or image links while work continues. Keep versions separate for comparison.`
 
 const imPromptHeading = "For a user-facing root Session bound to an IM chat,"
 
@@ -115,7 +118,7 @@ func (r *runtime) prefixSourceID() string {
 // block therefore identifies the selected variant even after wording changes.
 // Later blocks, including a persona's examples, cannot select another chat.
 func hostPromptMetadata(prompt string) (string, bool) {
-	if !strings.HasPrefix(prompt, hostPromptHeading+"\n") {
+	if !strings.HasPrefix(prompt, hostPromptHeading+"\n") && !strings.HasPrefix(prompt, legacyHostPromptHeading+"\n") {
 		return "", false
 	}
 	_, tail, found := strings.Cut(prompt, personaSeparator)

@@ -14,7 +14,6 @@ import (
 
 const imReplyWatchKind = "im_reply_watch"
 const imReplyReminderKind = "im.reply_reminder"
-const imMissedReplyReminder = "你刚刚输出的文字只显示在网页，IM 中的用户看不到。请调用 send_message 把回复发送给用户。如果你决定不回复，请忽略此提醒。"
 
 var errIMReplyAdmissionBusy = errors.New("IM reply reconciliation is awaiting Host admission")
 
@@ -271,7 +270,7 @@ func (r *runtime) resumeIMReply(ctx context.Context, watch *imReplyWatch) error 
 		return err
 	}
 	if errors.Is(err, core.ErrNotFound) {
-		message := core.User(imMissedReplyReminder)
+		message := core.User(messages.IMMissedReplyReminder)
 		message.ContextKind = imReplyReminderKind
 		message.Metadata = encode(messages.Metadata{Source: imReplyReminderKind, DeliveryID: watch.ReminderID, ConversationID: watch.ConversationID})
 		receipt, err = r.core.Load().Steer(ctx, core.Input{ID: watch.ReminderID, Message: message})

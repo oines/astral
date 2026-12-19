@@ -37,7 +37,7 @@ func (s *subagentFailureSyncCommitFault) Commit(ctx context.Context, id string, 
 func TestSubagentPersistedFailureIsDeliveredBeforeUnavailableDesiredModelSync(t *testing.T) {
 	var parentRequests atomic.Int32
 	f := newFixture(t, 0, func(_ context.Context, _ int, request map[string]any) any {
-		if strings.Contains(string(encode(request)), "failed Run") {
+		if strings.Contains(string(encode(request)), "failed run") {
 			parentRequests.Add(1)
 		}
 		return textReply("Parent reviewed the persisted failure independently of model synchronization.")
@@ -133,7 +133,7 @@ func TestSubagentPendingOlderReportsDoNotBlockControlActivationRecovery(t *testi
 				return nil
 			}
 		}
-		if strings.Contains(raw, "You are a subagent of Session") && strings.Contains(raw, "RECOVER_CHILD_WHILE_OLD_REPORT_PENDING") {
+		if strings.Contains(raw, "Role: subagent") && strings.Contains(raw, "RECOVER_CHILD_WHILE_OLD_REPORT_PENDING") {
 			resumedChild.Add(1)
 		}
 		return textReply("A report preceding a later control activation.")

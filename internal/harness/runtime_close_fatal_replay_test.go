@@ -50,7 +50,7 @@ func replayDeleteSubagentDisconnectedProcess(t *testing.T) {
 	t.Helper()
 	var childCalls atomic.Int32
 	f := newFixture(t, 1, func(_ context.Context, _ int, request map[string]any) any {
-		if strings.Contains(string(encode(request)), "You are a subagent of Session") && childCalls.Add(1) == 1 {
+		if strings.Contains(string(encode(request)), "Role: subagent") && childCalls.Add(1) == 1 {
 			return toolReply("retained-remote-process", "exec_command", map[string]any{
 				"cmd": testshell.Sleep(time.Minute), "login": false, "yield_time_ms": 250,
 			})

@@ -108,7 +108,7 @@ func TestIMTriggerModelRequestsIncludeReplyReminderForEveryReason(t *testing.T) 
 		found := false
 		for _, raw := range followup["messages"].([]any) {
 			message := raw.(map[string]any)
-			if message["role"] == "user" && strings.Contains(reminderWireText(message), "如果你决定不回复，请忽略此提醒。") {
+			if message["role"] == "user" && strings.Contains(reminderWireText(message), messages.IMMissedReplyReminder) {
 				found = true
 			}
 		}

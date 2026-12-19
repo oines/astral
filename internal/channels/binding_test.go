@@ -9,6 +9,7 @@ import (
 
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/harness"
+	"github.com/oines/astral/internal/messages"
 	"github.com/oines/astral/internal/testkit"
 )
 
@@ -19,7 +20,7 @@ func TestAllChatActivationHasNoHistoryPrefillAndModesKeepBindings(t *testing.T) 
 		if strings.Contains(string(encoded(request["messages"])), "before activation") {
 			t.Error("first activation replayed old messages")
 		}
-		if strings.Contains(activeDeliveryText(request), "如果你决定不回复，请忽略此提醒。") {
+		if strings.Contains(activeDeliveryText(request), messages.IMMissedReplyReminder) {
 			reminders.Add(1)
 		}
 		return testkit.Text("Web only")
@@ -167,7 +168,7 @@ func TestPrivateFirstMessageActivatesAndDirectMessagesBypassProbe(t *testing.T) 
 		if strings.Contains(string(encoded(r["tools"])), `"name":"decide"`) {
 			t.Error("direct message used Probe")
 		}
-		if strings.Contains(activeDeliveryText(r), "如果你决定不回复，请忽略此提醒。") {
+		if strings.Contains(activeDeliveryText(r), messages.IMMissedReplyReminder) {
 			reminders.Add(1)
 		}
 		return testkit.Text("Web only")

@@ -50,8 +50,8 @@ func (r *runtime) hostTools() []core.Tool {
 	tools = append(tools,
 		spawnAgentTool{runtime: r}, agentControlTool{runtime: r},
 		sendMessageTool{runtime: r},
-		core.ToolFunc{Spec: core.ToolDefinition{Name: "switch_computer", Version: "astral-1", Description: "Select an allowed Computer for subsequent file and command calls. Call alone. Empty cwd uses this Agent's home on the target. Existing process and file references keep their original Computer.", Exclusive: true,
-			Parameters: json.RawMessage(`{"type":"object","properties":{"computer_id":{"type":"string","minLength":1},"cwd":{"type":"string"}},"required":["computer_id"],"additionalProperties":false}`)},
+		core.ToolFunc{Spec: core.ToolDefinition{Name: "switch_computer", Version: "astral-1", Description: "Switch Computers or change the session working directory. Call alone. Existing processes and file references stay on their original Computer.", Exclusive: true,
+			Parameters: json.RawMessage(`{"type":"object","properties":{"computer_id":{"type":"string","minLength":1,"description":"Choose an available ID from allowed_computers. Use current_computer.id to change directories on this Computer."},"cwd":{"type":"string","description":"An existing absolute directory on the target. Omit or leave empty to reset to the default, normally the Bot's home. A temporary Computer uses its startup directory when available."}},"required":["computer_id"],"additionalProperties":false}`)},
 			Run: func(ctx context.Context, inv core.Invocation, _ func(core.ToolProgress)) (core.ToolExecution, error) {
 				var args struct {
 					ComputerID string `json:"computer_id"`
@@ -72,8 +72,8 @@ func (r *runtime) hostTools() []core.Tool {
 				}
 				return resultJSON(result), nil
 			}},
-		core.ToolFunc{Spec: core.ToolDefinition{Name: "web_search", Version: "astral-2", Description: "Search the web with this Agent's selected search provider. Only query is required; omit domains, recency (days), and limit to use the provider's defaults. Optional filters are passed to that provider; unsupported filters return an error. Returns provider_id, query and a results array. Every result has string title, url and summary fields, plus available date/author metadata. Summaries retain source-provided content or excerpts and remain empty if none are available; metadata alone does not contain page content. Results and content are not locally truncated. Errors are reported as failures, not empty results. There is no fallback provider.",
-			Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","minLength":1},"domains":{"type":"array","items":{"type":"string"},"description":"Restrict to these domain names (no scheme or path)."},"recency":{"type":"integer","minimum":1,"description":"Restrict to the past N days."},"limit":{"type":"integer","minimum":1,"description":"Requested result count, passed directly to the provider."}},"required":["query"],"additionalProperties":false}`)},
+		core.ToolFunc{Spec: core.ToolDefinition{Name: "web_search", Version: "astral-3", Description: "Search the web with the Bot's configured provider. Results include titles, URLs and summaries of up to 2,000 characters each, plus dates and authors when available. Read the source page if needed. For bulk filtering or untruncated summaries, use POST /v1/web-search when the Computer API offers it. Unsupported filters return an error.",
+			Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","minLength":1,"description":"Search terms. A query alone uses provider defaults."},"domains":{"type":"array","items":{"type":"string"},"description":"Domain names only, such as example.com. Omit schemes, paths, ports, wildcards and IP addresses."},"recency":{"type":"integer","minimum":1,"description":"Past N days. Some providers accept only specific day counts."},"limit":{"type":"integer","minimum":1,"description":"Requested number of results, where supported. Omit for the provider default."}},"required":["query"],"additionalProperties":false}`)},
 			Run: func(ctx context.Context, inv core.Invocation, _ func(core.ToolProgress)) (core.ToolExecution, error) {
 				var args search.Request
 				if err := r.requireRunnable(ctx); err != nil {
@@ -86,14 +86,20 @@ func (r *runtime) hostTools() []core.Tool {
 				if err != nil {
 					return core.ToolExecution{}, &core.ToolError{Code: "search_failed", Outcome: core.OutcomeFailed, Cause: err}
 				}
-				return resultJSON(response), nil
+				return webSearchResult(response), nil
 			}},
 	)
 	return append(tools, r.mountedTools()...)
 }
+
 func resultJSON(value any) core.ToolExecution {
-	return core.ToolExecution{Result: &core.ToolResult{Content: core.Text(string(encode(value))), Details: encode(value), Outcome: core.OutcomeSucceeded}}
+	return resultJSONWithDetails(value, value)
 }
+
+func resultJSONWithDetails(content, details any) core.ToolExecution {
+	return core.ToolExecution{Result: &core.ToolResult{Content: core.Text(string(encode(content))), Details: encode(details), Outcome: core.OutcomeSucceeded}}
+}
+
 func notExecuted(code string, err error) error {
 	return &core.ToolError{Code: code, Outcome: core.OutcomeNotExecuted, Cause: err}
 }

@@ -53,7 +53,7 @@ func TestSharedPrefixPersonaRefreshesDuringChildRunWithoutChangingFrozenRequest(
 	var first atomic.Bool
 	f := newFixture(t, 0, func(ctx context.Context, _ int, request map[string]any) any {
 		body := string(encode(request))
-		if strings.Contains(body, "PERSONA_NEXT_STEP") && strings.Contains(body, "You are a subagent of Session") && !first.Swap(true) {
+		if strings.Contains(body, "PERSONA_NEXT_STEP") && strings.Contains(body, "Role: subagent") && !first.Swap(true) {
 			close(entered)
 			select {
 			case <-release:
@@ -128,7 +128,7 @@ func TestSharedPrefixIMVariantChangesAtChildRunBoundaryAndKeepsPermissions(t *te
 	var first atomic.Bool
 	f := newFixture(t, 0, func(ctx context.Context, _ int, request map[string]any) any {
 		body := string(encode(request))
-		if strings.Contains(body, "PIN_CURRENT_IM_VARIANT") && strings.Contains(body, "You are a subagent of Session") && !first.Swap(true) {
+		if strings.Contains(body, "PIN_CURRENT_IM_VARIANT") && strings.Contains(body, "Role: subagent") && !first.Swap(true) {
 			close(entered)
 			select {
 			case <-release:
@@ -236,7 +236,7 @@ func TestSharedPrefixChildRetryKeepsFrozenPersonaAndNextRunRefreshes(t *testing.
 			return nil, err
 		}
 		request.Body = io.NopCloser(bytes.NewReader(raw))
-		if bytes.Contains(raw, []byte("CHILD_RETRY_PREFIX")) && bytes.Contains(raw, []byte("You are a subagent of Session")) {
+		if bytes.Contains(raw, []byte("CHILD_RETRY_PREFIX")) && bytes.Contains(raw, []byte("Role: subagent")) {
 			requests <- string(raw)
 			if !first.Swap(true) {
 				close(entered)

@@ -33,7 +33,7 @@ func subagentFailureInstall401(f *fixture) *atomic.Int32 {
 			return nil, err
 		}
 		request.Body = io.NopCloser(bytes.NewReader(body))
-		if !bytes.Contains(body, []byte("You are a subagent of Session")) {
+		if !bytes.Contains(body, []byte("Role: subagent")) {
 			return original.RoundTrip(request)
 		}
 		dispatches.Add(1)
@@ -99,7 +99,7 @@ func subagentFailureAssertNotification(t *testing.T, f *fixture, parent, child s
 		t.Fatal(err)
 	}
 	text := string(encode(entry.Message.Content))
-	if metadata["run_error"] != failed.LastRun.Error || !strings.Contains(text, "failed Run") || !strings.Contains(text, failed.LastRun.ID) || !strings.Contains(text, failed.LastRun.Error) {
+	if metadata["run_error"] != failed.LastRun.Error || !strings.Contains(text, "failed run") || !strings.Contains(text, failed.LastRun.ID) || !strings.Contains(text, failed.LastRun.Error) {
 		t.Fatalf("parent notification lost failure status or error: metadata=%+v message=%s", metadata, text)
 	}
 	return entry
@@ -108,7 +108,7 @@ func subagentFailureAssertNotification(t *testing.T, f *fixture, parent, child s
 func TestSubagentFailedRunBackfillsLegacyCheckpointAndWakesIdleParentOnceAcrossRestart(t *testing.T) {
 	var parentFailureRequests atomic.Int32
 	f := newFixture(t, 0, func(_ context.Context, _ int, request map[string]any) any {
-		if raw := string(encode(request)); strings.Contains(raw, "HTTP 401") && strings.Contains(raw, "failed Run") {
+		if raw := string(encode(request)); strings.Contains(raw, "HTTP 401") && strings.Contains(raw, "failed run") {
 			parentFailureRequests.Add(1)
 		}
 		return textReply("Parent reviewed the failed child and its error.")
@@ -199,7 +199,7 @@ func TestSubagentFailedRunSteersRunningParentAndKeepsItsCurrentRun(t *testing.T)
 				return nil
 			}
 		}
-		if strings.Contains(raw, "HTTP 401") && strings.Contains(raw, "failed Run") {
+		if strings.Contains(raw, "HTTP 401") && strings.Contains(raw, "failed run") {
 			parentSawFailure.Store(true)
 		}
 		return textReply("Parent reached its next boundary and reviewed the failure.")
@@ -241,7 +241,7 @@ func TestSubagentFailedRunSteersRunningParentAndKeepsItsCurrentRun(t *testing.T)
 func TestSubagentQueuedModelBecomesUnavailableBeforeInitializationStillNotifiesParent(t *testing.T) {
 	var failureRequests atomic.Int32
 	f := newFixture(t, 0, func(_ context.Context, _ int, request map[string]any) any {
-		if strings.Contains(string(encode(request)), "failed Run") {
+		if strings.Contains(string(encode(request)), "failed run") {
 			failureRequests.Add(1)
 		}
 		return textReply("Parent reviewed initialization-time model unavailability.")
@@ -339,7 +339,7 @@ func TestSubagentQueuedModelBecomesUnavailableBeforeInitializationStillNotifiesP
 func TestSubagentCancelledRunWithPendingInitialInputDoesNotRestartOrWakeParent(t *testing.T) {
 	var childRequests atomic.Int32
 	f := newFixture(t, 0, func(_ context.Context, _ int, request map[string]any) any {
-		if strings.Contains(string(encode(request)), "You are a subagent of Session") {
+		if strings.Contains(string(encode(request)), "Role: subagent") {
 			childRequests.Add(1)
 		}
 		return textReply("Ordinary parent result.")
@@ -429,13 +429,13 @@ func TestSubagentMidRunFailureWakesParentWithPriorPassiveProgressAndErrorOnce(t 
 	parentFailure := make(chan observed, 1)
 	f := newFixture(t, 1, func(_ context.Context, _ int, request map[string]any) any {
 		raw := string(encode(request))
-		if strings.Contains(raw, "You are a subagent of Session") {
+		if strings.Contains(raw, "Role: subagent") {
 			response := toolReply("mid-run-inspect", "exec_command", map[string]any{"cmd": testshell.CWD(), "login": false}).(map[string]any)
 			response["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["content"] = progress
 			return response
 		}
 		parentCalls.Add(1)
-		if strings.Contains(raw, "failed Run") {
+		if strings.Contains(raw, "failed run") {
 			select {
 			case parentFailure <- observed{progressCount: strings.Count(raw, progress), errorCount: strings.Count(raw, "HTTP 401")}:
 			default:
@@ -454,7 +454,7 @@ func TestSubagentMidRunFailureWakesParentWithPriorPassiveProgressAndErrorOnce(t 
 			return nil, err
 		}
 		request.Body = io.NopCloser(bytes.NewReader(body))
-		if !bytes.Contains(body, []byte("You are a subagent of Session")) {
+		if !bytes.Contains(body, []byte("Role: subagent")) {
 			return original.RoundTrip(request)
 		}
 		if childDispatches.Add(1) == 1 {

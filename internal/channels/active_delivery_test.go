@@ -197,9 +197,9 @@ func activeDeliveryAssertOneReplyReminder(t *testing.T, request map[string]any) 
 		message := raw.(map[string]any)
 		// Historical assistant tool calls can have null content. The nudge is
 		// specifically a User input, so inspect only those messages.
-		if message["role"] == "user" && strings.Contains(reminderWireText(message), "你刚刚输出的文字只显示在网页") {
+		if message["role"] == "user" && strings.Contains(reminderWireText(message), "Check the pending IM request.") {
 			count++
-			if !strings.HasSuffix(reminderWireText(message), "如果你决定不回复，请忽略此提醒。") {
+			if !strings.HasSuffix(reminderWireText(message), "Ignore this reminder if no IM reply is needed.") {
 				t.Fatal("the missed-send reminder lost its explicit option to stay silent")
 			}
 		}

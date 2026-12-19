@@ -271,7 +271,7 @@ func TestBotSubagentDetailAndLiveStreamFollowRootPrivacy(t *testing.T) {
 		if prompt["tools"] == nil {
 			return testkit.Text("Fixture title")
 		}
-		if strings.Contains(string(testkit.JSON(prompt["messages"])), "You are a subagent of Session") {
+		if strings.Contains(string(testkit.JSON(prompt["messages"])), "Role: subagent") {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				firstChild.Do(func() { close(started) })
 				select {

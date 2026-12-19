@@ -32,7 +32,7 @@ func TestSubagentUsesCurrentSharedToolsAfterOpeningLegacySettings(t *testing.T) 
 	var edited atomic.Bool
 	f := newFixture(t, 1, func(_ context.Context, _ int, request map[string]any) any {
 		body := string(encode(request))
-		if strings.Contains(body, "You are a subagent of Session") && strings.Contains(body, "USE_UPGRADED_EDIT") && !edited.Swap(true) {
+		if strings.Contains(body, "Role: subagent") && strings.Contains(body, "USE_UPGRADED_EDIT") && !edited.Swap(true) {
 			return toolReply("upgraded-edit", "edit", map[string]any{"path": "upgrade.txt", "edits": []any{map[string]string{"oldText": "before", "newText": "after"}}})
 		}
 		return textReply("Completed the delegated work.")

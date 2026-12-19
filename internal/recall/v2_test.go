@@ -27,6 +27,29 @@ func toolPair(sessionID, assistantID, callID, name string, args any, resultText 
 	return callEntry, resEntry
 }
 
+func TestWebSearchArrayIndexesQueryAndTitlesOnly(t *testing.T) {
+	f := newFixture(t)
+	f.session(t, "s", "agent")
+	const body = `[{"title":"ArticleAlpha","summary":"SnippetBeta"},{"title":"ArticleGamma"}]`
+	call, result := toolPair("s", "a", "c", "web_search", map[string]any{"query": "QueryDelta"}, body, false)
+	const details = `{"query":"QueryDelta","results":` + body + `}`
+	result.Tool.Result.Details = json.RawMessage(details)
+	f.append(t, "s", call, result)
+	for _, query := range []string{"QueryDelta", "ArticleAlpha", "ArticleGamma"} {
+		hits := search(t, f, SearchRequest{Query: query, Scope: "tool", Kinds: []string{"tool_result"}}).Hits
+		if len(hits) != 1 {
+			t.Fatalf("expected result for %q: %+v", query, hits)
+		}
+		read, err := f.recall.Read(f.ctx, "agent", "s", ReadRequest{Around: hits[0].Ref, Before: intPtr(0), After: intPtr(0)})
+		if err != nil || len(read.Items) != 1 || read.Items[0].Text != details {
+			t.Fatalf("unexpected search body for %q: %+v %v", query, read.Items, err)
+		}
+	}
+	if hits := search(t, f, SearchRequest{Query: "SnippetBeta", Scope: "tool"}).Hits; len(hits) != 0 {
+		t.Fatalf("summary should be omitted from search index: %+v", hits)
+	}
+}
+
 func TestExtractV2NoiseFilteringScopesAndLosslessRead(t *testing.T) {
 	f := newFixture(t)
 	f.session(t, "im1", "agent")
@@ -40,7 +63,7 @@ func TestExtractV2NoiseFilteringScopesAndLosslessRead(t *testing.T) {
 	}
 
 	// Control-plane contexts that must be ignored completely.
-	ignored := []string{"astral.environment", "astral.identity", "astral.model", "im.trigger", "im.reply_reminder", "external.wakeup"}
+	ignored := []string{"astral.environment", "astral.identity", "astral.model", "astral.time", "im.trigger", "im.reply_reminder", "external.wakeup"}
 	for _, kind := range ignored {
 		m := core.User("ignored-noise-" + kind)
 		m.ContextKind = kind

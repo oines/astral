@@ -276,7 +276,7 @@ func testSubagentWorkerDeliveryRetry(t *testing.T, unrelatedWakes bool) {
 	}
 	terminal := 0
 	for _, entry := range subagentTestEntries(t, f, parent.id) {
-		if entry.Message != nil && entry.Message.ContextKind == subagentUpdateKind && strings.Contains(string(encode(entry.Message)), "naturally ended Run "+state.LastRun.ID) {
+		if entry.Message != nil && entry.Message.ContextKind == subagentUpdateKind && strings.Contains(string(encode(entry.Message)), "ended run "+state.LastRun.ID) {
 			terminal++
 		}
 	}

@@ -63,7 +63,7 @@ func TestSubagentModelChangeRetainsIntentAfterCommittedWriteLosesBothAcknowledge
 	var childWire atomic.Value
 	childWire.Store("")
 	f := newFixture(t, 0, func(_ context.Context, _ int, request map[string]any) any {
-		if strings.Contains(string(encode(request)), "You are a subagent of Session") {
+		if strings.Contains(string(encode(request)), "Role: subagent") {
 			model, _ := request["model"].(string)
 			reasoning, _ := request["reasoning_effort"].(string)
 			childWire.Store(model + "|" + reasoning)

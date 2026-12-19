@@ -6,7 +6,7 @@
 
 连接名称、服务类型、Base URL、普通配置与密钥作为一个草稿，在“保存连接”后整体生效。测试只使用已保存的连接；草稿未保存时不能测试。更换适配器不会将原适配器的密钥带给另一个服务。密钥输入框留空表示保留；多个密钥字段可以单独更新。
 
-## 模型工具
+## 模型工具与电脑 API
 
 ```json
 {
@@ -25,15 +25,14 @@
 
 未提供可选参数时，Astral 不发送对应的上游筛选或数量字段。内容返回选项独立于这些筛选：Exa 明确发送 `contents.highlights: true`，因为裸搜索请求可能只返回元数据；Bocha 明确发送 `summary: true`，使长片段选项清楚地写入请求。Exa 不请求全文或额外的 AI 摘要，其他服务沿用其普通搜索摘要，不额外指定搜索深度或 DeepSeek `need_content`。
 
-输出统一为 `provider_id`、`query`、`results`；每条结果提供 `title`、`url`、`summary`，以及可用的 `published_at`、`author`。保留每一条有效 HTTP(S) 来源及其完整摘要，保持上游顺序。没有固定 5 条结果、900 字符、8,000 Token 或 4 MiB 响应正文限制。多段 highlights、extra snippets、Yandex passages 完整拼接。失效或不安全的来源 URL 不作为可点击结果返回。
+模型工具 `web_search` 和电脑 API 的 `POST /v1/web-search` 共用以上参数，使用当前 Bot 的搜索连接。主会话和子代理的脚本都可使用当前命令的 `ASTRAL_API_TOKEN` 调用，具体契约见能力目录中的 `web-search`。调用方不能传入 Bot ID 或搜索连接 ID。
 
-这些字段是统一的 Agent 输出契约，不能随服务的原生响应结构变化：
+两个入口都按上游顺序返回结果数组，合法无结果返回 `[]`。每条结果包含字符串 `title`、`url`、`summary`，有资料时附 `published_at` 和 `author`。Astral 保留有效的 HTTP(S) 来源，不另设条数上限。
 
-- 成功响应的 `provider_id`、`query` 为字符串，`results` 始终是数组；合法无结果返回 `[]`，不返回 `null`。
-- 每个结果始终包含字符串 `title`、`url`、`summary`。`summary` 是服务提供的正文片段、摘要或描述，Astral 不调用另一个模型重写；来源确实不提供内容时保留空字符串，不用标题冒充摘要。
-- 空白内容字段不能遮住后续有效的片段；非空内容保留原始字符，不增加摘要长度限制。多段内容按上游顺序拼接。
-- `published_at` 和 `author` 为可选字符串，没有来源资料时省略。日期沿用上游可用的日期表示，不虚构精确时间。
-- 已知的业务错误、无效 JSON/XML/HTML 或字段类型错误报告失败，不能伪装成搜索成功或零结果。各服务官方允许的字段省略和空结果仍被接受。
+- `web_search` 将每条摘要限制在 2,000 个 Unicode 码点以内。超长时在末尾添加 `… [truncated]`，标记计入上限。模型、WebUI 详情和会话历史使用同一份截断后的摘要。Recall 索引查询词和结果标题，仍能读取保存的摘要。
+- `POST /v1/web-search` 返回服务提供的完整摘要，便于脚本批量筛选、保存或提取片段。每次调用都会重新搜索，结果可能变化。
+- 摘要来自搜索服务，可能为空。多段内容按上游顺序拼接，Astral 不调用额外的模型改写摘要。需要核实正文时再读取来源网页。
+- 已知的业务错误、无效 JSON/XML/HTML 或字段类型错误报告失败。各服务官方允许的字段省略和空结果仍被接受。
 
 | 服务 | 归一化内容来源 |
 | --- | --- |
@@ -50,7 +49,7 @@
 | DuckDuckGo | HTML 结果的 `result__snippet` 文本 |
 | Yandex | 解码 XML 中每个文档的 `passages.passage` 文本 |
 
-“不限制输出”不改变上游服务自身的默认数量、最大数量、摘要长度、计费规则或模型的上下文容量，也不意味着自动翻页或抓取完整网页。请求仍可取消，并有 40 秒超时。
+上游服务决定默认数量、最大数量、可用摘要和计费规则。Astral 不自动翻页或抓取来源网页。请求可取消，超时为 40 秒。
 
 ## 连接与参数映射
 
@@ -84,7 +83,7 @@ Google Custom Search JSON API 已关闭新客户接入，现有客户须在 **20
 - `GET /api/v1/search-adapters`：可用服务、默认 Base URL、连接字段和字段选项；UI 使用这一目录，不再维护第二份服务列表。
 - `GET /api/v1/search-providers`：保存的连接，只有普通 `config`、`credential_id`、`credential_fields`，不返回密钥。
 - `POST /api/v1/search-providers`：现有连接元数据加 `config` 与 `credentials` 字典；`credentials` 是字段级补丁，未提交的密钥保留。显式空字符串表示删除该密钥，但必填密钥不能删除。兼容旧版 `api_key` 入参；与 `credentials.api_key` 冲突时拒绝。
-- `POST /api/v1/search-providers/{id}/test`：与模型工具相同的四个参数，直接测试指定的已保存连接。
+- `POST /api/v1/search-providers/{id}/test`：与模型工具相同的四个参数，直接测试指定的已保存连接。返回对象保留 `provider_id`、`query` 和 `results`，摘要不截断。
 
 所有 secret 字段作为一个版本化 JSON 信封存入现有加密 Secret Store；原有单 API Key 密文仍可读取。普通配置拒绝 secret 字段和未知字段。保存沿用 revision 冲突检查，新凭据与连接文档在同一事务写入。不能通过提交其他连接的 `credential_id` 引用其密钥。
 

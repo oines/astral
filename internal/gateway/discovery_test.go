@@ -30,7 +30,7 @@ func TestDiscoveryEntryLeadsToSelfContainedLiveContracts(t *testing.T) {
 	}
 	var index Capabilities
 	read("/v1/capabilities", &index, 200)
-	if len(index.Capabilities) != 10 || index.Authentication == "" || index.Scope == "" || index.OpenAPIURL == "" {
+	if len(index.Capabilities) != 11 || index.Authentication == "" || index.Scope == "" || index.OpenAPIURL == "" {
 		t.Fatalf("entry is missing discovery instructions: %+v", index)
 	}
 	var full map[string]any
@@ -57,6 +57,11 @@ func TestDiscoveryEntryLeadsToSelfContainedLiveContracts(t *testing.T) {
 		}
 	}
 	checkSecurity(full)
+	var webSearch CapabilityDocument
+	read("/v1/capabilities/web-search", &webSearch, 200)
+	if webSearch.ID != "web-search" || webSearch.OpenAPI["paths"].(map[string]any)["/v1/web-search"] == nil {
+		t.Fatal("missing Computer web search contract")
+	}
 	covered := map[string]bool{}
 	for _, capability := range index.Capabilities {
 		var doc CapabilityDocument

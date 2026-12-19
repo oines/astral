@@ -388,7 +388,7 @@ func extract(e core.Entry) []block {
 			}
 			var ftsIn string
 			if toolName == "web_search" {
-				ftsIn = extractWebSearchFTS(part.Text)
+				part.Text, ftsIn = extractWebSearchFTS(part.Text, e.Tool.Result.Details)
 			} else {
 				ftsIn = headTailRunes(part.Text, toolFTSHeadRunes, toolFTSTailRunes)
 			}
@@ -409,7 +409,7 @@ func extract(e core.Entry) []block {
 
 func isIgnoredContextKind(kind string) bool {
 	switch kind {
-	case "astral.environment", "astral.identity", "astral.model", "im.trigger", "im.reply_reminder", "external.wakeup":
+	case "astral.environment", "astral.identity", "astral.model", "astral.time", "im.trigger", "im.reply_reminder", "external.wakeup":
 		return true
 	default:
 		return false
@@ -493,15 +493,31 @@ func extractSendMessageText(raw json.RawMessage) string {
 	return strings.Join(parts, "\n")
 }
 
-func extractWebSearchFTS(raw string) string {
+func extractWebSearchFTS(raw string, details json.RawMessage) (string, string) {
 	var payload struct {
 		Query   string `json:"query"`
 		Results []struct {
 			Title string `json:"title"`
 		} `json:"results"`
 	}
-	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-		return headTailRunes(raw, webSearchFTSMax, 0)
+	// Recall verifies every hit against its stored text. For array results
+	// reuse the UI projection with the query, without re-encoding the list.
+	// Older entries already have the query in their original text.
+	var err error
+	if strings.HasPrefix(strings.TrimSpace(raw), "[") {
+		if len(details) > 0 {
+			err = json.Unmarshal(details, &payload)
+			if err == nil {
+				raw = string(details)
+			}
+		} else {
+			err = json.Unmarshal([]byte(raw), &payload.Results)
+		}
+	} else {
+		err = json.Unmarshal([]byte(raw), &payload)
+	}
+	if err != nil {
+		return raw, headTailRunes(raw, webSearchFTSMax, 0)
 	}
 	var b strings.Builder
 	writePart := func(s string) {
@@ -520,7 +536,7 @@ func extractWebSearchFTS(raw string) string {
 			break
 		}
 	}
-	return headTailRunes(b.String(), webSearchFTSMax, 0)
+	return raw, headTailRunes(b.String(), webSearchFTSMax, 0)
 }
 
 func (s *Service) activeAgent(ctx context.Context, id string) error {

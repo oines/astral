@@ -103,6 +103,25 @@ func queryWithDomains(input Request, separator string) string {
 	return input.Query + " (" + strings.Join(sites, separator) + ")"
 }
 
+// FilterHint describes only restrictions the adapter enforces before sending.
+// The same short guidance is used for discovery and unsupported-option errors.
+func FilterHint(adapter string) string {
+	switch adapter {
+	case "searxng":
+		return "Omit limit. recency accepts 1, 30 or 365."
+	case "duckduckgo":
+		return "Omit limit. recency accepts 1, 7, 30 or 365."
+	case "jina":
+		return "Omit recency."
+	case "yandex":
+		return "recency accepts 1, 14 or 30."
+	case "sogou":
+		return "Use at most one domain."
+	default:
+		return ""
+	}
+}
+
 func buildRequest(ctx context.Context, adapter Adapter, provider domain.SearchProvider, keys map[string]string, input Request, now time.Time) (*http.Request, error) {
 	target, err := endpoint(adapter, provider.BaseURL)
 	if err != nil {
@@ -122,7 +141,7 @@ func buildRequest(ctx context.Context, adapter Adapter, provider domain.SearchPr
 		from = start.Format("2006-01-02")
 	}
 	unsupported := func(parameter string) (*http.Request, error) {
-		return nil, domain.Invalid(adapter.Name + " does not support " + parameter + "; omit it or select another search provider")
+		return nil, domain.Invalid(adapter.Name + " does not support " + parameter + ". " + FilterHint(adapter.ID))
 	}
 	body := map[string]any{}
 	params := url.Values{}
@@ -217,7 +236,7 @@ func buildRequest(ctx context.Context, adapter Adapter, provider domain.SearchPr
 		if input.Recency != nil {
 			interval := map[int]string{1: "day", 30: "month", 365: "year"}[*input.Recency]
 			if interval == "" {
-				return unsupported("this recency value (use 1, 30, or 365 days)")
+				return unsupported("this recency value")
 			}
 			params.Set("time_range", interval)
 		}
@@ -247,7 +266,7 @@ func buildRequest(ctx context.Context, adapter Adapter, provider domain.SearchPr
 		if input.Recency != nil {
 			interval := map[int]string{1: "d", 7: "w", 30: "m", 365: "y"}[*input.Recency]
 			if interval == "" {
-				return unsupported("this recency value (use 1, 7, 30, or 365 days)")
+				return unsupported("this recency value")
 			}
 			params.Set("df", interval)
 		}
@@ -261,7 +280,7 @@ func buildRequest(ctx context.Context, adapter Adapter, provider domain.SearchPr
 		if input.Recency != nil {
 			period := map[int]string{1: "PERIOD_DAY", 14: "PERIOD_2_WEEKS", 30: "PERIOD_MONTH"}[*input.Recency]
 			if period == "" {
-				return unsupported("this recency value (use 1, 14, or 30 days)")
+				return unsupported("this recency value")
 			}
 			body["period"] = period
 		}

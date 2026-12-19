@@ -105,7 +105,7 @@ func TestFailedImagePreviewDoesNotBlockLaterIMTrigger(t *testing.T) {
 			request := <-requests
 			// The fixture does not send a reply, so its second request must be
 			// the one-time reminder rather than another image/trigger delivery.
-			if !strings.Contains(activeDeliveryText(<-requests), "如果你决定不回复，请忽略此提醒。") {
+			if !strings.Contains(activeDeliveryText(<-requests), messages.IMMissedReplyReminder) {
 				t.Fatal("the second request was not the missing-send reminder")
 			}
 			text := activeDeliveryText(request)

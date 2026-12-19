@@ -95,9 +95,34 @@ func TestMessageToolBindingChangePreservesHistoryAndReplacesSchema(t *testing.T)
 }
 
 func TestMessageToolExposesOnlyCurrentPlatformParameters(t *testing.T) {
-	for _, a := range []Adapter{&telegram{}, &feishu{}, &qqbot{}, &napcat{}, &weixinAdapter{}} {
-		t.Run(a.Capabilities().Adapter, func(t *testing.T) {
-			def := messageTool(a.Capabilities())
+	p := testkit.New(t, 0, func(context.Context, int, map[string]any) any { return testkit.Text("unused") })
+	service := New(p.Store, p.Harness)
+	for _, tc := range []struct {
+		adapter, kind string
+		mention       bool
+		hints         []string
+	}{
+		{"telegram.bot", "private", true, []string{"Rich Markdown", "html", "MarkdownV2", "50 media", "as_document=true", "disable_notification", "numeric Telegram"}},
+		{"feishu.bot", "group", true, []string{"open_id", "10 MiB", "Requires format=markdown", "separate files, including images"}},
+		{"qq.bot", "group", false, []string{"custom_template_id", "nonempty array", "latest inbound", "without automatic fallback", "audio and video"}},
+		{"weixin.ilink", "private", false, []string{"Private chats only", "CJK italics", "Markdown images", "separate messages"}},
+		{"qq.napcat", "group", true, []string{"CQ codes", "numeric QQ", "archived message ID", "one media item"}},
+		{"qq.napcat", "private", false, []string{"CQ codes", "archived message ID", "one media item"}},
+	} {
+		t.Run(tc.adapter+"/"+tc.kind, func(t *testing.T) {
+			caps := builtInAdapters[tc.adapter].capabilities()
+			account := domain.Connection{Meta: domain.Meta{ID: domain.ID("account")}, AgentID: p.Agent.ID, Adapter: tc.adapter, Platform: caps.Platform}
+			if err := p.Store.Save(p.Context, "connections", &account.Meta, &account); err != nil {
+				t.Fatal(err)
+			}
+			chat := domain.Conversation{Meta: domain.Meta{ID: domain.ID("chat")}, ConnectionID: account.ID, Kind: tc.kind}
+			if err := p.Store.Save(p.Context, "conversations", &chat.Meta, &chat); err != nil {
+				t.Fatal(err)
+			}
+			def, err := service.MessageTool(p.Context, p.Agent.ID, chat.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
 			var schema struct {
 				Properties map[string]json.RawMessage `json:"properties"`
 			}
@@ -106,13 +131,27 @@ func TestMessageToolExposesOnlyCurrentPlatformParameters(t *testing.T) {
 			}
 			_, reply := schema.Properties["reply_to"]
 			_, format := schema.Properties["format"]
-			if reply != a.Capabilities().ReplyReferences || format != (a.Capabilities().Adapter != "qq.napcat") {
+			if reply != caps.ReplyReferences || format != (tc.adapter != "qq.napcat") {
 				t.Fatalf("wrong tool capabilities: %s", def.Parameters)
 			}
-			if a.Capabilities().Adapter == "qq.napcat" {
-				if len(schema.Properties) != 4 || validateMessageOptions(a.Capabilities(), domain.MessageOptions{Format: "markdown"}) == nil {
-					t.Fatal("NapCat exposed rich-message parameters")
+			if tc.adapter == "qq.napcat" && (len(schema.Properties) != 4 || validateMessageOptions(caps, domain.MessageOptions{Format: "markdown"}) == nil) {
+				t.Fatal("NapCat exposed rich-message parameters")
+			}
+			for _, field := range []string{"mention", "user_id", "name"} {
+				if strings.Contains(string(schema.Properties["parts"]), `"`+field+`"`) != tc.mention {
+					t.Fatalf("wrong exposure of %s in %s", field, schema.Properties["parts"])
 				}
+			}
+			doc := def.Description + string(def.Parameters)
+			for _, hint := range append(tc.hints, "message_ids", "sent is null", "astral-file://", "Omit top-level text and attachments") {
+				if !strings.Contains(doc, hint) {
+					t.Errorf("missing %q in %s", hint, doc)
+				}
+			}
+			def.Parameters[0] = 0
+			next, err := service.MessageTool(p.Context, p.Agent.ID, chat.ID)
+			if err != nil || !json.Valid(next.Parameters) {
+				t.Fatalf("caller mutation changed the shared schema: %v", err)
 			}
 		})
 	}

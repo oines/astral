@@ -27,7 +27,7 @@ func TestACPChildLifecycleAndHistory(t *testing.T) {
 		if request["tools"] == nil {
 			return testkit.Text("Conversation")
 		}
-		if strings.Contains(string(testkit.JSON(request["messages"])), "You are a subagent of Session") {
+		if strings.Contains(string(testkit.JSON(request["messages"])), "Role: subagent") {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				select {
 				case <-r.Context().Done():

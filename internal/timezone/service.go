@@ -91,6 +91,40 @@ func (s *Service) installed() (string, *time.Location, error) {
 	return s.systemName, s.systemZone, s.systemErr
 }
 
+// NameAndLocation reads the preference once so a context snapshot and its
+// timestamp always use the same zone, even during a settings change.
+func (s *Service) NameAndLocation(ctx context.Context) (string, *time.Location, error) {
+	value, err := s.configured(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	if value != "" {
+		location, err := s.overrideLocation(value)
+		return value, location, err
+	}
+	name, system, err := s.installed()
+	if err != nil {
+		return "", nil, err
+	}
+	name, _ = systemDisplayName(name, system)
+	return name, system, nil
+}
+
+// A fully fixed rule is provable from its unbounded zone interval, unlike
+// inferring a zone from today's UTC offset.
+func systemDisplayName(name string, system *time.Location) (string, bool) {
+	at := time.Now().In(system)
+	start, end := at.ZoneBounds()
+	_, offset := at.Zone()
+	if start.IsZero() && end.IsZero() && offset%60 == 0 {
+		return fixedSystemZoneName(offset), true
+	}
+	if name == "" {
+		name = "System"
+	}
+	return name, false
+}
+
 func (s *Service) View(ctx context.Context) (View, error) {
 	value, err := s.configured(ctx)
 	if err != nil {
@@ -108,17 +142,8 @@ func (s *Service) View(ctx context.Context) (View, error) {
 	}
 	view := View{Name: value, System: name, UsingSystem: value == ""}
 	if view.UsingSystem {
-		view.Name = name
-		// A fully fixed rule is provable from its unbounded zone interval,
-		// unlike inferring a zone from today's UTC offset. Expose its exact
-		// offset in the notation the UI handles without relying on ICU.
-		at := time.Now().In(system)
-		start, end := at.ZoneBounds()
-		_, offset := at.Zone()
-		if start.IsZero() && end.IsZero() && offset%60 == 0 {
-			view.Name = fixedSystemZoneName(offset)
-			view.BrowserCompatible = true
-		} else if system.String() == name {
+		view.Name, view.BrowserCompatible = systemDisplayName(name, system)
+		if !view.BrowserCompatible && system.String() == name {
 			_, err := time.LoadLocation(name)
 			view.BrowserCompatible = err == nil && name != "Local"
 		}

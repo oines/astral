@@ -20,6 +20,7 @@ import (
 	"github.com/oines/astral/internal/harness"
 	"github.com/oines/astral/internal/httpcontract"
 	"github.com/oines/astral/internal/persistence"
+	"github.com/oines/astral/internal/search"
 	"github.com/oines/astral/internal/timezone"
 )
 
@@ -78,6 +79,10 @@ func New(h *harness.Service, c *channels.Service) *Service {
 	s.mcpRoutes()
 	s.rolloutRoutes()
 	s.computerFileRoutes()
+	register[search.Request, []search.Result](s, "POST", "/v1/web-search", "agentWebSearch", func(r *http.Request, input search.Request) ([]search.Result, error) {
+		response, err := h.Search.Search(r.Context(), binding(r).AgentID, input)
+		return response.Results, err
+	})
 	register[httpcontract.Empty, Context](s, "GET", "/v1/context", "agentContext", func(r *http.Request, _ httpcontract.Empty) (Context, error) {
 		b := binding(r)
 		value := Context{SourceComputerID: b.ComputerID, CWD: b.CWD, AgentHome: b.AgentHome, CapabilitiesURL: "/v1/capabilities"}
