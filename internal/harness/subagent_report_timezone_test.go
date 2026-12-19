@@ -72,8 +72,14 @@ func TestSubagentReportTimezoneUsesSourceTimeAndReplayPreservesAcceptedBytes(t *
 			}
 		}
 		header := strings.SplitN(text, "\n", 2)[0]
-		if !strings.Contains(header, want) || strings.Count(text, want) != 1 {
-			t.Fatalf("report must have exactly one source timestamp in its header: want %q, got %q", want, text)
+		wantHeader := `Subagent "Time source" (` + child.ID + ") "
+		if source.Message != nil {
+			wantHeader += "reports [" + want + "]"
+		} else {
+			wantHeader += "ended run " + source.RunID + " at " + want + "."
+		}
+		if header != wantHeader || strings.Count(text, want) != 1 {
+			t.Fatalf("report lost child identity, run ID or source timestamp: want %q, got %q", wantHeader, text)
 		}
 		if source.Message != nil {
 			body := assistantText(source.Message)
@@ -88,6 +94,18 @@ func TestSubagentReportTimezoneUsesSourceTimeAndReplayPreservesAcceptedBytes(t *
 	}
 	summer := time.Date(2026, time.July, 7, 15, 4, 5, 123456789, time.UTC)
 	winter := time.Date(2026, time.January, 7, 15, 4, 5, 987654321, time.UTC)
+	// An older Host used the untimestamped rendered message as its input digest.
+	legacy := makeProgress("legacy-progress", summer)
+	old := core.User("Subagent " + child.ID + " (" + child.Title + ") reports:\n" + assistantText(legacy.Message))
+	old.ContextKind = subagentUpdateKind
+	old.Metadata = encode(map[string]string{"source": "subagent", "child_session_id": child.ID, "message_id": legacy.ID, "run_id": legacy.RunID})
+	input := core.Input{ID: "subagent_report_" + child.ID + "_" + legacy.ID, Digest: digest(old), Contexts: []core.Message{old}}
+	if _, err := root.core.Load().InjectContext(f.ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	if received := deliver(legacy); !bytes.Equal(encode(received.Message), encode(old)) {
+		t.Fatal("replay replaced a report accepted by the previous Host")
+	}
 	setFixtureTimezone(t, f, "UTC")
 	initial := makeProgress("utc-progress", summer)
 	check(initial, deliver(initial), "UTC")

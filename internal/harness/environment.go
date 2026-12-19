@@ -15,6 +15,7 @@ import (
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/modelbridge"
 	"github.com/oines/astral/internal/persistence"
+	"github.com/oines/astral/internal/search"
 )
 
 const environmentKind = "astral.environment"
@@ -73,24 +74,48 @@ func (r *runtime) collectContext(ctx context.Context, boundary core.ContextBound
 	if err != nil {
 		return nil, err
 	}
-	environment, err := r.collectEnvironmentContext(ctx, boundary)
-	return append(identity, environment...), err
+	zone, location, err := r.service.Timezone.NameAndLocation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	environment, err := r.collectEnvironmentContext(ctx, boundary, zone)
+	if err != nil {
+		return nil, err
+	}
+	batch := append(identity, environment...)
+	if boundary.Reason == "boundary" || boundary.Reason == "after_compact" {
+		var runID string
+		if session := r.core.Load(); session != nil {
+			runID = session.Snapshot().RunID
+		}
+		batch = appendTimeUpdate(batch, boundary, runID, zone, time.Now().In(location))
+	}
+	return batch, nil
 }
 
-func (r *runtime) collectEnvironmentContext(ctx context.Context, boundary core.ContextBoundary) ([]core.Message, error) {
+func (r *runtime) collectEnvironmentContext(ctx context.Context, boundary core.ContextBoundary, zone string) ([]core.Message, error) {
 	r.environmentMu.Lock()
 	defer r.environmentMu.Unlock()
 	snapshot, err := r.collectEnvironment(ctx)
 	if err != nil {
 		return nil, err
 	}
+	snapshot["timezone"] = zone
 	model, err := r.service.Models.DescribeModel(ctx, boundary.Context.Request.ModelID)
 	if err != nil {
 		return nil, err
 	}
 	latest, previousModel := environmentState(boundary.Context.Request.Messages)
 	sum := sha256.Sum256(encode(snapshot))
-	metadata := environmentMetadata{Version: 3, SessionID: r.id, Fingerprint: hex.EncodeToString(sum[:]), CompactionID: boundary.CompactionID, Model: model, SkillHashes: map[string]string{}, TemporaryComputers: map[string]string{}}
+	fingerprint := hex.EncodeToString(sum[:])
+	// A shared fork may already contain the exact environment. The fresh
+	// scan above checks this child's grants, directory, skills and API access.
+	inherited := r.subagent != nil && r.subagent.InheritContext && latest.SessionID == r.prefixRootID && previousModel == model
+	if latest.Version == 3 && (latest.SessionID == r.id || inherited) && latest.Fingerprint == fingerprint &&
+		(boundary.CompactionID == "" || latest.CompactionID == boundary.CompactionID) {
+		return modelChange(previousModel, model), nil
+	}
+	metadata := environmentMetadata{Version: 3, SessionID: r.id, Fingerprint: fingerprint, CompactionID: boundary.CompactionID, Model: model, SkillHashes: map[string]string{}, TemporaryComputers: map[string]string{}}
 	if computer, ok := snapshot["current_computer"].(map[string]any); ok {
 		metadata.ComputerID, _ = computer["id"].(string)
 		metadata.BootID, _ = computer["boot_id"].(string)
@@ -109,9 +134,6 @@ func (r *runtime) collectEnvironmentContext(ctx context.Context, boundary core.C
 	}
 	if metadata.CompactionID == "" {
 		metadata.CompactionID = latest.CompactionID
-	}
-	if latest.Version == metadata.Version && latest.SessionID == metadata.SessionID && latest.Fingerprint == metadata.Fingerprint && latest.CompactionID == metadata.CompactionID {
-		return modelChange(previousModel, model), nil
 	}
 	visible := modelEnvironment(snapshot, latest, metadata, boundary.Reason == "after_compact")
 	visible["current_model"] = model
@@ -150,8 +172,6 @@ func environmentState(messages []core.Message) (environmentMetadata, modelbridge
 // projection becomes model text; fingerprints are computed before projecting.
 func modelEnvironment(snapshot map[string]any, previous, current environmentMetadata, afterCompact bool) map[string]any {
 	visible := maps.Clone(snapshot)
-	delete(visible, "search_provider_id")
-	visible["web_search"] = map[string]bool{"configured": snapshot["search_provider_id"] != ""}
 	if computer, ok := snapshot["current_computer"].(map[string]any); ok {
 		computer = maps.Clone(computer)
 		delete(computer, "boot_id")
@@ -390,13 +410,23 @@ func (r *runtime) collectEnvironment(ctx context.Context) (map[string]any, error
 		discovery = computers.UnavailableDiscovery("unavailable", "The selected Computer is unavailable or no longer authorized.")
 	}
 	sort.Slice(allowed, func(i, j int) bool { return allowed[i]["id"].(string) < allowed[j]["id"].(string) })
-	zone, err := s.Timezone.View(ctx)
-	if err != nil {
-		return nil, err
+	// Fingerprint just the model-visible search capabilities. Switching
+	// equivalent connections must not replay the whole workspace.
+	webSearch := struct {
+		Configured bool   `json:"configured"`
+		FilterHint string `json:"filter_hint,omitempty"`
+	}{Configured: agent.SearchProviderID != ""}
+	if webSearch.Configured {
+		var provider struct {
+			Adapter string `json:"adapter"`
+		}
+		if err := s.Store.Get(ctx, "search", agent.SearchProviderID, &provider); err == nil {
+			webSearch.FilterHint = search.FilterHint(provider.Adapter)
+		}
 	}
-	info := map[string]any{"current_computer": currentComputer, "allowed_computers": allowed, "search_provider_id": agent.SearchProviderID,
+	info := map[string]any{"current_computer": currentComputer, "allowed_computers": allowed, "web_search": webSearch,
 		"discovery": discovery,
-		"local_api": localAPI, "timezone": zone.Name}
+		"local_api": localAPI}
 	return info, nil
 }
 

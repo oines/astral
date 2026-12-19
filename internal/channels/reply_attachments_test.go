@@ -64,7 +64,7 @@ func TestTelegramReplyMediaDownloadsOnlyOnExplicitAuthorizedRequest(t *testing.T
 		if !strings.Contains(body, `message-id=\"42\"`) || !strings.Contains(body, `file-id=\"42:0\"`) || strings.Contains(body, `"type":"image_url"`) {
 			t.Error("referenced photo was lost or automatically attached as model pixels")
 		}
-		if strings.Contains(activeDeliveryText(request), "如果你决定不回复，请忽略此提醒。") {
+		if strings.Contains(activeDeliveryText(request), messages.IMMissedReplyReminder) {
 			reminders.Add(1)
 		}
 		return testkit.Text("received")

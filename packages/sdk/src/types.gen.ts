@@ -2354,9 +2354,21 @@ export type AstralInternalSearchField = {
 };
 
 export type AstralInternalSearchRequest = {
+    /**
+     * Domain names only, without schemes, paths, ports, wildcards or IP addresses.
+     */
     domains?: Array<string>;
+    /**
+     * Requested result count, a positive integer where supported. Omit for the provider default.
+     */
     limit?: number;
+    /**
+     * Search terms. A query alone uses provider defaults.
+     */
     query: string;
+    /**
+     * Past N days. Use a positive integer supported by the provider.
+     */
     recency?: number;
 };
 
@@ -9428,3 +9440,28 @@ export type AgentUpdateWakeEndpointResponses = {
 };
 
 export type AgentUpdateWakeEndpointResponse = AgentUpdateWakeEndpointResponses[keyof AgentUpdateWakeEndpointResponses];
+
+export type AgentWebSearchData = {
+    body: AstralInternalSearchRequest;
+    path?: never;
+    query?: never;
+    url: '/v1/web-search';
+};
+
+export type AgentWebSearchErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type AgentWebSearchError = AgentWebSearchErrors[keyof AgentWebSearchErrors];
+
+export type AgentWebSearchResponses = {
+    /**
+     * OK
+     */
+    200: Array<AstralInternalSearchResult>;
+};
+
+export type AgentWebSearchResponse = AgentWebSearchResponses[keyof AgentWebSearchResponses];

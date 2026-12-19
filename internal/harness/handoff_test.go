@@ -18,6 +18,9 @@ func TestHandoffBotToggleAndContinuation(t *testing.T) {
 			return toolReply("h", "handoff", map[string]any{"summary": "resume at step two", "keep_recent": false})
 		}
 		if n == 3 {
+			if len(wireMessagesStartingWith(request, "<current_time>")) != 1 {
+				t.Error("handoff should supply a fresh time update")
+			}
 			body := string(encode(request["messages"]))
 			if strings.Count(body, "resume at step two") != 1 || strings.Contains(body, "old details") || strings.Contains(body, "session-history") ||
 				strings.Contains(body, "Handoff prepared") || !strings.Contains(body, "same session and run") {

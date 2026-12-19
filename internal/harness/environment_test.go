@@ -75,6 +75,10 @@ func toolOutputHasDirectory(request map[string]any, directory string) bool {
 }
 
 func wireEnvironments(request map[string]any) []string {
+	return wireMessagesStartingWith(request, environmentSnapshotHeading+"\n")
+}
+
+func wireMessagesStartingWith(request map[string]any, prefix string) []string {
 	var snapshots []string
 	for _, raw := range request["messages"].([]any) {
 		message := raw.(map[string]any)
@@ -86,7 +90,7 @@ func wireEnvironments(request map[string]any) []string {
 				}
 			}
 		}
-		if strings.HasPrefix(content, "Current Astral environment snapshot:\n") {
+		if strings.HasPrefix(content, prefix) {
 			snapshots = append(snapshots, content)
 		}
 	}
@@ -326,6 +330,9 @@ func TestEnvironmentRefreshFollowsCompleteToolBatchInSameRun(t *testing.T) {
 	var firstMessages []any
 	f := newFixture(t, 1, func(_ context.Context, n int, request map[string]any) any {
 		messages := request["messages"].([]any)
+		if len(wireMessagesStartingWith(request, "<current_time>")) != 1 {
+			t.Error("a short run should contain one clock update across tool batches")
+		}
 		if n == 1 {
 			firstMessages = messages
 			return map[string]any{"id": "batch", "choices": []any{map[string]any{"index": 0, "finish_reason": "tool_calls", "message": map[string]any{"role": "assistant", "tool_calls": []any{
@@ -465,8 +472,12 @@ func TestEnvironmentAfterCompactScansAgainAndAppendsFullSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	last := view.Request.Messages[len(view.Request.Messages)-1]
-	if len(view.Request.Messages) < 3 || view.Request.Messages[0].ContextKind != "summary" ||
+	msgs := view.Request.Messages
+	if len(msgs) < 4 || msgs[len(msgs)-1].ContextKind != timeContextKind {
+		t.Fatal("post-compaction request missing fresh time")
+	}
+	last := msgs[len(msgs)-2]
+	if view.Request.Messages[0].ContextKind != "summary" ||
 		view.Request.Messages[1].ContextKind != "compaction.boundary" || view.Request.Messages[1].Content[0].Text != core.DefaultCompactionBoundaryNotice ||
 		last.ContextKind != environmentKind || !strings.Contains(last.Content[0].Text, "changed during compaction") ||
 		!strings.Contains(last.Content[0].Text, "Computer API history capability") {

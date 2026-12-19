@@ -13,7 +13,7 @@ import (
 	"github.com/oines/astral/internal/domain"
 )
 
-func TestSubagentCoordinationPromptsKeepRolesChannelsAndSpawnSchema(t *testing.T) {
+func TestSubagentCoordinationPromptsKeepRolesAndChannels(t *testing.T) {
 	f := newFixture(t, 0, func(context.Context, int, map[string]any) any { return textReply("Prompt result.") })
 	root := subagentTestSeed(t, f)
 	for _, scoped := range []bool{false, true} {
@@ -35,9 +35,12 @@ func TestSubagentCoordinationPromptsKeepRolesChannelsAndSpawnSchema(t *testing.T
 			t.Fatalf("identity lost its Host fields: %+v %v", metadata, err)
 		}
 		text := identity[0].Content[0].Text
-		wanted := []string{"Stay responsive to the user", "Don't let ongoing tasks or subagent coordination delay your replies", "Do not ask subagents to poll", "naturally end your Run", "does not abandon the task", "naturally ends or fails"}
+		if !strings.HasPrefix(text, sessionIdentityHeading+" "+record.ID+"\n") {
+			t.Fatalf("identity does not match the heading and session in the shared System prompt: %s", text)
+		}
+		wanted := []string{"Role: root", "Stay responsive to the user", "Proactively delegate", "Use inherit_context", "Never poll, sleep or ask subagents to wait", "end your run", "Reuse subagents through agent_control"}
 		if scoped {
-			wanted = []string{`Your agent name is "资料核查"`, "You are a subagent of Session " + root.id, "You do not spawn or manage further subagents", "passive progress context", "Before substantial work", "2–3 tool-use steps", "alongside your next tool call", "Do not wait for your parent's acknowledgment", "Then naturally end the Run without additional tool calls", "bounded checks necessary for your own work are allowed", "Your Session persists", "A natural Run end alone does not imply business success", "send_message is forbidden", "Earlier identities"}
+			wanted = []string{"Role: subagent", `Name: "资料核查"`, "Parent session: " + root.id, "Work only for your direct parent", "Do not contact the user, call send_message or delegate further", "Before substantial work", "2–3 tool steps", "Include progress with your next tool call", "Text alone may end your run", "without awaiting acknowledgment", "bounded checks", "Then end your run without further calls", "Your parent can resume this session"}
 		}
 		for _, fragment := range wanted {
 			if !strings.Contains(text, fragment) {
@@ -61,34 +64,94 @@ func TestSubagentCoordinationPromptsKeepRolesChannelsAndSpawnSchema(t *testing.T
 			t.Fatalf("same compaction repeated role identity: %+v %v", again, err)
 		}
 	}
-	definition := (spawnAgentTool{runtime: root}).Definition()
-	for _, fragment := range []string{"Only user-facing root Sessions may spawn", "independently actionable work", "Do not ask subagents to poll or keep their Runs alive", "when completed or blocked", "end your own Run rather than polling", "Always provide name in the user's language", "short, stable name", "inherit_context=true", "model and reasoning", "current Computer", "Returns session_id, name and selection"} {
-		if !strings.Contains(definition.Description, fragment) {
-			t.Errorf("spawn description lost %q", fragment)
-		}
-	}
-	wantSchema := map[string]any{"type": "object", "properties": map[string]any{
-		"name":            map[string]any{"type": "string", "maxLength": 100, "description": "A concise role name in the user's language, even when the task is written in another language."},
-		"task":            map[string]any{"type": "string", "minLength": 1},
-		"inherit_context": map[string]any{"type": "boolean"}, "model": map[string]any{"type": "string"},
-		"reasoning":   map[string]any{"type": "object", "properties": map[string]any{"enabled": map[string]any{"type": "boolean"}, "effort": map[string]any{"type": "string"}, "budget_tokens": map[string]any{"type": "integer", "minimum": 0}}, "additionalProperties": false},
-		"computer_id": map[string]any{"type": "string"}}, "required": []string{"task"}, "additionalProperties": false}
-	var gotSchema any
-	if err := json.Unmarshal(definition.Parameters, &gotSchema); err != nil || !bytes.Equal(encode(gotSchema), encode(wantSchema)) {
-		t.Fatalf("prompt iteration changed spawn schema: %s %v", definition.Parameters, err)
-	}
 	for _, prompt := range []string{commonSystemPrompt, webSystemPrompt, imSystemPrompt} {
 		for _, stale := range []string{"they can delegate further", "including those with their own children", "Manage only direct children."} {
 			if strings.Contains(prompt, stale) {
 				t.Errorf("shared System still permits recursion: %q", stale)
 			}
 		}
-		if !strings.Contains(prompt, "Only the user-facing root can spawn subagents or use send_message") {
-			t.Fatal("shared System lost the root-only permission boundary")
+		if strings.Contains(prompt, personaSeparator) {
+			t.Fatal("blank lines in fixed System instructions hide Host metadata")
+		}
+		for _, fragment := range []string{sessionIdentityHeading, "Only the root may spawn subagents or call send_message", "only for your own direct children", "without waking it", "run end or failure reactivates an idle parent", "Check the report for the actual outcome"} {
+			if !strings.Contains(prompt, fragment) {
+				t.Errorf("shared System lost %q", fragment)
+			}
 		}
 	}
-	if !strings.Contains(webSystemPrompt, "outputs replies directly to the user on the web page") || !strings.Contains(imSystemPrompt, "text you output directly is shown only on the web page") || !strings.Contains(imSystemPrompt, "IM observations are passive context") {
+	if !strings.Contains(webSystemPrompt, "The root replies directly on Astral Web") || !strings.Contains(imSystemPrompt, "text you output directly is shown only on the web page") || !strings.Contains(imSystemPrompt, "IM observations are passive context") {
 		t.Fatal("coordination prompt changes altered Web/IM response rules")
+	}
+}
+
+func TestSubagentToolGuidancePreservesSpawnSchema(t *testing.T) {
+	check := func(definition core.ToolDefinition, guidance map[string]string) map[string]any {
+		t.Helper()
+		var params map[string]any
+		if err := json.Unmarshal(definition.Parameters, &params); err != nil {
+			t.Fatal(err)
+		}
+		properties := params["properties"].(map[string]any)
+		for name, fragment := range guidance {
+			field, _ := properties[name].(map[string]any)
+			description, _ := field["description"].(string)
+			if !strings.Contains(description, fragment) {
+				t.Errorf("%s.%s lost %q", definition.Name, name, fragment)
+			}
+			delete(field, "description")
+		}
+		return params
+	}
+	spawn, control := (spawnAgentTool{}).Definition(), (agentControlTool{}).Definition()
+	if !strings.Contains(spawn.Description, "session_id as agent_control.agent_id") || !strings.Contains(control.Description, "{} to list") || !strings.Contains(control.Description, "active fallback model") {
+		t.Fatal("tool descriptions lost how to identify children, inspect them or interpret selection")
+	}
+	gotSchema := check(spawn, map[string]string{
+		"name": "short, stable role name in the user's language", "task": "new instructions from this turn",
+		"inherit_context": "before this tool batch", "computer_id": "current Computer and working directory",
+		"model": "inherit the parent's active model and reasoning", "reasoning": "Requires model",
+	})
+	check(control, map[string]string{
+		"agent_id": "child's session_id", "input": "steers an active run or resumes an idle session",
+		"model": "profile id from GET /v1/models", "reasoning": "pass {} for API defaults",
+		"signal": "delete permanently removes the child and its descendants",
+	})
+	wantSchema := map[string]any{"type": "object", "properties": map[string]any{
+		"name":            map[string]any{"type": "string", "maxLength": 100},
+		"task":            map[string]any{"type": "string", "minLength": 1},
+		"inherit_context": map[string]any{"type": "boolean"}, "model": map[string]any{"type": "string"},
+		"reasoning":   map[string]any{"type": "object", "properties": map[string]any{"enabled": map[string]any{"type": "boolean"}, "effort": map[string]any{"type": "string"}, "budget_tokens": map[string]any{"type": "integer", "minimum": 0}}, "additionalProperties": false},
+		"computer_id": map[string]any{"type": "string"}}, "required": []string{"task"}, "additionalProperties": false}
+	if !bytes.Equal(encode(gotSchema), encode(wantSchema)) {
+		t.Fatalf("prompt iteration changed spawn schema: %s", spawn.Parameters)
+	}
+	spawn.Parameters[0], control.Parameters[0] = '!', '!'
+	if !json.Valid((spawnAgentTool{}).Definition().Parameters) || !json.Valid((agentControlTool{}).Definition().Parameters) {
+		t.Fatal("request-specific changes mutated shared tool parameters")
+	}
+}
+
+func TestSubagentModelResultOmitsOnlyDuplicateTitle(t *testing.T) {
+	view := SubagentView{SessionID: "child", ParentSessionID: "parent", Name: "资料核查", Title: "资料核查", Status: "failed", Error: "retry", Selection: core.ModelSelection{ID: "profile"}}
+	model := `{"session_id":"child","parent_session_id":"parent","name":"资料核查","selection":` + string(encode(view.Selection)) + `,"status":"failed","error":"retry"}`
+	legacy := view
+	legacy.Title = ""
+	deleted := map[string]any{"session_id": "child", "deleted": true}
+	for _, test := range []struct {
+		details any
+		content string
+	}{
+		{view, model}, {legacy, model}, {[]SubagentView{view, legacy}, "[" + model + "," + model + "]"},
+		{[]SubagentView{}, "[]"}, {deleted, string(encode(deleted))},
+	} {
+		wantDetails := encode(test.details)
+		result := subagentToolResult(test.details).Result
+		if !bytes.Equal(result.Details, wantDetails) || !bytes.Equal(encode(test.details), wantDetails) {
+			t.Fatalf("lost original client receipt: %s", result.Details)
+		}
+		if text := result.Content[0].Text; text != test.content {
+			t.Fatalf("unexpected model receipt: %s", text)
+		}
 	}
 }
 
@@ -132,9 +195,10 @@ func TestIdentityRevisionUpgradesExistingRootAndChildOnceWithoutRewritingHistory
 		if err != nil {
 			t.Fatal(err)
 		}
-		metadata := map[string]string{"session_id": id}
+		metadata := map[string]any{"session_id": id}
 		text := "Current Astral Session identity: " + id + ". You are the user-facing root agent."
 		if id == child.SessionID {
+			metadata["revision"] = 2
 			metadata["parent_session_id"] = parent.id
 			text = "Current Astral Session identity: " + id + ". You may manage your own direct subagents."
 		}

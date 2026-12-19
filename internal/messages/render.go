@@ -15,6 +15,14 @@ import (
 	"github.com/oines/astral/internal/filestream"
 )
 
+// WebReplyReminder follows the escaped message body for Web input in a bound chat.
+const WebReplyReminder = `<reminder>
+This message comes from Astral Web. Reply directly here.
+Do not use send_message for this request unless explicitly requested.
+</reminder>`
+
+const IMMissedReplyReminder = "Check the pending IM request. If it needs a reply, respond to that request separately using send_message. Keep Web replies on the Web unless the user explicitly asks you to share them. Ignore this reminder if no IM reply is needed."
+
 // IMReplyReminder describes delivery for optional wakeups and scheduled work.
 const IMReplyReminder = "直接输出的文字只显示在网页，IM 聊天里的用户看不到。向该聊天回复时，请调用 send_message。"
 

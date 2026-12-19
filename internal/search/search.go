@@ -23,10 +23,10 @@ type Service struct {
 }
 
 type Request struct {
-	Query   string   `json:"query"`
-	Domains []string `json:"domains,omitempty"`
-	Recency *int     `json:"recency,omitempty"`
-	Limit   *int     `json:"limit,omitempty"`
+	Query   string   `json:"query" description:"Search terms. A query alone uses provider defaults."`
+	Domains []string `json:"domains,omitempty" description:"Domain names only, without schemes, paths, ports, wildcards or IP addresses."`
+	Recency *int     `json:"recency,omitempty" description:"Past N days. Use a positive integer supported by the provider."`
+	Limit   *int     `json:"limit,omitempty" description:"Requested result count, a positive integer where supported. Omit for the provider default."`
 }
 
 type Result struct {

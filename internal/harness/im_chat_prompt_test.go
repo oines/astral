@@ -210,12 +210,16 @@ func TestHostPromptWordingUpgradeKeepsSelectedVariantAndChat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	auxiliary := "Summarize the following prompt.\n" + webSystemPrompt
+	if prepared, err := core.PrepareRequest(f.ctx, resolved.Model, core.Request{SystemPrompt: auxiliary}); err != nil || prepared.SystemPrompt != auxiliary {
+		t.Fatalf("Host replaced an auxiliary prompt that quoted its instructions: %v", err)
+	}
 	for _, test := range []struct {
 		name, prompt, prefix, chat string
 		tools                      []core.ToolDefinition
 	}{
-		{name: "old IM wording", prompt: hostPromptHeading + "\n" + imPromptHeading + " previous delivery wording." + personaSeparator + messages.ChatContextHeading + "\nconversation-id: \"legacy-chat-A\"", prefix: imSystemPrompt, chat: chatA.ID, tools: []core.ToolDefinition{DefaultMessageTool()}},
-		{name: "old Web wording with persona chat example", prompt: hostPromptHeading + "\nPrevious Web reply instructions." + personaSeparator + persona, prefix: webSystemPrompt},
+		{name: "old IM wording", prompt: legacyHostPromptHeading + "\n" + imPromptHeading + " previous delivery wording." + personaSeparator + messages.ChatContextHeading + "\nconversation-id: \"legacy-chat-A\"", prefix: imSystemPrompt, chat: chatA.ID, tools: []core.ToolDefinition{DefaultMessageTool()}},
+		{name: "old Web wording with persona chat example", prompt: legacyHostPromptHeading + "\nPrevious Web reply instructions." + personaSeparator + persona, prefix: webSystemPrompt},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request := core.Request{SystemPrompt: test.prompt, Tools: test.tools}

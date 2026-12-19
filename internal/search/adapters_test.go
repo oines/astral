@@ -164,7 +164,7 @@ func TestUnsupportedOptionsAndInvalidDomainsFailExplicitly(t *testing.T) {
 	} {
 		spec, _ := adapterByID(test.id)
 		_, err := buildRequest(context.Background(), spec, domain.SearchProvider{BaseURL: "https://search.example.com"}, nil, test.request, searchTime)
-		if err == nil || !strings.Contains(err.Error(), "does not support") {
+		if hint := FilterHint(test.id); hint == "" || err == nil || !strings.Contains(err.Error(), "does not support") || !strings.Contains(err.Error(), hint) {
 			t.Fatalf("%s ignored unsupported options: %v", test.id, err)
 		}
 	}

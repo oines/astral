@@ -82,6 +82,10 @@ func (s *Service) UpdatePending(ctx context.Context, id, inputID string, edit Pe
 			updated = messages.ACP(inputID, *edit.Text, metadata.Sender.Name, metadata.Client, receipt.AcceptedAt, metadata.Files)
 		} else {
 			updated = messages.Web(inputID, *edit.Text, metadata.Sender.Name, receipt.AcceptedAt, metadata.Files)
+			// Preserve the original delivery hint even if a different client edits the queue.
+			if strings.HasSuffix(receipt.Message.Content[0].Text, "\n"+messages.WebReplyReminder) {
+				updated.Content[0].Text += "\n" + messages.WebReplyReminder
+			}
 		}
 		updated.Content = append(updated.Content[:1], receipt.Message.Content[1:]...)
 		message = &updated
@@ -270,7 +274,8 @@ func (s *Service) submit(ctx context.Context, id string, input InputRequest, acp
 			}
 		}
 	}
-	receipt, err = r.accept(ctx, core.Input{ID: input.ID, Digest: hash, Message: message}, core.InputKind(input.Mode))
+	_, scoped := persistence.CurrentSessionScope(ctx)
+	receipt, err = r.acceptInput(ctx, core.Input{ID: input.ID, Digest: hash, Message: message}, core.InputKind(input.Mode), acp == nil && !scoped)
 	if err == nil {
 		r.maybeGenerateSessionTitle(input.Text)
 		resume = true
@@ -599,6 +604,10 @@ func (r *runtime) wakeObservation(ctx context.Context, inputID string, trigger c
 	return status, err
 }
 func (r *runtime) accept(ctx context.Context, input core.Input, kind core.InputKind) (InputReceipt, error) {
+	return r.acceptInput(ctx, input, kind, false)
+}
+
+func (r *runtime) acceptInput(ctx context.Context, input core.Input, kind core.InputKind, fromWeb bool) (InputReceipt, error) {
 	var record domain.Session
 	if err := r.service.Store.Get(ctx, "sessions", r.id, &record); err != nil {
 		return InputReceipt{}, err
@@ -611,6 +620,10 @@ func (r *runtime) accept(ctx context.Context, input core.Input, kind core.InputK
 	}
 	if err := r.service.agentAvailable(ctx, record.AgentID); err != nil {
 		return InputReceipt{}, err
+	}
+	// Use the binding at acceptance, after any unlocked attachment preparation.
+	if fromWeb && record.BindingID != "" {
+		input.Message.Content[0].Text += "\n" + messages.WebReplyReminder
 	}
 	var receipt core.InputReceipt
 	var err error

@@ -1,11 +1,13 @@
 package gateway
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/httpcontract"
+	"github.com/oines/astral/internal/search"
 )
 
 type Capability struct {
@@ -47,12 +49,25 @@ type capabilitySpec struct {
 
 var capabilitySpecs = []capabilitySpec{
 	{
-		id: "mcp", description: "List and call remote MCP tools mounted on this Session's delegation root.",
+		id: "mcp", description: "List and call mounted MCP tools from scripts.",
 		notes: []string{
-			"Calls use the current root Session's active ACP mount. The root and its delegated Sessions share the same tools and call limit.",
-			"Send only a discovered tool name and its JSON arguments. The Host owns the remote URL and headers. Calls stop when the ACP lease or the command credential ends.",
+			`GET /v1/mcp/tools lists the mounted tool names and input schemas. POST /v1/mcp/tools/{name}/call with {"arguments": {...}} using the exact listed name. The Host supplies the remote URL and headers.`,
+			"The root and its subagents share the active ACP mount and call limit. Calls stop when the mount or command credential expires. If a remote action has an uncertain outcome, verify its effects before repeating it.",
 		},
-		examples: []CapabilityExample{{Description: "List this Session's remote MCP tools and their input schema.", Method: "GET", Path: "/v1/mcp/tools"}},
+		examples: []CapabilityExample{
+			{Description: "List this Session's remote MCP tools and their input schemas.", Method: "GET", Path: "/v1/mcp/tools"},
+			{Description: "Replace {name} with the listed tool name and adapt arguments to its schema.", Method: "POST", Path: "/v1/mcp/tools/{name}/call", Body: MCPToolCall{Arguments: json.RawMessage(`{"text":"hello"}`)}},
+		},
+	},
+	{
+		id: "web-search", description: "Search the web with this Bot's configured provider and process untruncated summaries in code.",
+		notes: []string{
+			"POST /v1/web-search performs one search. Only query is required. Omit optional filters for provider defaults. Unsupported filters return an error.",
+			"Results are an array in provider order. Each summary contains the provider's available text, which can be empty. Filter or save the results locally before returning selected passages to the model.",
+		},
+		examples: []CapabilityExample{
+			{Description: "Search using the provider's defaults.", Method: "POST", Path: "/v1/web-search", Body: search.Request{Query: "Go release notes"}},
+		},
 	},
 	{
 		id: "models", description: "List the currently available model profiles and their reasoning choices for delegated work.",
@@ -215,7 +230,7 @@ func capabilityFor(method, path string) string {
 			return "sessions"
 		}
 		return "history"
-	case "mcp", "models", "skills", "schedules", "wake-endpoints":
+	case "mcp", "models", "skills", "schedules", "wake-endpoints", "web-search":
 		return family
 	}
 	if path == "/hooks/{id}" {

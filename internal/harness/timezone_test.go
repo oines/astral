@@ -197,4 +197,15 @@ func TestGlobalTimezoneChangeDoesNotRebuildFrozenNetworkRetry(t *testing.T) {
 	if len(payloads) != 3 || !strings.Contains(payloads[2], "America/New_York") {
 		t.Fatal("the next new request did not receive the updated timezone snapshot")
 	}
+	for _, i := range []int{0, 2} {
+		var request map[string]any
+		if err := json.Unmarshal([]byte(payloads[i]), &request); err != nil {
+			t.Fatal(err)
+		}
+		clocks := wireMessagesStartingWith(request, "<current_time>")
+		if len(clocks) != 1+i/2 || !strings.HasSuffix(clocks[0], "Z</current_time>") ||
+			i == 2 && strings.HasSuffix(clocks[1], "Z</current_time>") {
+			t.Fatalf("time updates did not follow frozen retry and fresh activation: %v", clocks)
+		}
+	}
 }

@@ -77,7 +77,7 @@ func TestComposerModelAndReasoningSelectionPropagatesOnlyToDelegatedTree(t *test
 	queuedWire.Store("")
 	f := newFixture(t, 0, func(_ context.Context, _ int, request map[string]any) any {
 		raw := string(encode(request))
-		if strings.Contains(raw, "You are a subagent of Session") && strings.Contains(raw, "QUEUED_TREE_MODEL_MARKER") {
+		if strings.Contains(raw, "Role: subagent") && strings.Contains(raw, "QUEUED_TREE_MODEL_MARKER") {
 			model, _ := request["model"].(string)
 			reasoning, _ := request["reasoning_effort"].(string)
 			queuedWire.Store(model + "|" + reasoning)
@@ -178,7 +178,7 @@ func TestComposerModelSelectionPreservesFrozenChildAttemptAndChangesNextRequest(
 	var childCalls atomic.Int32
 	second := make(chan string, 1)
 	f := newFixture(t, 1, func(ctx context.Context, _ int, request map[string]any) any {
-		if strings.Contains(string(encode(request)), "You are a subagent of Session") {
+		if strings.Contains(string(encode(request)), "Role: subagent") {
 			if childCalls.Add(1) == 1 {
 				close(entered)
 				select {
@@ -330,7 +330,7 @@ func TestSubagentCompactionBypassesTreeLockAndKeepsFrozenSummaryModel(t *testing
 			return textReply("Retained compacted task details.")
 		}
 		raw := string(encode(request))
-		if strings.Contains(raw, "You are a subagent of Session") && strings.Contains(raw, "AFTER_COMPACT_MODEL_SELECTION") {
+		if strings.Contains(raw, "Role: subagent") && strings.Contains(raw, "AFTER_COMPACT_MODEL_SELECTION") {
 			model, _ := request["model"].(string)
 			reasoning, _ := request["reasoning_effort"].(string)
 			nextGeneration.Store(model + "|" + reasoning)

@@ -7523,18 +7523,22 @@
       "astral_internal_search_Request": {
         "properties": {
           "domains": {
+            "description": "Domain names only, without schemes, paths, ports, wildcards or IP addresses.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "limit": {
+            "description": "Requested result count, a positive integer where supported. Omit for the provider default.",
             "type": "integer"
           },
           "query": {
+            "description": "Search terms. A query alone uses provider defaults.",
             "type": "string"
           },
           "recency": {
+            "description": "Past N days. Use a positive integer supported by the provider.",
             "type": "integer"
           }
         },
@@ -21757,6 +21761,54 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/astral_internal_domain_WakeEndpoint"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "command": []
+          }
+        ],
+        "tags": [
+          "Agent Gateway"
+        ]
+      }
+    },
+    "/v1/web-search": {
+      "post": {
+        "operationId": "agentWebSearch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/astral_internal_search_Request"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/astral_internal_search_Result"
+                  },
+                  "type": "array"
                 }
               }
             },

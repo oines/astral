@@ -63,9 +63,14 @@ func TestIMMissedDirectReplyAddsOneReminderAndDoesNotLoop(t *testing.T) {
 			}
 			count := 0
 			for _, message := range view.Request.Messages {
+				for _, part := range message.Content {
+					if strings.Contains(part.Text, messages.WebReplyReminder) {
+						t.Fatal("an IM request acquired a Web reminder")
+					}
+				}
 				if message.ContextKind == imReplyReminderKind {
 					count++
-					if message.Role != core.RoleUser || len(message.Content) != 1 || message.Content[0].Text != imMissedReplyReminder {
+					if message.Role != core.RoleUser || len(message.Content) != 1 || message.Content[0].Text != messages.IMMissedReplyReminder {
 						t.Fatalf("invalid reminder: %+v", message)
 					}
 				}
@@ -175,7 +180,7 @@ func TestIMReplyReminderPendingReceiptRecoversOnceAndStoppedDoesNotResume(t *tes
 			if err := f.store.SaveMaintenance(f.ctx, imReplyWatchKind, f.session.ID, "pending", watch); err != nil {
 				t.Fatal(err)
 			}
-			message := core.User(imMissedReplyReminder)
+			message := core.User(messages.IMMissedReplyReminder)
 			message.ContextKind = imReplyReminderKind
 			message.Metadata = encode(messages.Metadata{Source: imReplyReminderKind, DeliveryID: watch.ReminderID, ConversationID: chat.ID})
 			if _, err := r.core.Load().Steer(f.ctx, core.Input{ID: watch.ReminderID, Message: message}); err != nil {
@@ -255,7 +260,7 @@ func TestIMReplyInspectionUsesOnlySmallDurableFacts(t *testing.T) {
 	f.mu.Lock()
 	request := string(f.requests[len(f.requests)-1])
 	f.mu.Unlock()
-	if !strings.Contains(request, "只显示在网页") {
+	if !strings.Contains(request, messages.IMMissedReplyReminder) {
 		t.Fatal("the actual request did not receive the follow-up reminder")
 	}
 }

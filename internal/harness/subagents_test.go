@@ -185,7 +185,7 @@ func TestSubagentControlReusesSessionAndStopsWithoutNewIMContext(t *testing.T) {
 	entered := make(chan struct{})
 	var childCalls atomic.Int32
 	f := newFixture(t, 0, func(ctx context.Context, _ int, request map[string]any) any {
-		if strings.Contains(string(encode(request)), "You are a subagent of Session") && childCalls.Add(1) == 1 {
+		if strings.Contains(string(encode(request)), "Role: subagent") && childCalls.Add(1) == 1 {
 			close(entered)
 			<-ctx.Done()
 			return nil
@@ -271,7 +271,7 @@ func TestStopCancelsSubagentSpawnWaitingForTreeLock(t *testing.T) {
 	var releaseOnce sync.Once
 	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
 	f := newFixture(t, 0, func(ctx context.Context, _ int, request map[string]any) any {
-		if strings.Contains(string(encode(request)), "You are a subagent of Session") {
+		if strings.Contains(string(encode(request)), "Role: subagent") {
 			close(entered)
 			select {
 			case <-release:
@@ -337,7 +337,7 @@ func TestSubagentProgressIsPassiveAndNaturalEndWakesWithFinalReport(t *testing.T
 	var rootSawFinal atomic.Bool
 	f := newFixture(t, 1, func(ctx context.Context, _ int, request map[string]any) any {
 		raw := string(encode(request))
-		if strings.Contains(raw, "You are a subagent of Session") {
+		if strings.Contains(raw, "Role: subagent") {
 			if childCalls.Add(1) == 1 {
 				response := toolReply("inspect", "exec_command", map[string]any{"cmd": testshell.CWD(), "login": false}).(map[string]any)
 				response["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["content"] = "PROGRESS_REPORT_MARKER"
@@ -352,7 +352,7 @@ func TestSubagentProgressIsPassiveAndNaturalEndWakesWithFinalReport(t *testing.T
 			}
 		}
 		rootCalls.Add(1)
-		if strings.Contains(raw, "naturally ended Run") {
+		if strings.Contains(raw, "ended run") {
 			rootSawFinal.Store(strings.Contains(raw, "FINAL_REPORT_MARKER"))
 		}
 		return textReply("Root reviewed the evidence.")
@@ -549,7 +549,7 @@ func TestSubagentCompletionIncludesPendingFinalReportExactlyOnce(t *testing.T) {
 			}
 		} else {
 			raw := string(encode(request["messages"]))
-			if strings.Contains(raw, "naturally ended Run") {
+			if strings.Contains(raw, "ended run") {
 				for i := 0; i < 70; i++ {
 					marker := fmt.Sprintf("REPORT_%03d_END", i)
 					if count := strings.Count(raw, marker); count != 1 {

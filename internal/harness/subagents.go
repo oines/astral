@@ -63,16 +63,21 @@ type SubagentView struct {
 
 type spawnAgentTool struct{ runtime *runtime }
 
+var spawnAgentToolParams = encode(map[string]any{"type": "object", "properties": map[string]any{
+	"name":            map[string]any{"type": "string", "maxLength": 100, "description": "Always give a short, stable role name in the user's language."},
+	"task":            map[string]any{"type": "string", "minLength": 1, "description": "Give the task, constraints and expected result. Include any new instructions from this turn."},
+	"inherit_context": map[string]any{"type": "boolean", "description": "Defaults to false. Set true to copy history up to the message before this tool batch. The assistant message issuing these calls and all results from this batch are excluded."},
+	"model":           map[string]any{"type": "string", "description": "Omit model and reasoning to inherit the parent's active model and reasoning. To override, use a profile id from GET /v1/models. current_model.id identifies the upstream model."},
+	"reasoning":       subagentReasoningSchema(),
+	"computer_id":     map[string]any{"type": "string", "description": "Defaults to the current Computer and working directory. A different Computer starts in its own default directory."},
+}, "required": []string{"task"}, "additionalProperties": false})
+
 func (t spawnAgentTool) Definition() core.ToolDefinition {
-	return core.ToolDefinition{Name: "spawn_agent", Version: "astral-2", Description: "Create a persistent direct subagent and start it asynchronously. Only user-facing root Sessions may spawn subagents; subagents cannot spawn further agents. Assign independently actionable work. Always provide name in the user's language. Choose a short, stable name that describes the subagent's role. Put the first instruction in task. Delegate long-running or parallel work, or delegate unfinished work with inherit_context=true. Inherited history uses a shared Rollout fork; otherwise start fresh. Both use this Session's current Computer by default. Omit model and reasoning to inherit the parent's latest complete selection. Explicit model uses that profile's defaults unless reasoning is supplied. Read the models capability of the Computer API for available profile IDs and legal reasoning values. Do not ask subagents to poll or keep their Runs alive while waiting for you, other agents, or future decisions. Subagents output meaningful progress updates directly; the system automatically delivers their output to the direct parent. They naturally end their Runs when completed or blocked. Natural Run end or failure automatically wakes you. Continue useful work yourself, or end your own Run rather than polling for subagents. Reuse persistent Sessions through agent_control. Returns session_id, name and selection.",
-		Parameters: encode(map[string]any{"type": "object", "properties": map[string]any{
-			"name":            map[string]any{"type": "string", "maxLength": 100, "description": "A concise role name in the user's language, even when the task is written in another language."},
-			"task":            map[string]any{"type": "string", "minLength": 1},
-			"inherit_context": map[string]any{"type": "boolean"},
-			"model":           map[string]any{"type": "string"},
-			"reasoning":       subagentReasoningSchema(),
-			"computer_id":     map[string]any{"type": "string"}},
-			"required": []string{"task"}, "additionalProperties": false})}
+	return core.ToolDefinition{
+		Name: "spawn_agent", Version: "astral-2",
+		Description: "Start a persistent subagent asynchronously. A queued result confirms creation. Use the returned session_id as agent_control.agent_id for follow-ups.",
+		Parameters:  slices.Clone(spawnAgentToolParams),
+	}
 }
 func (t spawnAgentTool) Execute(ctx context.Context, inv core.Invocation, _ func(core.ToolProgress)) (core.ToolExecution, error) {
 	var input SpawnAgentInput
@@ -83,23 +88,29 @@ func (t spawnAgentTool) Execute(ctx context.Context, inv core.Invocation, _ func
 	if err != nil {
 		return core.ToolExecution{}, notExecuted("subagent_creation", err)
 	}
-	return resultJSON(result), nil
+	return subagentToolResult(result), nil
 }
 
 type agentControlTool struct{ runtime *runtime }
 
+var agentControlToolParams = encode(map[string]any{"type": "object", "properties": map[string]any{
+	"agent_id":  map[string]any{"type": "string", "description": "Use the child's session_id from spawn_agent or its report."},
+	"input":     map[string]any{"type": "string", "minLength": 1, "description": "Send a new instruction. It steers an active run or resumes an idle session."},
+	"model":     map[string]any{"type": "string", "minLength": 1, "description": "Omit to keep this child's selection. A profile id from GET /v1/models changes only this child, before any new input. Changing it alone starts no work. Requests already in flight keep their original model."},
+	"reasoning": subagentReasoningSchema(),
+	"signal":    map[string]any{"type": "string", "enum": []string{"stop", "delete"}, "description": "stop interrupts the current run and preserves history. delete permanently removes the child and its descendants. Use either signal with agent_id alone."},
+}, "additionalProperties": false})
+
 func (t agentControlTool) Definition() core.ToolDefinition {
-	return core.ToolDefinition{Name: "agent_control", Version: "astral-2", Description: "Manage only your direct persistent subagents. Empty arguments list them; agent_id queries one (use its session_id). input submits a new instruction, steering an active Run or starting an idle Session. model optionally replaces only this child's complete selection, not its descendants; reasoning requires model. Omitted reasoning uses the selected profile's defaults; an empty object uses API defaults. Read the models capability of the Computer API for available profile IDs and legal reasoning values. Selection alone never starts work; with input it is saved before that instruction. Frozen requests retain their original selection. signal=stop stops its current Run and preserves history; signal=delete permanently deletes it and all descendants, including independent Rollouts. Signals cannot be combined with input or selection. Query without polling to wait: natural Run end triggers you automatically.",
-		Parameters: encode(map[string]any{"type": "object", "properties": map[string]any{
-			"agent_id":  map[string]any{"type": "string"},
-			"input":     map[string]any{"type": "string", "minLength": 1},
-			"model":     map[string]any{"type": "string", "minLength": 1},
-			"reasoning": subagentReasoningSchema(),
-			"signal":    map[string]any{"type": "string", "enum": []string{"stop", "delete"}}}, "additionalProperties": false})}
+	return core.ToolDefinition{
+		Name: "agent_control", Version: "astral-2",
+		Description: "To continue work, pass agent_id and input. Pass agent_id alone to inspect one direct child, or {} to list them. The returned selection is the saved configuration and may differ from the active fallback model.",
+		Parameters:  slices.Clone(agentControlToolParams),
+	}
 }
 
 func subagentReasoningSchema() map[string]any {
-	return map[string]any{"type": "object", "properties": map[string]any{
+	return map[string]any{"type": "object", "description": "Requires model. Use a reasoning_controls option from GET /v1/models when available. Omit for the profile defaults or pass {} for API defaults.", "properties": map[string]any{
 		"enabled":       map[string]any{"type": "boolean"},
 		"effort":        map[string]any{"type": "string"},
 		"budget_tokens": map[string]any{"type": "integer", "minimum": 0},
@@ -115,7 +126,28 @@ func (t agentControlTool) Execute(ctx context.Context, inv core.Invocation, _ fu
 	if err != nil {
 		return core.ToolExecution{}, notExecuted("subagent_control", err)
 	}
-	return resultJSON(result), nil
+	return subagentToolResult(result), nil
+}
+
+func subagentToolResult(result any) core.ToolExecution {
+	// Shadow the legacy title alias only in model content. Keep the original
+	// client receipt intact, even for old sessions with an empty title.
+	type modelView struct {
+		*SubagentView
+		Title *string `json:"title,omitempty"`
+	}
+	switch v := result.(type) {
+	case SubagentView:
+		return resultJSONWithDetails(modelView{SubagentView: &v}, result)
+	case []SubagentView:
+		content := make([]modelView, len(v))
+		for i := range content {
+			content[i].SubagentView = &v[i]
+		}
+		return resultJSONWithDetails(content, result)
+	default:
+		return resultJSON(result) // deletion receipt
+	}
 }
 
 func (s *Service) subagentRecord(ctx context.Context, parent, id string) (domain.Session, error) {
@@ -424,38 +456,19 @@ func (s *Service) controlSubagent(ctx context.Context, parent, execution string,
 	return s.subagentView(ctx, record)
 }
 
-const identityRevision = 2
+const identityRevision = 3
 
-const rootCoordinationInstructions = `Stay responsive to the user. Don't let ongoing tasks or subagent coordination delay your replies.
+const rootCoordinationInstructions = `Stay responsive to the user. Proactively delegate long, independent or parallel work at any stage. Give each subagent an actionable task. Use inherit_context to hand over work in progress.
 
-Delegate actionable work that subagents can advance independently. Do not ask subagents to poll or stay alive waiting for you or other agents.
+Continue your own useful work. When none remains, end your run and let completion notifications bring you back. Never poll, sleep or ask subagents to wait just to keep a run alive. Reuse subagents through agent_control.`
 
-After delegating, continue useful independent work. If nothing useful remains, naturally end your Run instead of polling subagent status or sleeping to wait. Ending your Run does not abandon the task: the system will automatically reactivate you when a direct subagent's Run naturally ends or fails. Reuse its persistent Session through agent_control when needed.`
+const subagentCoordinationInstructions = `Work only for your direct parent. Your output goes to them automatically. Do not contact the user, call send_message or delegate further.
 
-const subagentCoordinationInstructions = `You are a persistent subagent working exclusively for your direct parent Session. You do not spawn or manage further subagents. Output progress updates, findings and results directly; the system automatically delivers your output to your direct parent as passive progress context. The system automatically notifies your parent when your Run naturally ends or fails.
+Before substantial work, briefly state your approach. Report meaningful findings, milestones, blockers and changes of plan as you go, roughly every 2–3 tool steps when useful. Include progress with your next tool call if work remains. Text alone may end your run.
 
-PROACTIVE PROGRESS REPORTING
-- Keep your parent informed without being asked.
-- Before substantial work, briefly state your approach and immediate next step, preferably alongside the first tool call.
-- During multi-step work, proactively report meaningful discoveries, completed milestones, blockers, unexpected results, and changes of approach. Aim to report after roughly 2–3 tool-use steps when there is useful new information; avoid empty updates.
-- Briefly explain what you learned or accomplished and what comes next.
-- When more work remains, include progress text alongside your next tool call so the Run can continue. A reply containing only text and no tool calls may naturally end the Run.
-- Do not wait for your parent's acknowledgment.
+Continue without awaiting acknowledgment. You may wait for your own operations and run bounded checks. Never poll or sleep just to stay active.
 
-DO WORK OR YIELD
-- Never keep your Run alive solely to wait for your parent, another agent, an external decision, further instructions, or an unresolved dependency.
-- Do not use repeated status queries, sleep commands, or polling loops merely to stay active until someone else acts.
-- Continue any useful independent work.
-- If further progress requires external action or information, report what is done, what is blocking you, and what is needed next. Then naturally end the Run without additional tool calls.
-- Normal waiting for an actively executing command and bounded checks necessary for your own work are allowed.
-- Your Session persists after the Run ends. Your direct parent will be notified and can resume you through agent_control.
-
-COMPLETION
-- When finished, provide a concise final report with outcomes, evidence or artifacts, and unresolved issues, then naturally end the Run.
-- Clearly distinguish completed work from blocked or yielded work. A natural Run end alone does not imply business success.
-- Output messages directly; the system automatically delivers your output to your direct parent, never to the user. Do not delegate work to further subagents.
-
-Principle: Do useful work, report meaningful progress, and yield when blocked. Never wait for work.`
+When finished, report results, evidence and unresolved issues. If blocked, state what you completed, what prevents progress and what you need. Then end your run without further calls. Your parent can resume this session.`
 
 type identityMetadata struct {
 	SessionID    string `json:"session_id"`
@@ -483,9 +496,11 @@ func (r *runtime) identityContext(ctx context.Context, boundary core.ContextBoun
 		}
 	}
 	metadata := identityMetadata{SessionID: r.id, ParentID: record.SubagentParentID, CompactionID: boundary.CompactionID, Revision: identityRevision}
-	text := fmt.Sprintf("Current Astral Session identity: %s. You are the user-facing root agent. Reply to the user and coordinate your direct subagents.\n\n%s", r.id, rootCoordinationInstructions)
+	text := sessionIdentityHeading + " " + r.id
 	if record.SubagentParentID != "" {
-		text = fmt.Sprintf("Current Astral Session identity: %s. Your agent name is %s. You are a subagent of Session %s. Output progress updates, findings, blockers and results directly; the system automatically delivers your output only to your direct parent. send_message is forbidden for every subagent. Earlier identities in inherited history or copied System text belong to earlier Sessions.\n\n%s", r.id, string(encode(record.Title)), record.SubagentParentID, subagentCoordinationInstructions)
+		text += "\nRole: subagent\nName: " + string(encode(record.Title)) + "\nParent session: " + record.SubagentParentID + "\n\n" + subagentCoordinationInstructions
+	} else {
+		text += "\nRole: root\n\n" + rootCoordinationInstructions
 	}
 	return []core.Message{{Role: core.RoleUser, ContextKind: identityKind, Metadata: encode(metadata), Content: core.Text(text)}}, nil
 }
@@ -982,14 +997,8 @@ func (s *Service) deliverSubagentEntryLocked(ctx context.Context, child domain.S
 	defer parent.mu.Unlock()
 	inputID := "subagent_report_" + child.ID + "_" + entry.ID
 	metadata := map[string]string{"source": "subagent", "child_session_id": child.ID, "message_id": entry.ID, "run_id": entry.RunID}
-	message := core.User(fmt.Sprintf("Subagent %s (%s) reports:\n%s", child.ID, child.Title, text))
-	message.ContextKind = subagentUpdateKind
-	message.Metadata = encode(metadata)
 	if terminal {
 		inputID = "subagent_run_end_" + child.ID + "_" + entry.RunID
-		message = core.User(fmt.Sprintf("Subagent %s (%s) naturally ended Run %s. Review its reports and decide what to do next. This is a runtime event; no business task outcome has been classified.", child.ID, child.Title, entry.RunID))
-		message.ContextKind = subagentUpdateKind
-		message.Metadata = encode(metadata)
 	}
 	// Deduplicate the source fact before rendering in the current display zone.
 	// An accepted message remains byte-identical after timezone changes or replay.
@@ -1000,8 +1009,19 @@ func (s *Service) deliverSubagentEntryLocked(ctx context.Context, child domain.S
 	receipt, lookupErr := parent.core.Load().LookupInput(ctx, inputID)
 	if lookupErr == nil {
 		// Earlier development builds hashed the untimestamped rendered message.
-		if receipt.Digest != hash && receipt.Digest != digest(message) {
-			return domain.Conflict("subagent event input ID was already used for different content")
+		if receipt.Digest != hash {
+			var legacy string
+			if terminal {
+				legacy = fmt.Sprintf("Subagent %s (%s) naturally ended Run %s. Review its reports and decide what to do next. This is a runtime event; no business task outcome has been classified.", child.ID, child.Title, entry.RunID)
+			} else {
+				legacy = fmt.Sprintf("Subagent %s (%s) reports:\n%s", child.ID, child.Title, text)
+			}
+			message := core.User(legacy)
+			message.ContextKind = subagentUpdateKind
+			message.Metadata = encode(metadata)
+			if receipt.Digest != digest(message) {
+				return domain.Conflict("subagent event input ID was already used for different content")
+			}
 		}
 		// Acceptance and Continue are separate durable boundaries. A retry after a
 		// crash must still reconcile activation for this terminal event.
@@ -1029,15 +1049,18 @@ func (s *Service) deliverSubagentEntryLocked(ctx context.Context, child domain.S
 		return err
 	}
 	at := entry.Time.In(location).Format(time.RFC3339Nano)
+	var body string
 	if failed {
-		message.Content = core.Text(fmt.Sprintf("Subagent %s (%s) failed Run %s at %s.\nError: %s\nReview the error and its reports, then decide what to do next. This is a runtime failure; no business task outcome has been classified.", child.ID, child.Title, entry.RunID, at, entry.Run.Error))
+		body = fmt.Sprintf("Subagent %q (%s) failed run %s at %s.\n\nError: %s", child.Title, child.ID, entry.RunID, at, entry.Run.Error)
 		metadata["run_status"] = entry.Run.Status
 		metadata["run_error"] = entry.Run.Error
 	} else if natural {
-		message.Content = core.Text(fmt.Sprintf("Subagent %s (%s) naturally ended Run %s at %s. Review its reports and decide what to do next. This is a runtime event; no business task outcome has been classified.", child.ID, child.Title, entry.RunID, at))
+		body = fmt.Sprintf("Subagent %q (%s) ended run %s at %s.", child.Title, child.ID, entry.RunID, at)
 	} else {
-		message.Content = core.Text(fmt.Sprintf("Subagent %s (%s) reports [%s]:\n%s", child.ID, child.Title, at, text))
+		body = fmt.Sprintf("Subagent %q (%s) reports [%s]\n%s", child.Title, child.ID, at, text)
 	}
+	message := core.User(body)
+	message.ContextKind = subagentUpdateKind
 	metadata["event_time"] = entry.Time.UTC().Format(time.RFC3339Nano)
 	message.Metadata = encode(metadata)
 	input := core.Input{ID: inputID, Digest: hash, Message: message}

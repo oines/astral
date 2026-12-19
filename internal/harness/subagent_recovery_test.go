@@ -35,7 +35,7 @@ func subagentRecoveryReceipt(t *testing.T, f *fixture, sessionID, inputID string
 func TestSubagentInitialAdmissionResumesAfterStartedAcknowledgementCrash(t *testing.T) {
 	var childCalls atomic.Int32
 	f := newFixture(t, 0, func(_ context.Context, _ int, request map[string]any) any {
-		if strings.Contains(string(encode(request)), "You are a subagent of Session") {
+		if strings.Contains(string(encode(request)), "Role: subagent") {
 			childCalls.Add(1)
 		}
 		return textReply("Recovered initial result.")
@@ -107,7 +107,7 @@ func TestSubagentInitialAdmissionResumesAfterStartedAcknowledgementCrash(t *test
 func TestSubagentControlAdmissionResumesFromActivationJournalExactlyOnce(t *testing.T) {
 	var childCalls atomic.Int32
 	f := newFixture(t, 0, func(_ context.Context, _ int, request map[string]any) any {
-		if strings.Contains(string(encode(request)), "You are a subagent of Session") {
+		if strings.Contains(string(encode(request)), "Role: subagent") {
 			childCalls.Add(1)
 		}
 		return textReply("Recovered control result.")
@@ -373,7 +373,7 @@ func TestSubagentSharedForkRecoveryRestoresSavedModelBeforeInitialRun(t *testing
 	var actualModel atomic.Value
 	actualModel.Store("")
 	f := newFixture(t, 0, func(_ context.Context, _ int, request map[string]any) any {
-		if strings.Contains(string(encode(request)), "You are a subagent of Session") {
+		if strings.Contains(string(encode(request)), "Role: subagent") {
 			childCalls.Add(1)
 			actualModel.Store(request["model"].(string))
 		}

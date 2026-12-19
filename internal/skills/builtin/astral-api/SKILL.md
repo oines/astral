@@ -1,6 +1,6 @@
 ---
 name: astral-api
-description: Use the Astral Computer API for scheduled tasks, event hooks, session management, shared skills, chat and platform operations, files, and runtime information. Use when the task needs an Astral API operation or the user asks how to call one.
+description: Use the Astral Computer API for programmatic web search, mounted MCP tools, schedules, event hooks, sessions, shared skills, chats, files and runtime information.
 ---
 
 # Astral Computer API
@@ -37,6 +37,8 @@ In PowerShell, pass `@{ Authorization = "Bearer $env:ASTRAL_API_TOKEN" }` to `In
 
 | Task | Capability and guidance |
 | --- | --- |
+| Filter web results in code or read untruncated search summaries | `web-search`. Send a JSON object with `query` to `POST /v1/web-search`. Optional filters are `domains`, `recency` (days) and `limit`. Process the returned array locally and print only the evidence you need. |
+| Call a mounted MCP tool from a script | `mcp`. Use the exact name and schema from `GET /v1/mcp/tools`. Submit `{"arguments": {...}}` to `POST /v1/mcp/tools/{name}/call`. |
 | Schedule a one-time or recurring prompt, or wake a session when a local process emits an event | `schedules` or `wake-endpoints`. Read [Schedules and hooks](references/schedules-and-hooks.md). |
 | Find earlier decisions, task results, or messages in Astral sessions | `history`. Use the `session-history` skill when available. |
 | Rename, archive, or restore an existing session | `sessions`. Resolve the exact ID from the history catalog. The endpoint applies to this Bot's unbound root sessions. Use `agent_control` for supported actions on direct subagents. |

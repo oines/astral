@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 
 	core "github.com/oines/astral-core"
@@ -58,7 +59,7 @@ func (r *runtime) messageToolFor(ctx context.Context, record domain.Session) (co
 func (r *runtime) syncBindingConfig(ctx context.Context, record domain.Session) error {
 	definition, err := r.messageToolFor(ctx, record)
 	prompt := r.compactionPromptFor(record)
-	if err != nil || jsonEqual(definition, r.messageTool) && prompt == r.compactionPrompt {
+	if err != nil || reflect.DeepEqual(definition, r.messageTool) && prompt == r.compactionPrompt {
 		return err
 	}
 	if err = r.closeCoreForReopen(ctx, true); err != nil {
