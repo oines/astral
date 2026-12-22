@@ -22,8 +22,11 @@ function componentProps(type: string, props: Props): Props {
   if (!Object.hasOwn(catalog, type)) return props
   const filtered: Record<string, unknown> = {}
   const names: string[] = catalog[type as keyof typeof catalog]
-  for (const name of names) if (props[name] !== undefined) filtered[name] = props[name]
-  for (const key of ['style', 'aria-label', 'onClick', 'onInput']) if (props[key] !== undefined) filtered[key] = props[key]
+  for (const name of names) if (Object.hasOwn(props, name)) filtered[name] = props[name]
+  for (const key of Object.keys(props)) {
+    if (key === 'style' || key === 'aria-label' || key === 'aria-pressed' || key === 'tabIndex' ||
+      (type === 'Button' && key === 'type') || /^on[A-Z]/.test(key)) filtered[key] = props[key]
+  }
   return filtered
 }
 
@@ -39,7 +42,7 @@ export function renderTree(children: readonly LiveChild[], options: RenderOption
     characters -= length
     if (remaining < 0 || characters < 0) throw new RangeError('Too many rendered items')
   }
-  function unit(node: LiveNode): VNodeChild {
+  function unit(node: LiveNode, inForm: boolean): VNodeChild {
     const tag = node.type
     const p = componentProps(tag, node.props)
     switch (tag) {
@@ -52,24 +55,25 @@ export function renderTree(children: readonly LiveChild[], options: RenderOption
       case 'Table': return table(p, reserve)
       case 'Chart': return chart(p, reserve)
       default: {
-        const content = node.children.map(render)
-        return controls.has(tag) ? control(tag, p, content, reserve) : layout(tag, p, content)
+        if (tag === 'form' && inForm) throw new TypeError('Nested forms are not supported')
+        const content = node.children.map(child => render(child, inForm || tag === 'form'))
+        return controls.has(tag) ? control(tag, p, content, reserve, inForm) : layout(tag, p, content)
       }
     }
   }
   function unavailable(reason: string) {
     return h('span', { class: 'live-unavailable' }, [options.fallback?.(reason) ?? '—'])
   }
-  function render(node: LiveChild): VNodeChild {
+  function render(node: LiveChild, inForm: boolean): VNodeChild {
     if (typeof node === 'string') return node
     let result: VNodeChild
     try {
-      result = node.type === '#unavailable' ? unavailable(text(node.props.reason)) : unit(node)
+      result = node.type === '#unavailable' ? unavailable(text(node.props.reason)) : unit(node, inForm)
     } catch (error) {
       if (!(error instanceof DisplayError)) throw error
       result = unavailable(error.message)
     }
     return node.key !== undefined && isVNode(result) ? cloneVNode(result, { key: node.key }) : result
   }
-  return h('div', { class: 'astral-live' }, children.map(render))
+  return h('div', { class: 'astral-live' }, children.map(child => render(child, false)))
 }

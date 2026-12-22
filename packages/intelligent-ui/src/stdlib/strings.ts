@@ -1,4 +1,5 @@
 import { collection, invoke, isCallable, maxItems, maxString, native, number, reject, scalar, unsupported, type Context, type Value } from '../runtime/values'
+import { format, formatter } from './format'
 
 // One quantified atom at most. No lookaround, quantified groups, alternation,
 // backreferences or dynamic flags that change parsing. Bound search work even
@@ -74,6 +75,7 @@ function replace(s: string, pattern: string | RegExp, replacement: Value, all: b
 }
 
 export function stringMethod(s: string, name: string, args: Value[], ctx: Context): Value {
+  if (name === 'localeCompare') return format(formatter('Collator', [args[1], args[2]], ctx), 'compare', [s, args[0]], ctx)
   ctx.text(s)
   const [arg, end] = args
   const pos = (v: Value) => v === undefined ? undefined : number(v, ctx)
@@ -87,7 +89,6 @@ export function stringMethod(s: string, name: string, args: Value[], ctx: Contex
       return s[name](asString(arg, ctx), pos(end))
     case 'concat': return ctx.text(s.concat(...args.map(v => asString(v, ctx))))
     case 'normalize': return ctx.text(s.normalize(arg === undefined ? undefined : asString(arg, ctx)))
-    case 'localeCompare': return s.localeCompare(asString(arg, ctx), end === undefined ? undefined : asString(end, ctx))
     case 'repeat': {
       const n = Math.trunc(number(arg, ctx)) || 0
       if (n < 0 || n > maxString || n * s.length > maxString) reject()

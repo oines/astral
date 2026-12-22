@@ -1,7 +1,8 @@
 import { h, type VNodeChild } from 'vue'
 import type { LiveNode, RenderImage } from '../ir'
+import { events } from './events'
 import { motion } from './motion'
-import { color, DisplayError, finite, handler, record, text, type Props } from './values'
+import { color, DisplayError, finite, record, text, type Props } from './values'
 
 // Only inert shapes and local paint servers. No foreignObject, use, filters,
 // style strings, external references or DOM event values. The restricted
@@ -17,8 +18,6 @@ const kebab = new Set('fontWeight fontStyle fontFamily strokeWidth strokeLinecap
 const idPattern = /^[a-zA-Z_][a-zA-Z0-9_.-]{0,79}$/
 const fragment = /^url\(#([a-zA-Z_][a-zA-Z0-9_.-]{0,79})\)$/
 const numericList = /^[\d.,+\- eE]+$/
-const pointerEvents = ['onMouseEnter', 'onMouseLeave', 'onMouseOver', 'onMouseOut', 'onMouseDown', 'onMouseMove', 'onMouseUp',
-  'onPointerEnter', 'onPointerLeave', 'onPointerDown', 'onPointerMove', 'onPointerUp', 'onPointerCancel'] as const
 const styleKeys = ['width', 'height', 'color', 'fill', 'stroke', 'opacity', 'cursor', ...kebab]
 
 function attr(name: string, value: unknown, scope: string, inDefinition: boolean) {
@@ -49,42 +48,6 @@ function attr(name: string, value: unknown, scope: string, inDefinition: boolean
   if ((name === 'transform' || name === 'gradientTransform') && v.length <= 512 &&
     /^(?:(?:matrix|translate|scale|rotate|skewX|skewY)\([\d.,+\- eE]+\)[, ]*)+$/.test(v.trim())) return v
   if (name === 'aria-label') return v
-}
-
-function point(ev: MouseEvent) {
-  const el = ev.currentTarget as SVGElement
-  const root = el?.ownerSVGElement ?? (el as SVGSVGElement)
-  const matrix = root?.getScreenCTM?.()
-  if (!matrix) return
-  const { x, y } = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(matrix.inverse())
-  if (Number.isFinite(x) && Number.isFinite(y)) return { x, y }
-}
-
-function drawEvents(props: Props, attrs: Record<string, unknown>) {
-  const click = handler(props.onClick)
-  if (click) {
-    attrs.role = 'button'
-    attrs.tabindex = 0
-    attrs.onClick = (ev: MouseEvent) => { ev.stopPropagation(); click(point(ev)) }
-    attrs.onKeydown = (ev: KeyboardEvent) => {
-      if (ev.key !== 'Enter' && ev.key !== ' ') return
-      ev.preventDefault()
-      ev.stopPropagation()
-      click()
-    }
-  }
-  for (const name of pointerEvents) {
-    const event = handler(props[name])
-    if (!event) continue
-    attrs['on' + name[2] + name.slice(3).toLowerCase()] = (ev: PointerEvent) => {
-      const el = ev.currentTarget as SVGElement
-      if (name === 'onPointerDown' && props.onPointerMove && !el.hasPointerCapture(ev.pointerId)) el.setPointerCapture(ev.pointerId)
-      const position = point(ev)
-      if (position) event(position)
-    }
-  }
-  if (props.onPointerUp) attrs.onPointercancel ??= attrs.onPointerup
-  if (props.onPointerMove && props.onPointerDown) attrs.class = 'live-drag'
 }
 
 function cssLength(value: unknown) {
@@ -122,7 +85,7 @@ export function draw(node: LiveNode, scope: string, image: RenderImage | undefin
     const src = text(props.href ?? props.xlinkHref ?? props.src)
     return image?.(src, text(props.alt ?? props['aria-label']), undefined, attrs) ?? null
   }
-  if (interactive && !inDefinition) drawEvents(props, attrs)
+  if (!inDefinition && (interactive || props.tabIndex === 0)) Object.assign(attrs, events(props, 'svg'))
   if (type === 'svg') {
     const width = pixels(attrs.width), height = pixels(attrs.height)
     if (!attrs.viewBox && width && height) attrs.viewBox = '0 0 ' + width + ' ' + height

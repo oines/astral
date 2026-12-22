@@ -1,7 +1,14 @@
 import { collection, key, number, read, record, reject, scalar, unsupported, type Context, type Value } from '../runtime/values'
 
-export type Formatter = Intl.DateTimeFormat | Intl.NumberFormat
-type Kind = 'NumberFormat' | 'DateTimeFormat' | 'toLocaleString' | 'toLocaleDateString' | 'toLocaleTimeString'
+export const intlKinds = ['NumberFormat', 'DateTimeFormat', 'Collator', 'RelativeTimeFormat'] as const
+type IntlKind = typeof intlKinds[number]
+export type Formatter = InstanceType<(typeof Intl)[IntlKind]>
+type DateMethod = 'toLocaleString' | 'toLocaleDateString' | 'toLocaleTimeString'
+interface Factory {
+  new (locales: string | string[] | undefined, opts: Record<string, Value>): Formatter
+  supportedLocalesOf(locales: string | string[], opts: Record<string, Value>): string[]
+}
+const constructors: Record<IntlKind, Factory> = Intl
 
 // Never pass model objects to Intl. Read own data properties into a fresh
 // record so native locale handling cannot invoke getters or coercion hooks.
@@ -34,7 +41,7 @@ function options(input: Value, ctx: Context) {
 
 // A Date's three locale methods have different defaults from DateTimeFormat.
 // Set them explicitly so we can reuse the formatter across rows of one chart.
-function dateDefaults(kind: Kind, opts: Record<string, Value>) {
+function dateDefaults(kind: DateMethod, opts: Record<string, Value>) {
   const date = kind !== 'toLocaleTimeString'
   const time = kind !== 'toLocaleDateString'
   if ((!time && 'timeStyle' in opts) || (!date && 'dateStyle' in opts)) reject()
@@ -48,7 +55,7 @@ function dateDefaults(kind: Kind, opts: Record<string, Value>) {
 // One small cache per render/event. No rendered values or locale preferences
 // survive through a global LRU, and distinct ICU constructors are bounded.
 const cache = new WeakMap<Context, Map<string, Formatter>>()
-export function formatter(kind: Kind, args: Value[], ctx: Context): Formatter {
+export function formatter(kind: IntlKind | DateMethod, args: Value[], ctx: Context): Formatter {
   ctx.step(32)
   const lang = locales(args[0], ctx)
   const opts = options(args[1], ctx)
@@ -58,11 +65,12 @@ export function formatter(kind: Kind, args: Value[], ctx: Context): Formatter {
   const known = existing.get(id)
   if (known) return known
   if (existing.size >= 16) reject()
-  if (kind !== 'DateTimeFormat' && kind !== 'NumberFormat') dateDefaults(kind, opts)
+  if (kind === 'toLocaleString' || kind === 'toLocaleDateString' || kind === 'toLocaleTimeString') {
+    dateDefaults(kind, opts)
+    kind = 'DateTimeFormat'
+  }
   try {
-    const instance = kind === 'NumberFormat'
-      ? new Intl.NumberFormat(lang, opts)
-      : new Intl.DateTimeFormat(lang, opts)
+    const instance = new constructors[kind](lang, opts)
     existing.set(id, instance)
     return instance
   } catch (error) {
@@ -71,13 +79,11 @@ export function formatter(kind: Kind, args: Value[], ctx: Context): Formatter {
   }
 }
 
-export function supported(kind: 'NumberFormat' | 'DateTimeFormat' | 'canonical', args: Value[], ctx: Context) {
+export function supported(kind: IntlKind | 'canonical', args: Value[], ctx: Context) {
   ctx.step(512)
   const lang = locales(args[0], ctx)
-  let values: string[]
-  if (kind === 'canonical') values = Intl.getCanonicalLocales(lang)
-  else if (kind === 'NumberFormat') values = Intl.NumberFormat.supportedLocalesOf(lang ?? [], options(args[1], ctx))
-  else values = Intl.DateTimeFormat.supportedLocalesOf(lang ?? [], options(args[1], ctx))
+  const values = kind === 'canonical' ? Intl.getCanonicalLocales(lang)
+    : constructors[kind].supportedLocalesOf(lang ?? [], options(args[1], ctx))
   return collection(values.map(s => ctx.text(s)))
 }
 
@@ -85,25 +91,48 @@ function numericInput(value: Value, ctx: Context): number | Intl.StringNumericLi
   // Let Intl handle long decimal strings without losing integer precision.
   if (typeof value === 'string') {
     if (value.length > 512) reject()
-    if (/^[+-]?\d+(?:\.\d+)?$/.test(value)) return ctx.text(value) as Intl.StringNumericLiteral
+    const decimal = value.trim()
+    if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(decimal)) {
+      ctx.text(value)
+      return decimal as Intl.StringNumericLiteral
+    }
   }
   return number(value, ctx)
 }
 
-function parts(values: { type: string; value: string; source?: string }[], ctx: Context) {
+function parts(values: { type: string; value: string; source?: string; unit?: string }[], ctx: Context) {
   ctx.items(values.length)
   return collection(values.map(part => {
     const type = ctx.text(part.type), value = ctx.text(part.value)
+    if (part.unit) return collection({ type, value, unit: ctx.text(part.unit) })
     return collection(part.source ? { type, value, source: ctx.text(part.source) } : { type, value })
   }))
 }
 
 export function format(f: Formatter, name: string, args: Value[], ctx: Context): Value {
+  // A sort performs many comparisons. Charge both strings on each call,
+  // including when the bound comparator is reused by a later event.
+  if (f instanceof Intl.Collator && name === 'compare') {
+    ctx.step(4)
+    return f.compare(ctx.text(String(scalar(args[0]))), ctx.text(String(scalar(args[1]))))
+  }
   ctx.step(48)
   if (name === 'resolvedOptions') {
     const result = { ...f.resolvedOptions() }
     for (const field of Object.values(result)) if (typeof field === 'string') ctx.text(field)
     return collection(result)
+  }
+  if (f instanceof Intl.Collator) return unsupported('Intl.Collator.' + name)
+  if (f instanceof Intl.RelativeTimeFormat) {
+    if (name !== 'format' && name !== 'formatToParts') return unsupported('Intl.RelativeTimeFormat.' + name)
+    const n = number(args[0], ctx)
+    const unit = shortString(args[1], ctx) as Intl.RelativeTimeFormatUnit
+    try {
+      return name === 'format' ? ctx.text(f.format(n, unit)) : parts(f.formatToParts(n, unit), ctx)
+    } catch (error) {
+      if (error instanceof RangeError) return unsupported('Intl.RelativeTimeFormat.' + name)
+      throw error
+    }
   }
   if (f instanceof Intl.NumberFormat) {
     const n = numericInput(args[0], ctx)

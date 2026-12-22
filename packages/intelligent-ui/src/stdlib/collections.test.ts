@@ -25,9 +25,32 @@ describe('array operations', () => {
     expect(call(globals.Array, 'from', arrayLike, native(([item, i]) => [item, i])))
       .toEqual([['A', 0], [undefined, 1], ['B', 2]])
     expect(call(globals.Array, 'from', 'a🌍b')).toEqual(['a', '🌍', 'b'])
-    expect(construct(globals.Array, [2], context())).toEqual([undefined, undefined])
+    expect(construct(globals.Array, [2], context())).toStrictEqual(new Array(2))
     expect(call(globals.Array, 'of', 2)).toEqual([2])
     expect(invoke(property(globals.Array, 'isArray', context()), [[]], context())).toBe(true)
+  })
+
+  it('skips holes in callbacks while retaining actual undefined elements', () => {
+    const empty = invoke(globals.Array, [3], context())
+    const partial = call(empty, 'fill', undefined, 1, 2)
+    const visits = vi.fn(([_, i]) => i)
+    const index = native(visits)
+    const mapped = call(partial, 'map', index)
+    expect(visits).toHaveBeenCalledTimes(1)
+    expect(call(globals.Object, 'keys', mapped)).toEqual(['1'])
+    expect(call(partial, 'filter', native(() => true))).toStrictEqual([undefined])
+    expect(call(mapped, 'reduce', native(([a, x]) => Number(a) + Number(x)), 40)).toBe(41)
+    expect(call(empty, 'every', native(() => false))).toBe(true)
+    expect(call(empty, 'indexOf', undefined)).toBe(-1)
+    expect(call(empty, 'includes', undefined)).toBe(true)
+    expect(call(globals.JSON, 'stringify', mapped)).toBe('[null,1,null]')
+    expect(call([partial, 1], 'flat')).toStrictEqual([undefined, 1])
+    expect(call(globals.Object, 'keys', call([0], 'concat', mapped))).toEqual(['0', '2'])
+    expect(call(globals.Array, 'from', empty, index)).toEqual([0, 1, 2])
+    for (const op of ['values', 'toReversed', 'toSorted', 'toSpliced']) {
+      expect(call(empty, op)).toStrictEqual([undefined, undefined, undefined])
+    }
+    expect(call(empty, 'entries')).toStrictEqual([[0, undefined], [1, undefined], [2, undefined]])
   })
 
   it('flattens only the requested levels and passes callback arguments in order', () => {
@@ -78,7 +101,35 @@ describe('opaque Map and Set handles', () => {
     expect(call(globals.Object, 'groupBy', [1, 2, 3], even)).toEqual({ true: [2], false: [1, 3] })
   })
 
-  it('never exposes handles as serializable objects or allows mutating methods', () => {
+  it('supports local counting, chained updates and clearing without exposing the host containers', () => {
+    const node = Parser.parseExpressionAt(`(() => {
+      const counts = new Map()
+      for (const id of ['a', 'b', 'a']) counts.set(id, (counts.get(id) ?? 0) + 1)
+      const selected = new Set().add('a').add('b')
+      const removed = selected.delete('b')
+      const total = counts.set('b', 2).get('a') + counts.get('b')
+      counts.clear()
+      return [total, counts.size, removed, [...selected]]
+    })()`, 0, { ecmaVersion: 2022 }) as unknown as Expression
+    expect(evaluate(node, new Map(), context())).toEqual([4, 0, true, ['a']])
+  })
+
+  it('bounds growth and charges callbacks that repeatedly remove and reinsert a key', () => {
+    const ctx = context()
+    const set = construct(globals.Set, [Array.from({ length: maxItems }, (_, i) => i)], ctx)
+    expect(method(set, 'add', [0], ctx)).toBe(set)
+    expect(() => method(set, 'add', [maxItems], ctx)).toThrow()
+    const limited = context()
+    const map = construct(globals.Map, [[['x', 1]]], limited)
+    limited.step(99970)
+    const reinsert = native(([value, key], current) => {
+      method(map, 'delete', [key], current)
+      method(map, 'set', [key, value], current)
+    })
+    expect(() => method(map, 'forEach', [reinsert], limited)).toThrow('limit')
+  })
+
+  it('never exposes handles as serializable objects or allows cross-context mutations', () => {
     const map = construct(globals.Map, [], context())
     const set = construct(globals.Set, [], context())
     for (const handle of [map, set]) {
@@ -95,6 +146,22 @@ describe('opaque Map and Set handles', () => {
 })
 
 describe('collection and JSON bounds', () => {
+  it('merges only own data in argument order, keeping the target unchanged', () => {
+    const target = Object.freeze({ a: 1, b: 2 })
+    const partial = call(construct(globals.Array, [2], context()), 'fill', 'item', 1)
+    const result = call(globals.Object, 'assign', target, false, null, undefined, 'X', partial, { a: 42 })
+    expect(result).toEqual({ a: 42, b: 2, 0: 'X', 1: 'item' })
+    expect(Object.getPrototypeOf(result)).toBeNull()
+    expect(target).toEqual({ a: 1, b: 2 })
+    const getter = vi.fn()
+    const unsafe = Object.defineProperty({}, 'x', { enumerable: true, get: getter })
+    expect(() => call(globals.Object, 'assign', {}, unsafe)).toThrow()
+    expect(getter).not.toHaveBeenCalled()
+    expect(() => call(globals.Object, 'assign', null, { a: 1 })).toThrow()
+    expect(() => call(globals.Object, 'assign', {}, JSON.parse('{"__proto__":1}'))).toThrow()
+    expect(() => call(globals.Object, 'assign', {}, 'x'.repeat(maxItems), { extra: true })).toThrow()
+  })
+
   it('round-trips nested JSON, handling empty arrays, undefined and escaping', () => {
     const value = { title: 'one\n"two"', list: [undefined, 42, [], {}, { x: null }], omit: undefined }
     for (const space of [undefined, 2, '\t']) {

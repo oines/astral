@@ -1,35 +1,39 @@
 import type { Expression, Pattern, Statement, FunctionDeclaration, FunctionExpression, ArrowFunctionExpression } from 'estree-jsx'
 import { iterate } from '../stdlib/collections'
 import { evaluate } from './index'
-import { collection, key, native, read, record, reject, type Context, type Scope, type Value } from './values'
+import { checkState, collection, key, native, read, record, reject, type Context, type Scope, type Value } from './values'
 
-// A closure can read its captured locals. Only variables created in this
-// evaluation may be assigned, never a previous render or a host scope.
+// Nested callbacks can share local variables within one action/effect.
+// A captured render scope and all host bindings remain read-only.
 export class Locals implements Scope {
   private readonly values = new Map<string, Value>()
   private mutable?: Set<string>
-  private builders?: Set<string>
-  constructor(readonly parent: Scope, readonly owner: Context) {}
+  private readonly lifetime?: object
+  constructor(readonly parent: Scope, readonly owner: Context) {
+    this.lifetime = owner.action?.owner
+  }
   has(name: string): boolean { return this.values.has(name) || this.parent.has(name) }
   get(name: string): Value { return this.values.has(name) ? this.values.get(name) : this.parent.get(name) }
   declare(name: string, v: Value, mutable = false) {
     this.values.set(name, v)
     if (mutable) (this.mutable ??= new Set()).add(name)
   }
-  // Only a locally created list can be used as a scratch buffer. Publish
-  // a bounded copy after each edit, leaving captured state arrays untouched.
-  scratch(name: string) { (this.builders ??= new Set()).add(name) }
+  // Publish bounded copies of local collections. Never mutate aliases to
+  // incoming data, captured state, props or builtin objects in place.
   builder(name: string, ctx: Context): Locals | undefined {
-    if (this.owner !== ctx) return
-    if (this.values.has(name)) return this.builders?.has(name) ? this : undefined
+    if (this.owner !== ctx && (!this.lifetime || this.lifetime !== ctx.action?.owner)) return
+    if (this.values.has(name)) return this
     if (this.parent instanceof Locals) return this.parent.builder(name, ctx)
   }
-  assign(name: string, v: Value, ctx: Context): void {
-    if (this.owner !== ctx) reject()
-    if (!this.values.has(name) && this.parent instanceof Locals) return this.parent.assign(name, v, ctx)
-    if (!this.mutable?.has(name)) reject()
-    this.builders?.delete(name)
-    this.values.set(name, v)
+  assign(name: string, v: Value, ctx: Context, edit = false): void {
+    const local = this.builder(name, ctx)
+    if (!local || (!edit && !local.mutable?.has(name))) reject()
+    if (local.owner !== ctx) {
+      checkState(v, ctx)
+      const old = local.values.get(name)
+      ctx.undo(() => { local.values.set(name, old) })
+    }
+    local.values.set(name, v)
   }
   iteration() {
     this.owner.items(this.values.size)
@@ -87,8 +91,8 @@ export function callable(node: Fn, scope: Scope) {
     const env = new Locals(scope, ctx)
     if (node.type === 'FunctionExpression' && node.id) env.declare(node.id.name, fn)
     for (const [i, param] of node.params.entries()) {
-      if (param.type === 'RestElement') bind(param.argument, collection(args.slice(i)), env, ctx)
-      else bind(param, args[i], env, ctx)
+      if (param.type === 'RestElement') bind(param.argument, collection(args.slice(i)), env, ctx, true)
+      else bind(param, args[i], env, ctx, true)
     }
     if (node.body.type !== 'BlockStatement') return evaluate(node.body, env, ctx)
     const result = statements(node.body.body, env, ctx)
@@ -127,7 +131,6 @@ function statement(node: Statement, env: Locals, ctx: Context): Exit | undefined
         if (node.kind !== 'let' && node.kind !== 'const') reject()
         for (const decl of node.declarations) {
           bind(decl.id, decl.init ? evaluate(decl.init, env, ctx) : undefined, env, ctx, node.kind === 'let')
-          if (decl.id.type === 'Identifier' && decl.init && Array.isArray(env.get(decl.id.name))) env.scratch(decl.id.name)
         }
         return
       case 'ReturnStatement': return { type: 'return', value: node.argument ? evaluate(node.argument, env, ctx) : undefined }

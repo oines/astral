@@ -1,10 +1,11 @@
 import * as collections from '../stdlib/collections'
+import { timers } from './effects'
 import * as international from '../stdlib/international'
 import { Pattern, regexp, statics, string, stringMethod } from '../stdlib/strings'
 import { invoke, native, number, read, reject, scalar, unsupported, type Context, type Value } from './values'
 
 const builtins: Record<string, Value> = {
-  ...collections.globals, ...international.globals,
+  ...collections.globals, ...international.globals, ...timers,
   undefined, NaN, Infinity, String: string, RegExp: regexp,
   Boolean: native(([v]) => Boolean(v)),
   isFinite: native(([v], ctx) => Number.isFinite(number(v, ctx))),

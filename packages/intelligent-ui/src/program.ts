@@ -1,7 +1,8 @@
 import type { Expression, JSXElement, JSXFragment } from 'estree-jsx'
 import { tagName, type UIProgram } from './compiler'
-import type { LiveChild } from './ir'
-import { checkState, createContext, evaluate, invoke, isCallable, type Context, type Scope, type Value } from './runtime'
+import type { LiveChild, LiveEvent } from './ir'
+import { checkState, createContext, evaluate, invoke, isCallable, native, type Context, type Scope, type Value } from './runtime'
+import { Effects, type Owner } from './runtime/effects'
 import { Hooks } from './runtime/hooks'
 import { Locals, statements } from './runtime/statements'
 import { key, read, record, reject, UnsupportedOperation } from './runtime/values'
@@ -78,7 +79,7 @@ function attributes(node: JSXElement, scope: Scope, ctx: Context, attrs: Attribu
   for (const attr of node.openingElement.attributes) {
     if (attr.type === 'JSXSpreadAttribute') {
       const source = evaluate(attr.argument, scope, ctx)
-      if (source == null) continue
+      if (source == null || typeof source === 'boolean') continue
       if (!record(source)) reject()
       for (const name of Object.keys(source)) set(name, read(source, name))
       continue
@@ -99,22 +100,76 @@ export class Program {
   private document!: UIProgram
   private count = 0
 
-  constructor(private readonly invalidate: (failed: boolean) => void) {}
+  private effects?: Effects
+  private visible = false
+  private disposed = false
 
-  private dispatch(fn: Value, input: Value) {
-    const ctx = createContext(reject)
+  constructor(private readonly invalidate: (failed: boolean) => void, private readonly observe?: () => void) {}
+
+  private timeline() {
+    if (!this.effects) {
+      this.effects = new Effects((fn, owner) => this.perform(fn, owner), this.observe)
+      this.effects.show(this.visible)
+    }
+    return this.effects
+  }
+
+  commit() {
+    const effects = this.hooks.effects
+    if (effects) this.timeline().update(effects)
+  }
+
+  show(visible: boolean) {
+    this.visible = visible
+    this.effects?.show(visible)
+  }
+
+  dispose() {
+    if (this.disposed) return
+    this.disposed = true
+    this.effects?.dispose()
+  }
+
+  private dispatch(fn: Value, component: string, [input, actions, bounds]: Parameters<LiveEvent>) {
+    if (this.disposed) return false
     try {
-      this.hooks.eventUpdate(ctx, () => {
+      return this.perform(ctx => {
         if (input !== undefined) checkState(input, ctx)
+        if (actions && record(input)) {
+          const currentTarget = record(input.currentTarget) ? { ...input.currentTarget } : {}
+          if (bounds) currentTarget.getBoundingClientRect = native(() => bounds ? bounds() : reject())
+          input = {
+            ...input, currentTarget,
+            preventDefault: native(() => actions ? actions.preventDefault() : reject()),
+            stopPropagation: native(() => actions ? actions.stopPropagation() : reject()),
+          }
+        }
         invoke(fn, [input], ctx)
-      }, () => {
+      }, { kind: 'event', component })
+    } finally {
+      // A scheduled closure can retain ordinary input data but never an
+      // event, element or capability to read geometry after dispatch.
+      actions = bounds = undefined
+    }
+  }
+
+  private perform(fn: (ctx: Context) => void, owner: Owner) {
+    const ctx = createContext(reject)
+    const effects = this.timeline()
+    ctx.action = effects.action(ctx, owner)
+    try {
+      this.hooks.eventUpdate(ctx, () => fn(ctx), () => {
+        if (this.disposed) return
         this.env = undefined
         this.invalidate(false)
       })
+      ctx.finish(true)
+      effects.committed(this.hooks.mounted)
       return true
     } catch {
+      ctx.finish(false)
       this.env = undefined
-      this.invalidate(true)
+      if (!this.disposed) this.invalidate(true)
       return false
     }
   }
@@ -196,7 +251,8 @@ export class Program {
     for (const name of Object.keys(props)) {
       const value = props[name]
       if (/^on[A-Z]/.test(name)) {
-        if (isCallable(value)) props[name] = (input?: unknown) => this.dispatch(value, input)
+        const component = this.hooks.componentID
+        if (isCallable(value)) props[name] = (...args: Parameters<LiveEvent>) => this.dispatch(value, component, args)
         else delete props[name]
       } else if (name === 'src' || name === 'href' || name === 'xlinkHref') {
         if (typeof value !== 'string' || !this.document.urls.has(value)) delete props[name]

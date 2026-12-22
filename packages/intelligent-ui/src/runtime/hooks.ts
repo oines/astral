@@ -1,19 +1,38 @@
-import { checkState, invoke, isCallable, native, reject, type Context, type Value } from './values'
+import { checkState, invoke, isCallable, native, Ref, reject, type Context, type Value } from './values'
+import type { Effect } from './effects'
 
 type State = { kind: 'state' | 'reducer'; value: Value; setter: Value; reducer?: Value }
 type Memo = { kind: 'memo' | 'callback'; value: Value; deps?: Value[] }
-type Slot = State | Memo
+type Slot = State | Memo | Ref | Effect
 type Frame = { id: string; next: number; list?: Map<string, number> }
+
+function unchanged(deps: Value[], previous?: Value[]) {
+  if (deps.length !== previous?.length) return false
+  for (let i = 0; i < deps.length; i++) if (!Object.is(deps[i], previous[i])) return false
+  return true
+}
 
 // The hook order belongs to a single mounted component. An append reuses
 // completed sibling trees. A full render visits the live instances again
 // and releases slots of children that have actually disappeared.
 export class Hooks {
+  private timed = false
+  get effects() {
+    if (!this.timed) return
+    const result = new Set<Effect>()
+    for (const slot of this.slots.values()) if (slot.kind === 'effect') result.add(slot)
+    if (result.size > 16) reject()
+    return result
+  }
+
   private slots = new Map<string, Slot>()
   private previous?: Map<string, Slot>
   private readonly tags = new WeakMap<object, number>()
   private tagID = 0
   private components = 0
+  private instances?: Set<string>
+  get mounted() { return this.instances }
+  get componentID() { return this.current.id }
   private current: Frame = { id: '', next: 0 }
   private rendering?: Context
   private event?: { ctx: Context; before: Map<State, Value> }
@@ -21,7 +40,18 @@ export class Hooks {
   readonly bindings = new Map<string, Value>()
 
   constructor(private readonly isOutput: (value: Value) => boolean) {
+    const effect = native((args, ctx) => this.memo('effect', args, ctx))
     const react = {
+      useEffect: effect,
+      useLayoutEffect: effect,
+      useRef: native(([initial], ctx) => {
+        const id = this.next(ctx)
+        const old = this.previous?.get(id)
+        if (old && !(old instanceof Ref)) reject()
+        const ref = old ?? new Ref(initial, ctx)
+        this.slots.set(id, ref)
+        return ref
+      }),
       useState: native((args, ctx) => this.state('state', args, ctx)),
       useReducer: native((args, ctx) => this.state('reducer', args, ctx)),
       useMemo: native((args, ctx) => this.memo('memo', args, ctx)),
@@ -32,7 +62,9 @@ export class Hooks {
   }
 
   render<T>(ctx: Context, fresh: boolean, fn: () => T): T {
+    const instances = this.instances
     if (fresh) {
+      this.instances = undefined
       this.current = { id: '', next: 0 }
       this.previous = this.slots
       this.slots = new Map()
@@ -41,6 +73,7 @@ export class Hooks {
     try {
       return fn()
     } catch (error) {
+      this.instances = instances
       if (this.previous) this.slots = this.previous
       throw error
     } finally {
@@ -51,6 +84,7 @@ export class Hooks {
 
   eventUpdate(ctx: Context, callback: () => void, commit: () => void) {
     const committed = this.slots
+    const instances = this.instances
     const before = new Map<State, Value>()
     this.event = { ctx, before }
     try {
@@ -58,6 +92,7 @@ export class Hooks {
       if (before.size) commit()
     } catch (error) {
       this.slots = committed
+      this.instances = instances
       for (const [slot, value] of before) slot.value = value
       throw error
     } finally {
@@ -76,6 +111,8 @@ export class Hooks {
     list.set(site, index + 1)
     const id = parent.id + '/' + site + ':' + index
     if (id.length > 2048) reject()
+    this.instances ??= new Set()
+    this.instances.add(id)
     this.current = { id, next: 0 }
     try { return fn() }
     finally { this.current = parent }
@@ -116,15 +153,20 @@ export class Hooks {
     return [slot.value, slot.setter]
   }
 
-  private memo(kind: Memo['kind'], [fn, deps]: Value[], ctx: Context) {
+  private memo(kind: Memo['kind'] | 'effect', [fn, deps]: Value[], ctx: Context) {
     if (!isCallable(fn) || (deps !== undefined && !Array.isArray(deps))) reject()
     const id = this.next(ctx)
     const old = this.previous?.get(id)
     if (old && old.kind !== kind) reject()
     if (deps) ctx.items(deps.length)
-    if (old && 'deps' in old && deps && deps.length === old.deps?.length && deps.every((d, i) => Object.is(d, old.deps![i]))) {
+    if (old && 'deps' in old && deps && unchanged(deps, old.deps)) {
       this.slots.set(id, old)
-      return old.value
+      return old.kind === 'effect' ? undefined : old.value
+    }
+    if (kind === 'effect') {
+      this.timed = true
+      this.slots.set(id, { kind, fn, deps })
+      return
     }
     // Component output carries state and event handlers. Its descendants
     // must participate in every state render even when memo inputs match.

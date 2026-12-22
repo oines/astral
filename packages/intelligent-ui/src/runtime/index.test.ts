@@ -102,9 +102,9 @@ describe('Live JSX boundaries', () => {
   it.each([
     'Array.from({ length: 1e9 })', 'Array.from({ length: -1 })', 'Array(10 ** 80)',
     '"abc".repeat(1e8)', '"".padEnd(1e9)', 'Array(4000).join("x".repeat(4000))',
-    'Array(3000).map(() => Array(3000).map(x => x))',
-    'Array(40).reduce(a => [a, a], [])', '(f => f(f))(f => f(f))',
-    'Array(200).map(() => "text".repeat(10000))', 'Array(4096).fill("x".repeat(4096))',
+    'Array(3000).fill(0).map(() => Array(3000).fill(0).map(x => x))',
+    'Array(40).fill(0).reduce(a => [a, a], [])', '(f => f(f))(f => f(f))',
+    'Array(200).fill(0).map(() => "text".repeat(10000))', 'Array(4096).fill("x".repeat(4096))',
   ])('stops excessive expansion in %s', source => {
     expect(() => value(source)).toThrow()
   })
@@ -120,4 +120,17 @@ describe('Live JSX boundaries', () => {
     for (const invalid of [value('() => 1'), new Date(), Infinity, NaN, cyclic, ['x'.repeat(65537)]])
       expect(() => checkState(invalid)).toThrow()
   })
+})
+
+describe('edits to local copies', () => {
+  it('keeps holes distinct from undefined, and allows assigning arguments', () => {
+    expect(value('[,undefined,2].map(x => 1).filter(Boolean)')).toEqual([1, 1])
+    expect(value('((n) => { n += 2; return n })(3)')).toBe(5)
+    expect(value('((xs) => { xs.reverse(); return xs[0] })([1,2])')).toBe(2)
+    expect(value('(() => { let xs = []; xs = [2]; xs.push(3); return xs })()')).toEqual([2, 3])
+  })
+
+  it.each(['a[50000]=1', 'a.constructor=2', 'a.__proto__=1', 'a[-1]=123', 'a[0] = window.location'])(
+    'rejects invalid writes %s', cmd => expect(() => value('(() => { const a = []; ' + cmd + ' })()')).toThrow(),
+  )
 })

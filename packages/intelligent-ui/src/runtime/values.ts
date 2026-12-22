@@ -1,4 +1,5 @@
 import type { JSXElement, JSXFragment } from 'estree-jsx'
+import type { Effects } from './effects'
 
 export type Value = unknown
 export type Scope = Pick<ReadonlyMap<string, Value>, 'has' | 'get'>
@@ -29,11 +30,23 @@ const maxNodes = 16384
 const maxText = 262144
 const maxDepth = 32
 export class Context {
+  action?: ReturnType<Effects['action']>
+  private journal?: (() => void)[]
   private steps = 100000
   private characters = 524288
   private depth = 0
 
   constructor(readonly jsx: JSX) {}
+
+  undo(fn: () => void) {
+    (this.journal ??= []).push(fn)
+  }
+  finish(committed: boolean) {
+    if (!committed && this.journal) {
+      for (let i = this.journal.length - 1; i >= 0; i--) this.journal[i]!()
+    }
+    this.journal = this.action = undefined
+  }
 
   step(n = 1) {
     if ((this.steps -= n) < 0) exhausted()
@@ -108,7 +121,23 @@ export function record(value: Value): value is Record<string, Value> {
   return prototype === null || prototype === Object.prototype
 }
 
+export class Ref {
+  readonly kind = 'ref'
+  constructor(public current: Value, ctx: Context) {
+    checkState(current, ctx)
+  }
+
+  set(value: Value, ctx: Context) {
+    if (!ctx.action) reject()
+    checkState(value, ctx)
+    const old = this.current
+    ctx.undo(() => { this.current = old })
+    this.current = value
+  }
+}
+
 export function read(value: Value, name: string): Value {
+  if (value instanceof Ref && name === 'current') return value.current
   if (Array.isArray(value) || typeof value === 'string') {
     if (name === 'length') return value.length
     if (!/^(0|[1-9]\d*)$/.test(name)) reject()

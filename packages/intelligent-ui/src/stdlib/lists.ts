@@ -3,12 +3,14 @@ import {
   type Context, type Value,
 } from '../runtime/values'
 
-// Runtime arrays are dense and have no overridden methods or accessors.
+// Runtime arrays have no overridden methods or accessors.
 // For external data, never call its iterator, species constructor, getters or methods.
 export function listItems(list: Value[], ctx: Context): Value[] {
   ctx.items(list.length)
   if (isCollection(list)) return list
-  return Array.from({ length: list.length }, (_, i) => read(list, String(i)))
+  const copy = new Array<Value>(list.length)
+  for (let i = 0; i < list.length; i++) if (Object.hasOwn(list, i)) copy[i] = read(list, String(i))
+  return copy
 }
 
 function optionalNumber(value: Value, ctx: Context) {
@@ -19,7 +21,7 @@ function append(out: Value[], value: Value, depth: number, ctx: Context) {
   if (depth > 0 && Array.isArray(value)) {
     ctx.enter()
     try {
-      for (const child of listItems(value, ctx)) append(out, child, depth - 1, ctx)
+      listItems(value, ctx).forEach(child => append(out, child, depth - 1, ctx))
     } finally {
       ctx.leave()
     }
@@ -50,9 +52,9 @@ function joinNested(value: Value[], ctx: Context) {
   }
 }
 
-function sorted(list: Value[], compare: Value, ctx: Context) {
+function sorted(copy: Value[], compare: Value, ctx: Context) {
   if (compare !== undefined && !isCallable(compare)) reject()
-  return collection(list.slice().sort((a, b) => {
+  return collection(copy.sort((a, b) => {
     if (compare !== undefined) return number(invoke(compare, [a, b], ctx), ctx)
     ctx.step()
     const left = ctx.text(String(scalar(a))), right = ctx.text(String(scalar(b)))
@@ -75,17 +77,19 @@ export function listMethod(source: Value[], name: string, args: Value[], ctx: Co
   switch (name) {
     case 'slice': return collection(list.slice(number(arg, ctx), optionalNumber(second, ctx)))
     case 'keys': return collection(Array.from(list.keys()))
-    case 'values': return collection(list.slice())
-    case 'entries': return collection(list.map((item, i) => collection([i, item])))
+    case 'values': return collection(Array.from(list))
+    case 'entries': return collection(Array.from(list, (item, i) => collection([i, item])))
     // These methods always work on a copy. A render must never mutate state
     // or a value captured by an earlier callback.
     case 'fill': return collection(list.slice().fill(arg, optionalNumber(second, ctx), optionalNumber(third, ctx)))
     case 'copyWithin': return collection(list.slice().copyWithin(number(arg, ctx), number(second, ctx), optionalNumber(third, ctx)))
-    case 'sort': case 'toSorted': return sorted(list, arg, ctx)
-    case 'reverse': case 'toReversed': return collection(list.slice().reverse())
+    case 'sort': return sorted(list.slice(), arg, ctx)
+    case 'toSorted': return sorted(Array.from(list), arg, ctx)
+    case 'reverse': return collection(list.slice().reverse())
+    case 'toReversed': return collection(list.toReversed())
     case 'with': return collection(list.with(number(arg, ctx), second))
     case 'toSpliced': {
-      if (!args.length) return collection(list.slice())
+      if (!args.length) return collection(Array.from(list))
       const count = args.length === 1 ? list.length : number(second, ctx)
       const out = list.toSpliced(number(arg, ctx), count, ...args.slice(2))
       ctx.items(out.length)
@@ -93,7 +97,14 @@ export function listMethod(source: Value[], name: string, args: Value[], ctx: Co
     }
     case 'concat': {
       const out = list.slice()
-      for (const value of args) append(out, value, 1, ctx)
+      for (const value of args) {
+        // Concatenation preserves holes, whereas flat skips them.
+        const items = Array.isArray(value) ? listItems(value, ctx) : [value]
+        const start = out.length
+        if (start + items.length > maxItems) reject()
+        out.length += items.length
+        items.forEach((item, i) => { out[start + i] = item })
+      }
       return collection(out)
     }
     case 'flat': case 'flatMap': {

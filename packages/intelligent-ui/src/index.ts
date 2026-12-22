@@ -1,9 +1,10 @@
-import { cloneVNode, defineComponent, h, isVNode, shallowRef, useId, watch, type PropType, type VNodeChild } from 'vue'
+import { cloneVNode, defineComponent, h, isVNode, onActivated, onBeforeUnmount, onDeactivated, onMounted, shallowRef, useId, watch, type PropType, type VNodeChild } from 'vue'
 import { Compiler, type UIProgram } from './compiler'
 import { Program } from './program'
 import { renderTree, type RenderOptions } from './renderer'
 import { UnsupportedOperation } from './runtime/values'
 import type { RenderImage } from './ir'
+import { observeVisibility } from './visibility'
 
 export type { RenderImage } from './ir'
 
@@ -26,12 +27,43 @@ export const InteractiveSurface = defineComponent({
     let previous = ''
     let compiler = new Compiler()
     let active: UIProgram | undefined
-    let runtime = new Program(refresh)
+    const root = shallowRef<Element>()
+    let watching = false
+    let mounted = false
+    let disconnect: (() => void) | undefined
+    let runtime = new Program(refresh, observe)
     let typed = false
+
+    function syncVisibility() {
+      if (watching && mounted && root.value && sourceError.value === undefined) {
+        disconnect ??= observeVisibility(root.value, visible => runtime.show(visible))
+      } else {
+        disconnect?.()
+        disconnect = undefined
+      }
+    }
+    function observe() {
+      watching = true
+      syncVisibility()
+    }
+    function mount() {
+      mounted = true
+      syncVisibility()
+    }
+    function dispose() {
+      watching = false
+      syncVisibility()
+      runtime.dispose()
+    }
+    onMounted(mount)
+    onActivated(mount)
+    onDeactivated(() => { mounted = false; syncVisibility() })
+    onBeforeUnmount(dispose)
 
     function draw(candidate: UIProgram) {
       const nodes = runtime.render(candidate)
       const result = renderTree(nodes, { id, image: props.image, fallback: props.fallback })
+      runtime.commit()
       view.value = result
       active = candidate
     }
@@ -47,7 +79,8 @@ export const InteractiveSurface = defineComponent({
       if (!source.startsWith(previous)) {
         typed = false
         compiler = new Compiler()
-        runtime = new Program(refresh)
+        dispose()
+        runtime = new Program(refresh, observe)
         active = undefined
         view.value = undefined
         eventError.value = false
@@ -58,7 +91,7 @@ export const InteractiveSurface = defineComponent({
         let candidate: UIProgram | undefined
         // Type annotations can be ambiguous JS, e.g. a generic hook parsed
         // as two comparisons. Choose TSX before evaluating such a header.
-        let needsTypes = !typed && (tsx || /\buse(?:State|Memo|Callback|Reducer)\s*</.test(source))
+        let needsTypes = !typed && (tsx || /\buse(?:State|Memo|Callback|Reducer|Ref)\s*</.test(source))
         if (!needsTypes) {
           try { candidate = compiler.update(source, streaming) }
           catch (error) {
@@ -82,8 +115,9 @@ export const InteractiveSurface = defineComponent({
         // partial drawing stays visible but can no longer accept changes.
         if (!streaming) sourceError.value = error instanceof UnsupportedOperation ? error.operation : ''
       }
+      if (watching) syncVisibility()
     }, { immediate: true })
-    return () => h('div', { class: ['interactive-reply', { 'is-streaming': props.streaming }] }, [
+    return () => h('div', { ref: root, class: ['interactive-reply', { 'is-streaming': props.streaming }] }, [
       sourceError.value !== undefined && isVNode(view.value) ? cloneVNode(view.value, { inert: true }) : view.value,
       sourceError.value !== undefined ? slots.fallback?.({ reason: sourceError.value }) : eventError.value ? slots.eventError?.() : null,
     ])

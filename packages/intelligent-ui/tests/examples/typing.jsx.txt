@@ -1,0 +1,57 @@
+const line = "春风又绿江南岸"
+const [text, setText] = useState("")
+const [start, setStart] = useState(null)
+const [seconds, setSeconds] = useState(0)
+const [result, setResult] = useState("")
+const elapsed = () => Math.max(0, Math.floor((Date.now() - start) / 1000))
+useEffect(() => {
+  if (start === null) return
+  const id = setInterval(() => setSeconds(elapsed()), 1000)
+  return () => clearInterval(id)
+}, [start])
+const reset = () => {
+  setText("")
+  setResult("")
+  setStart(null)
+  setSeconds(0)
+}
+const edit = e => {
+  const value = e.target.value
+  if (start === null && value) {
+    setStart(Date.now())
+    setSeconds(0)
+  }
+  setResult("")
+  setText(value)
+}
+const submit = e => {
+  e.preventDefault()
+  if (!text || start === null) return
+  if (text !== line) return setResult("还有不同的字，再检查一下。")
+  setSeconds(elapsed())
+  setStart(null)
+  setResult("已完成")
+}
+const key = e => {
+  if (e.key === "Enter") submit(e)
+  if (e.key === "Escape") {
+    e.preventDefault()
+    e.stopPropagation()
+    reset()
+  }
+}
+<form onSubmit={submit}>
+  <Stack gap={12}>
+    <Row justify="space-between">
+      <Heading>抄写练习</Heading>
+      <Text color="muted" style={{ fontVariantNumeric: "tabular-nums" }}>已用 {seconds} 秒</Text>
+    </Row>
+    <Text size={24} weight="medium">{line}</Text>
+    <input aria-label="抄写内容" placeholder="输入上方文字，按回车提交" value={text} onChange={edit} onKeyDown={key} />
+    <Row>
+      <Button variant="primary" disabled={!text || start === null}>提交</Button>
+      <Button type="button" onClick={reset}>重置</Button>
+      <Text color={result === "已完成" ? "success" : "muted"}>{result}</Text>
+    </Row>
+  </Stack>
+</form>

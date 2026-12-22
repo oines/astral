@@ -1,14 +1,16 @@
 import { h, type VNodeChild } from 'vue'
 import { appearance } from '../renderer/style'
-import { clamp, color, DisplayError, finite, handler, text, type Props } from '../renderer/values'
+import { events } from '../renderer/events'
+import { clamp, color, DisplayError, finite, text, type Props } from '../renderer/values'
 
 const elements = new Set((
   'span b i strong em small code sub sup br kbd mark u s del ins pre blockquote ' +
   'div p section article aside header footer figure figcaption ul ol li dl dt dd label h1 h2 h3 h4 h5 h6 ' +
-  'table thead tbody tfoot caption tr th td fieldset legend output progress meter details summary'
+  'table thead tbody tfoot caption tr th td form fieldset legend output progress meter details summary'
 ).split(' '))
 
 function attributes(tag: string, p: Props) {
+  if (tag === 'form') return { autocomplete: 'off', novalidate: true }
   if (tag === 'td' || tag === 'th') {
     return {
       colspan: Math.floor(clamp(p.colSpan ?? p.colspan, 1, 32, 1)),
@@ -58,20 +60,11 @@ export function layout(tag: string, p: Props, children: VNodeChild[]) {
       element = tag
   }
   if (tag !== 'Grid' && (style.display === 'grid' || style.display === 'inline-grid')) cls = cls ? cls + ' live-grid' : 'live-grid'
-  const click = handler(p.onClick)
+  const listeners = events(p, tag === 'form' ? 'form' : 'layout')
   const view = h(element, {
-    ...attributes(tag, p), style, class: cls || undefined,
+    ...attributes(tag, p), ...listeners, style, class: [cls, listeners.class],
     'aria-label': text(p['aria-label']) || undefined,
     title: text(p.title) || undefined,
-    ...click && {
-      role: 'button', tabindex: 0,
-      onClick: (ev: Event) => { ev.stopPropagation(); click() },
-      onKeydown: (ev: KeyboardEvent) => {
-        if (ev.target !== ev.currentTarget || (ev.key !== 'Enter' && ev.key !== ' ')) return
-        ev.preventDefault()
-        click()
-      },
-    },
   }, children)
   return tag === 'table' ? h('div', { class: 'live-table' }, [view]) : view
 }

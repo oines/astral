@@ -17,6 +17,7 @@ const keywords: Record<string, readonly string[]> = {
   fontVariantNumeric: ['tabular-nums', 'proportional-nums'],
   whiteSpace: ['normal', 'pre-wrap', 'pre-line'],
   borderStyle: ['solid', 'dashed', 'dotted', 'none'],
+  cursor: ['default', 'pointer', 'grab', 'grabbing', 'crosshair', 'move', 'ew-resize', 'ns-resize'],
 }
 const spacing = /^(?:padding|margin)(?:Top|Left|Right|Bottom|Inline|Block)?$|^(?:rowGap|columnGap|gap)$/
 const dimensions = /^(?:(?:min|max)(?:Width|Height)|width|height|flexBasis)$/

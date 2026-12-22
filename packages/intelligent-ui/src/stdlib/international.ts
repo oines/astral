@@ -1,5 +1,5 @@
 import { invoke, key, native, number, reject, scalar, unsupported, type Context, type Value } from '../runtime/values'
-import { format, formatter, supported, type Formatter } from './format'
+import { format, formatter, intlKinds, supported, type Formatter } from './format'
 
 // Only opaque handles enter the expression scope. Real Date and Intl objects
 // and all of their prototype methods stay behind this module boundary.
@@ -21,6 +21,9 @@ function numeric(value: Value, ctx: Context) {
 }
 
 const math: Record<string, Value> = {
+  // Sampling in a user action or a timer can update state deliberately.
+  // Replaying a render must not reshuffle an illustration.
+  random: native((_, ctx) => ctx.action ? Math.random() : reject()),
   E: Math.E, LN2: Math.LN2, LN10: Math.LN10, LOG2E: Math.LOG2E,
   LOG10E: Math.LOG10E, PI: Math.PI, SQRT1_2: Math.SQRT1_2, SQRT2: Math.SQRT2,
 }
@@ -109,6 +112,8 @@ function dateMethod(date: Date, name: string, args: Value[], ctx: Context) {
 const intl = {
   NumberFormat: native((args, ctx) => wrap(formatter('NumberFormat', args, ctx))),
   DateTimeFormat: native((args, ctx) => wrap(formatter('DateTimeFormat', args, ctx))),
+  Collator: native((args, ctx) => wrap(formatter('Collator', args, ctx))),
+  RelativeTimeFormat: native(() => unsupported('Intl.RelativeTimeFormat requires new')),
   getCanonicalLocales: native((args, ctx) => supported('canonical', args, ctx)),
 }
 export const globals: Record<string, Value> = {
@@ -123,7 +128,7 @@ const statics = new Map<Value, [string, Record<string, Value>]>([
   [globals.Date, ['Date', dates]],
   [globals.Intl, ['Intl', intl]],
 ])
-for (const kind of ['NumberFormat', 'DateTimeFormat'] as const) {
+for (const kind of intlKinds) {
   statics.set(intl[kind], ['Intl.' + kind, {
     supportedLocalesOf: native((args, ctx) => supported(kind, args, ctx)),
   }])
@@ -139,19 +144,19 @@ export function property(obj: Value, name: string, ctx: Context): Value {
   if (item) {
     const [prefix, table] = item
     if (Object.hasOwn(table, name)) return table[name]
-    if (obj === globals.Math && name === 'random') reject()
     return unsupported(prefix + '.' + name)
   }
   if (!(obj instanceof Handle)) reject()
   const instance = instances.get(obj)
   if (!instance) reject()
   if (instance instanceof Date) return unsupported('Date.' + name)
-  // Intl's format getter returns a bound function, e.g. xs.map(fmt.format).
-  if (name === 'format') {
+  // Only these getters return bound callbacks, e.g. xs.sort(collator.compare).
+  if ((name === 'format' && (instance instanceof Intl.NumberFormat || instance instanceof Intl.DateTimeFormat))
+    || (name === 'compare' && instance instanceof Intl.Collator)) {
     ctx.step()
     return native((args, budget) => method(obj, name, args, budget))
   }
-  return unsupported((instance instanceof Intl.NumberFormat ? 'Intl.NumberFormat.' : 'Intl.DateTimeFormat.') + name)
+  return unsupported('Intl.' + instance.constructor.name + '.' + name)
 }
 
 export function method(obj: Value, name: string, args: Value[], ctx: Context): Value {
@@ -160,11 +165,13 @@ export function method(obj: Value, name: string, args: Value[], ctx: Context): V
   const instance = obj instanceof Handle && instances.get(obj)
   if (!instance) return invoke(property(obj, name, ctx), args, ctx)
   if (instance instanceof Date) return dateMethod(instance, name, args, ctx)
+  if (instance instanceof Intl.Collator) return format(instance, name, args, ctx)
   return format(instance, name, [dateValue(args[0]) ?? args[0], dateValue(args[1]) ?? args[1]], ctx)
 }
 
 export function construct(obj: Value, args: Value[], ctx: Context): Value {
-  if (obj === intl.NumberFormat || obj === intl.DateTimeFormat) return invoke(obj, args, ctx)
+  const kind = intlKinds.find(kind => obj === intl[kind])
+  if (kind) return wrap(formatter(kind, args, ctx))
   if (obj !== globals.Date) reject()
   ctx.step(16)
   if (!args.length) return wrap(new Date())
