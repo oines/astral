@@ -98,8 +98,8 @@ function defaultMaxPatternLength() {
 }
 
 function defaultWorkers() {
-  const cap = process.platform === 'win32' ? 2 : 3
-  return Math.max(1, Math.min(cap, availableParallelism()))
+  const cap = process.platform === 'linux' ? 3 : 2
+  return Math.max(1, Math.min(cap, Math.max(1, availableParallelism() - 1)))
 }
 
 function spawnBuffered(program, args, options) {
