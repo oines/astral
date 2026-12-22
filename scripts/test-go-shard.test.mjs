@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { runShard, shardTests, testNames, testPattern } from './test-go-shard.mjs'
+import { runShard, shardTests, testNames, testPattern, testPatterns } from './test-go-shard.mjs'
 
 test('native discovery includes tests, examples and fuzz seeds, with duplicate package names deduplicated', () => {
   assert.deepEqual(testNames('TestOne\nFuzzInput\nExample\nExampleClient_read\nTestOne\nok pkg 0.2s\n? pkg [no test files]\n'), ['Example', 'ExampleClient_read', 'FuzzInput', 'TestOne'])
@@ -33,4 +33,24 @@ test('discovery or execution failures cannot turn a shard green', () => {
   }), /shard 1\/1 failed/)
   assert.ok(calls.every(args => args.includes('-race')))
   assert.deepEqual(calls[1].slice(-3), ['-run', '^(Example|FuzzInput|TestOne)$', './...'])
+})
+
+test('large shards split into bounded exact batches without omitting or duplicating tests', () => {
+  const names = Array.from({ length: 40 }, (_, index) => `TestBoundedBatchCase${String(index).padStart(2, '0')}`)
+  const patterns = testPatterns(names, 120)
+  assert.ok(patterns.length > 3)
+  assert.ok(patterns.every(pattern => pattern.length <= 120))
+  const matched = patterns.flatMap(pattern => names.filter(name => new RegExp(pattern).test(name)))
+  assert.deepEqual(matched.sort(), [...names].sort())
+  const calls = []
+  runShard(0, 1, {
+    maxPatternLength: 120,
+    execute: (_program, args) => {
+      calls.push(args)
+      return calls.length === 1 ? { status: 0, stdout: names.join('\n') } : { status: 0 }
+    },
+    log: () => {},
+  })
+  assert.equal(calls.length, 1 + patterns.length)
+  assert.deepEqual(calls.slice(1).map(args => args[args.indexOf('-run') + 1]), patterns)
 })
