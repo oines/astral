@@ -98,7 +98,7 @@ function defaultMaxPatternLength() {
 }
 
 function defaultWorkers() {
-  const cap = process.platform === 'win32' ? 2 : 4
+  const cap = process.platform === 'win32' ? 2 : 3
   return Math.max(1, Math.min(cap, availableParallelism()))
 }
 
@@ -193,14 +193,12 @@ export async function runShardParallel(index, count, { log = console.log, worker
       })
     }
 
-    const workerProcs = String(Math.max(1, Math.floor(availableParallelism() / workers)))
-    const workerEnv = workers > 1 ? { ...options.env, GOMAXPROCS: workerProcs } : options.env
     await runPool(plans, workers, async plan => {
       const started = Date.now()
       const binary = compiledBinaries.get(plan.pkg)
       const result = binary
-        ? await spawnBuffered(binary, ['-test.timeout=20m', `-test.run=${plan.pattern}`], { cwd: packageDirs.get(plan.pkg) || repositoryRoot, env: workerEnv })
-        : await spawnBuffered('go', ['test', '-race', '-timeout=20m', '-run', plan.pattern, plan.pkg], { ...options, env: workerEnv })
+        ? await spawnBuffered(binary, ['-test.timeout=20m', `-test.run=${plan.pattern}`], { cwd: packageDirs.get(plan.pkg) || repositoryRoot, env: options.env })
+        : await spawnBuffered('go', ['test', '-race', '-timeout=20m', '-run', plan.pattern, plan.pkg], options)
       if (result.error) throw result.error
       if (result.status !== 0) {
         if (result.output) process.stderr.write(result.output)
