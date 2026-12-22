@@ -81,11 +81,11 @@ describe('Live JSX expressions', () => {
 describe('Live JSX boundaries', () => {
   it.each([
     'this', 'window', 'globalThis', 'document', 'import("example")', 'eval("5")',
-    'new Date()', 'Math.random()', 'Math.constructor', '({}).toString()', '({}).__proto__',
+    'new Function("return 1")', 'Math.random()', 'Math.constructor', '({}).toString()', '({}).__proto__',
     '({[name]: 0})', 'obj[name]', '(() => 1).run', 'String.prototype', 'Symbol()',
     '({ get a() { return 1 } })', '({ set a(n) {} })', '({toString(){return 0}})',
-    'x = 1', 'x++', '(()=> { while(true) {} })()', '1n', '/example/',
-    '[].push(1)', '[1].sort()', '[{}].join()',
+    'x = 1', 'x++', '(()=> { while(true) {} })()', '1n', '/(a+)+$/',
+    '[].push(1)', '[1].sort(window)', '[{}].join()',
   ])('rejects unsupported code %s', source => {
     expect(() => value(source, { name: 'constructor', obj: {} })).toThrow()
   })

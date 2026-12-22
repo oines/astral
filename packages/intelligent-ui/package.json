@@ -6,6 +6,7 @@
   "exports": { ".": "./src/index.ts" },
   "dependencies": {
     "@astral/ui": "workspace:*",
+    "@babel/parser": "7.29.9",
     "acorn": "8.19.0",
     "acorn-jsx": "5.3.2"
   },

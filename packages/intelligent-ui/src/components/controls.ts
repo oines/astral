@@ -1,6 +1,7 @@
-import { h, vModelText, withDirectives, type FunctionalComponent, type VNodeChild } from 'vue'
+import { defineComponent, h, isVNode, shallowRef, vModelText, withDirectives, type VNodeChild } from 'vue'
 import { Button, Switch } from '@astral/ui'
-import { finite, handler, record, text, type Props, type Reserve } from '../renderer/values'
+import { appearance } from '../renderer/style'
+import { clamp, finite, handler, record, text, type Props, type Reserve } from '../renderer/values'
 
 function choices(input: unknown, reserve: Reserve) {
   if (!Array.isArray(input)) return []
@@ -26,28 +27,60 @@ function field(label: string, input: VNodeChild, summary?: string) {
   ])
 }
 
-// Keep Vue's IME and numeric editing semantics. Updating an input's raw
-// value prop from the stream would overwrite composition and trailing zeros.
-const Entry: FunctionalComponent<Props> = ({ modelValue, ...input }) =>
-  withDirectives(h('input', input), [[vModelText, modelValue]])
+// Keep Vue's IME and numeric editing semantics. The DOM has already changed
+// when the callback runs. A failed transaction won't patch an unchanged VNode,
+// so restore the actual field in place, including the previous text selection.
+const Entry = defineComponent({
+  inheritAttrs: false,
+  setup(_, { attrs }) {
+    const field = shallowRef<HTMLInputElement | HTMLTextAreaElement>()
+    let selection: [number, number] | undefined
+    function remember() {
+      const el = field.value
+      selection = el?.selectionStart != null ? [el.selectionStart, el.selectionEnd ?? el.selectionStart] : undefined
+    }
+    return () => {
+      const { multiline, modelValue, update, ...input } = attrs
+      const submit = handler(update)
+      const change = (value: unknown) => {
+        if (submit?.(value) === false && field.value) {
+          field.value.value = text(modelValue)
+          if (selection) field.value.setSelectionRange(...selection)
+        }
+        selection = undefined
+      }
+      return withDirectives(h(multiline ? 'textarea' : 'input', {
+        ...input, ref: field, onBeforeinput: remember, 'onUpdate:modelValue': change,
+      }), [[vModelText, modelValue]])
+    }
+  },
+})
 
 export function control(tag: string, p: Props, children: VNodeChild[], reserve: Reserve): VNodeChild {
   const label = text(p.label)
   const accessible = text(p['aria-label']) || label || undefined
   const change = handler(p.onChange) ?? handler(p.onInput)
   const disabled = !!p.disabled || !change
+  const style = p.style ? appearance(p) : undefined
   if (tag === 'Button' || tag === 'button') {
     const click = handler(p.onClick)
     const variant = p.variant === 'primary' || p.variant === 'ghost' ? p.variant : 'secondary'
-    return h(Button, { variant, size: 'small', disabled: !!p.disabled || !click, 'aria-label': accessible, onClick: () => click?.() },
-      () => children.length ? children : label)
+    return h(Button, {
+      style, variant, size: 'small', disabled: !!p.disabled || !click,
+      'aria-label': accessible, 'aria-pressed': typeof p['aria-pressed'] === 'boolean' ? p['aria-pressed'] : undefined,
+      onClick: () => click?.(),
+    }, () => children.length ? children : label)
   }
-  if (tag === 'Tabs' || tag === 'Select') {
-    const options = choices(p.options, reserve)
+  if (tag === 'Tabs' || tag === 'Select' || tag === 'select') {
+    const raw = tag === 'select'
+    const options = choices(raw ? children.filter(isVNode).map(child => {
+      if (child.type !== 'option') throw new TypeError('Unsupported select child')
+      return { value: child.props?.value, label: child.children }
+    }) : p.options, reserve)
     if (tag === 'Tabs') {
       const useIndex = typeof p.value !== 'string'
       const selected = useIndex ? p.value ?? 0 : p.value
-      return h('div', { class: 'live-tabs', role: 'group', 'aria-label': accessible }, options.map((item, i) => {
+      return h('div', { class: 'live-tabs', style, role: 'group', 'aria-label': accessible }, options.map((item, i) => {
         const value = useIndex ? i : item.value
         return h(Button, {
           key: i, size: 'small', variant: 'ghost', 'aria-pressed': selected === value,
@@ -55,51 +88,67 @@ export function control(tag: string, p: Props, children: VNodeChild[], reserve: 
         }, () => item.label)
       }))
     }
-    const index = options.findIndex(o => o.value === p.value)
+    const index = Math.max(0, options.findIndex(o => o.value === (raw ? text(p.value) : p.value)))
     return field(label, h('select', {
-      disabled, 'aria-label': accessible, value: index < 0 ? 0 : index,
-      onChange: (ev: Event) => change?.(options[(ev.currentTarget as HTMLSelectElement).selectedIndex]?.value),
-    }, options.map((item, i) => h('option', { value: i }, item.label))))
+      disabled, style, 'aria-label': accessible, value: raw ? options[index]?.value : index,
+      onChange: (ev: Event) => {
+        const el = ev.currentTarget as HTMLSelectElement
+        const target = { value: el.value, selectedIndex: el.selectedIndex }
+        const next = raw ? { target, currentTarget: target } : options[el.selectedIndex]?.value
+        if (change?.(next) === false) el.selectedIndex = index
+      },
+    }, raw ? children : options.map((item, i) => h('option', { value: i }, item.label))))
   }
   if (tag === 'Switch') {
     const toggle = h(Switch, { modelValue: Boolean(p.checked), label: accessible, disabled, 'onUpdate:modelValue': value => change?.(value) })
-    return label ? h('label', { class: 'live-between' }, [label, toggle]) : toggle
+    return label ? h('label', { class: 'live-between', style }, [label, toggle]) : toggle
   }
-  const checkbox = tag === 'Checkbox' || p.type === 'checkbox'
+  const radio = tag === 'input' && p.type === 'radio'
+  const checkbox = tag === 'Checkbox' || p.type === 'checkbox' || radio
   const slider = tag === 'Slider' || p.type === 'range'
   const numeric = slider || p.type === 'number'
-  function update(value: string | number | boolean) {
-    // JSX input tags get React-style fields, built-in controls pass the value.
-    // Neither exposes the native event, the target node or the document.
-    if (tag === 'input') {
-      const target = { value: checkbox ? 'on' : text(value), checked: checkbox && !!value, valueAsNumber: numeric ? finite(value) ?? null : null }
-      change?.({ target, currentTarget: target })
-    } else {
-      change?.(value)
+  const multiline = tag === 'textarea'
+  function update(value: unknown) {
+    // Native tags receive reduced React-style fields. No event, DOM node
+    // or owner document can be obtained through a generated event handler.
+    if (tag === 'input' || multiline) {
+      const target = {
+        value: checkbox ? text(p.value ?? 'on') : text(value), checked: checkbox && !!value,
+        valueAsNumber: numeric ? finite(value) ?? null : null,
+      }
+      return change?.({ target, currentTarget: target })
     }
+    return change?.(value)
   }
   if (checkbox) {
     const input = h('input', {
-      type: 'checkbox', checked: !!p.checked, 'aria-label': accessible, disabled,
-      onChange: (ev: Event) => update((ev.currentTarget as HTMLInputElement).checked),
+      type: radio ? 'radio' : 'checkbox', style, checked: !!p.checked, 'aria-label': accessible, disabled,
+      onChange: (ev: Event) => {
+        const el = ev.currentTarget as HTMLInputElement
+        if (update(el.checked) === false) el.checked = !!p.checked
+      },
     })
-    return h('label', { class: 'live-check' }, [input, label || children])
+    return tag === 'input' && !label ? input : h('label', { class: 'live-check' }, [input, label || children])
   }
   const constraints = {
     min: finite(p.min), max: finite(p.max), step: p.step === 'any' ? 'any' : finite(p.step),
-    disabled, 'aria-label': accessible ?? (text(p.placeholder) || undefined),
+    disabled, style, 'aria-label': accessible ?? (text(p.placeholder) || undefined),
   }
   const value = text(p.value)
   if (slider) {
     const summary = value + text(p.unit)
     return field(label, h('input', {
       ...constraints, type: 'range', value, 'aria-valuetext': summary || undefined,
-      onInput: (ev: Event) => update((ev.currentTarget as HTMLInputElement).valueAsNumber),
-    }), summary)
+      onInput: (ev: Event) => {
+        const el = ev.currentTarget as HTMLInputElement
+        if (update(el.valueAsNumber) === false) el.value = value
+      },
+    }), tag === 'input' ? undefined : summary)
   }
   return field(label, h(Entry, {
-    ...constraints, type: numeric ? 'number' : 'text', key: numeric ? 'number' : 'text',
-    modelValue: numeric ? finite(p.value) ?? '' : value, 'onUpdate:modelValue': update,
+    ...constraints, multiline, rows: multiline ? Math.floor(clamp(p.rows, 1, 12, 3)) : undefined,
+    type: multiline ? undefined : numeric ? 'number' : 'text',
+    modelValue: numeric ? finite(p.value) ?? '' : value, update,
     placeholder: text(p.placeholder), spellcheck: false, autocomplete: 'off', maxlength: 4096,
   }))
 }

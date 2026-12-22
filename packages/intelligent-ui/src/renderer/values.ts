@@ -3,6 +3,10 @@ import type { LiveEvent, LiveNode } from '../ir'
 export type Props = LiveNode['props']
 export type Reserve = (count: number, characters?: number) => void
 
+// Only a known, local presentation failure may replace a single visual.
+// Capability violations and shared resource limits must escape the unit.
+export class DisplayError extends Error {}
+
 // Never coerce an evaluated object or function into a DOM property.
 export function text(value: unknown): string {
   if (typeof value === 'string') return value
@@ -34,9 +38,4 @@ export function color(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 100) return
   if (token.test(value)) return 'var(--' + value + ')'
   if (simpleColor.test(value) || (value.startsWith('var(--') && value.endsWith(')') && token.test(value.slice(6, -1)))) return value
-}
-
-export function numberStyle(value: unknown, min = 0, max = 48) {
-  const n = finite(value)
-  if (n !== undefined) return Math.min(max, Math.max(min, n)) + 'px'
 }

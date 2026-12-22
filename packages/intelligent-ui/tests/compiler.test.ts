@@ -4,6 +4,7 @@ import { Program } from '../src/program'
 import type { LiveChild, LiveNode } from '../src/ir'
 import { renderTree } from '../src/renderer'
 import handoff from './examples/handoff.jsx.txt?raw'
+import compound from './examples/compound.jsx.txt?raw'
 import kv from './examples/kv-cache.jsx.txt?raw'
 import orbi from './examples/orbipin.jsx.txt?raw'
 import guide from '../../../internal/harness/prompts/intelligent-ui.md?raw'
@@ -16,7 +17,7 @@ const compile = (source: string) => new Compiler().update(source, false)!
 const render = (source: string) => new Program(vi.fn()).render(compile(source))
 
 describe('assistant illustrations', () => {
-  it.each(Object.entries({ handoff, kv, orbi, guide: guide.split('```jsx live\n').at(-1)!.split('```')[0]! }))(
+  it.each(Object.entries({ handoff, kv, orbi, compound, guide: guide.split('```jsx live\n').at(-1)!.split('```')[0]! }))(
     'accepts every split of %s, including quoted delimiters, maps and arrow functions', (_, source) => {
       const compiler = new Compiler()
       const runtime = new Program(vi.fn())
@@ -82,7 +83,7 @@ describe('assistant illustrations', () => {
     expect(elements(children).map(c => c.props.src)).toEqual(['https://example.com/a', undefined])
   })
 
-  it.each(['<Button></Stat>', '<Stack>', '<Button />; alert()', 'let a = 1\n<Text />',
+  it.each(['<Button></Stat>', '<Stack>', '<Button />; alert()', 'let a = 1\na = window\n<Text />',
     '<Text>{window.document}</Text>', '<Button onClick={alert(1)} />', '<Stack>{ {type:"Button"} }</Stack>',
     '<script />', '<svg><foreignObject /></svg>', ' '.repeat(97 * 1024), '<Stack>'.repeat(52),
   ])('isolates invalid or out-of-budget source %#', source => {

@@ -1,0 +1,24 @@
+const [principal, setPrincipal] = useState(10000)
+const [rate, setRate] = useState(8)
+const [years, setYears] = useState(20)
+const [freq, setFreq] = useState("每年")
+const n = freq === "每年" ? 1 : freq === "每季度" ? 4 : freq === "每月" ? 12 : 365
+const r = rate / 100
+const final = principal * Math.pow(1 + r / n, n * years)
+const simple = principal * (1 + r * years)
+const fmt = (v) => Math.round(v).toLocaleString("zh-CN")
+const data = Array.from({ length: years + 1 }, (_, y) => ({ x: y, y: Math.round(principal * Math.pow(1 + r / n, n * y)) }))
+<Stack gap={16}>
+  <Slider label="本金" min={1000} max={100000} step={1000} value={principal} onChange={setPrincipal} unit="元" />
+  <Slider label="年化收益率" min={1} max={20} step={0.5} value={rate} onChange={setRate} unit="%" />
+  <Slider label="投资年限" min={1} max={40} step={1} value={years} onChange={setYears} unit="年" />
+  <Select label="计息频率" options={["每年", "每季度", "每月", "每日"]} value={freq} onChange={setFreq} />
+  <Divider />
+  <Row gap={16} wrap>
+    <Stat label="期末本息合计" value={fmt(final)} unit="元" />
+    <Stat label="累计利息" value={fmt(final - principal)} unit="元" color="accent" />
+    <Stat label="同条件单利本息" value={fmt(simple)} unit="元" />
+  </Row>
+  <Chart type="line" data={data} x="x" y="y" label="复利下的本息增长（元）" />
+  <Text color="muted">当前假设：{freq}计息，年化 {rate}%，共 {years} 年。仅为演示，不代表真实产品收益。</Text>
+</Stack>

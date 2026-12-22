@@ -8,5 +8,5 @@ export interface LiveNode {
 }
 
 export type LiveChild = LiveNode | string
-export type LiveEvent = (value?: unknown) => void
+export type LiveEvent = (value?: unknown) => void | boolean
 export type RenderImage = (src: string, alt: string, fit?: string, svg?: Readonly<Record<string, unknown>>) => VNodeChild

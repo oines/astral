@@ -1,30 +1,35 @@
 import type { Expression, JSXElement, JSXFragment } from 'estree-jsx'
-import type { UIProgram } from './compiler'
+import { tagName, type UIProgram } from './compiler'
 import type { LiveChild } from './ir'
-import { checkState, createContext, evaluate, invoke, isCallable, native, type Context, type Scope, type Value } from './runtime'
+import { checkState, createContext, evaluate, invoke, isCallable, type Context, type Scope, type Value } from './runtime'
+import { Hooks } from './runtime/hooks'
+import { Locals, statements } from './runtime/statements'
+import { key, read, record, reject, UnsupportedOperation } from './runtime/values'
 
 // A plain object returned by a model expression must never impersonate UI.
 class Output {
-  constructor(readonly children: LiveChild[]) {}
+  constructor(readonly children: LiveChild[], readonly group?: string | true) {}
 }
 
-function flatten(children: LiveChild[], value: Value, ctx: Context, slot: number, position = 0) {
+function flatten(children: LiveChild[], value: Value, ctx: Context, slot: number | string, position = 0) {
   ctx.enter()
   if (value instanceof Output) {
     if (children.length + value.children.length > 4096) throw new RangeError('Too many JSX children')
     ctx.items(value.children.length)
     // JSX maps are separate sibling lists. Keep their explicit keys local
     // to that list and preserve the positions of controls after conditionals.
+    const parent = value.group === undefined ? slot : slot + '/' +
+      (value.group === true ? position : '$' + value.group.length + ':' + value.group)
     for (const item of value.children) {
       if (typeof item === 'string') children.push(item)
       else {
-        const key = item.key == null ? slot + ':' + position : slot + ':$' + item.key
+        const key = item.key == null ? parent + ':' + position : parent + ':$' + item.key
         ctx.text(key)
         children.push({ ...item, key })
       }
     }
   } else if (Array.isArray(value)) {
-    for (const [index, item] of value.entries()) flatten(children, item, ctx, slot, index)
+    for (const [index, item] of value.entries()) flatten(children, item, ctx, Array.isArray(item) ? slot + '/' + index : slot, index)
   } else if (typeof value === 'string' || typeof value === 'number') {
     children.push(ctx.text(String(value)))
   } else if (value != null && typeof value !== 'boolean') throw new TypeError('Invalid JSX child')
@@ -58,96 +63,78 @@ function jsxText(text: string) {
 }
 
 type Tag = JSXElement | JSXFragment
-type Slot = { value: Value; setter: Value }
+const independent = new Set(['Stat', 'Text', 'Heading', 'Chart', 'Table', 'svg', 'Image'])
 
-// One instance per fence. No reactive global store. On an append the
-// declarations and closed sibling trees retain their identity.
+type Attributes = { props: Record<string, Value>; identity?: string }
+function attributes(node: JSXElement, scope: Scope, ctx: Context, attrs: Attributes) {
+  const { props } = attrs
+  let count = 0
+  function set(name: string, value: Value) {
+    if (++count > 64) throw new RangeError('Too many JSX attributes')
+    if (name === 'key') {
+      if (typeof value === 'string' || typeof value === 'number') attrs.identity = ctx.text(String(value))
+    } else props[key(name)] = value
+  }
+  for (const attr of node.openingElement.attributes) {
+    if (attr.type === 'JSXSpreadAttribute') {
+      const source = evaluate(attr.argument, scope, ctx)
+      if (source == null) continue
+      if (!record(source)) reject()
+      for (const name of Object.keys(source)) set(name, read(source, name))
+      continue
+    }
+    if (attr.name.type !== 'JSXIdentifier') reject()
+    const expr = attr.value?.type === 'JSXExpressionContainer' ? attr.value.expression : attr.value
+    if (expr?.type !== 'JSXEmptyExpression') set(attr.name.name, expr ? evaluate(expr, scope, ctx) : true)
+  }
+}
+
+// A fence owns its closure environment, state and cache. Appending JSX only
+// rebuilds the open path. An event redraws against one snapshot of the state.
 export class Program {
-  private readonly slots = new Map<string, Slot>()
-  private readonly memo = new WeakMap<Expression, { deps: Value[]; value: Value }>()
-  private env?: Map<string, Value>
+  private readonly hooks = new Hooks(value => value instanceof Output)
+  private env?: Locals
   private output = new WeakMap<Tag, Output>()
-  private event?: { ctx: Context; before: Map<Slot, Value> }
-  private urls: ReadonlySet<string> = new Set()
+  private expressions = new WeakMap<Expression, Value>()
+  private document!: UIProgram
   private count = 0
 
   constructor(private readonly invalidate: (failed: boolean) => void) {}
 
   private dispatch(fn: Value, input: Value) {
-    const ctx = createContext(() => { throw new TypeError('Unexpected event output') })
-    const before = new Map<Slot, Value>()
-    this.event = { ctx, before }
+    const ctx = createContext(reject)
     try {
-      if (input !== undefined) checkState(input, ctx)
-      invoke(fn, [input], ctx)
-      if (before.size) this.invalidate(false)
+      this.hooks.eventUpdate(ctx, () => {
+        if (input !== undefined) checkState(input, ctx)
+        invoke(fn, [input], ctx)
+      }, () => {
+        this.env = undefined
+        this.invalidate(false)
+      })
+      return true
     } catch {
-      for (const [slot, value] of before) slot.value = value
       this.env = undefined
       this.invalidate(true)
-    } finally {
-      this.event = undefined
+      return false
     }
-  }
-
-  private state(name: string, init: Expression, env: Scope, ctx: Context) {
-    let slot = this.slots.get(name)
-    if (!slot) {
-      const value = evaluate(init, env, ctx)
-      checkState(value, ctx)
-      const setter = native(([arg], event) => {
-        if (this.event?.ctx !== event) throw new Error('State updates require user interaction')
-        const current = this.slots.get(name)!
-        const next = isCallable(arg) ? invoke(arg, [current.value], event) : arg
-        checkState(next, event)
-        if (!Object.is(current.value, next)) {
-          if (!this.event.before.has(current)) this.event.before.set(current, current.value)
-          current.value = next
-          this.env = undefined
-        }
-      })
-      slot = { value, setter }
-      this.slots.set(name, slot)
-    }
-    return slot
-  }
-
-  private derive(expr: Expression, env: Scope, ctx: Context) {
-    if (expr.type !== 'CallExpression' || expr.callee.type !== 'Identifier' || expr.callee.name !== 'useMemo') {
-      return evaluate(expr, env, ctx)
-    }
-    const [factory, list] = expr.arguments
-    if (factory?.type !== 'ArrowFunctionExpression' || list?.type !== 'ArrayExpression') throw new SyntaxError('Invalid memo')
-    const deps = list.elements.map(arg => {
-      if (!arg || arg.type === 'SpreadElement') throw new SyntaxError('Invalid dependency')
-      return evaluate(arg, env, ctx)
-    })
-    const previous = this.memo.get(expr)
-    if (previous && deps.every((dep, i) => Object.is(dep, previous.deps[i]))) return previous.value
-    const value = invoke(evaluate(factory, env, ctx), [], ctx)
-    this.memo.set(expr, { deps, value })
-    return value
   }
 
   render(program: UIProgram): readonly LiveChild[] {
-    this.urls = program.urls
+    this.document = program
     this.count = 0
     const ctx = createContext((node, scope, budget) => this.element(node, scope, budget))
-    if (!this.env) {
-      const env = new Map<string, Value>()
-      this.output = new WeakMap()
-      for (const { name, setter, value } of program.bindings) {
-        if (setter) {
-          const slot = this.state(name, value, env, ctx)
-          env.set(name, slot.value)
-          env.set(setter, slot.setter)
-        } else env.set(name, this.derive(value, env, ctx))
+    return this.hooks.render(ctx, !this.env, () => {
+      if (!this.env) {
+        const env = new Locals(this.hooks.bindings, ctx)
+        this.output = new WeakMap()
+        this.expressions = new WeakMap()
+        if (statements(program.setup, env, ctx)) reject()
+        this.env = env
       }
-      this.env = env
-    }
-    const result = this.element(program.root, this.env, ctx).children
-    checkOutput(result, ctx)
-    return result
+      const result = this.element(program.root, this.env, ctx).children
+      checkOutput(result, ctx)
+      return result
+    })
   }
 
   private element(node: Tag, scope: Scope, ctx: Context): Output {
@@ -156,42 +143,65 @@ export class Program {
       if (cached) return cached
     }
     if (++this.count > 4096) throw new RangeError('Too many JSX nodes')
-    const children: LiveChild[] = []
-    for (const [slot, child] of node.children.entries()) {
-      if (child.type === 'JSXText') children.push(jsxText(child.value))
-      else if (child.type === 'JSXExpressionContainer') {
-        if (child.expression.type !== 'JSXEmptyExpression') flatten(children, evaluate(child.expression, scope, ctx), ctx, slot)
-      } else if (child.type === 'JSXElement' || child.type === 'JSXFragment') {
-        flatten(children, evaluate(child, scope, ctx), ctx, slot)
-      } else throw new SyntaxError('Invalid JSX')
+    const type = tagName(node)
+    const custom = /^[A-Z]/.test(type) && scope.has(type)
+    if (custom && this.document.pending?.has(node)) return new Output([])
+    const attrs: Attributes = { props: Object.create(null) }
+    let result
+    try {
+      if (node.type === 'JSXElement') attributes(node, scope, ctx, attrs)
+      // Keyed containers separate hooks of their descendants even when two
+      // groups reuse the same child key. Closed siblings are cached above.
+      if (node.type === 'JSXElement' && (custom || (scope !== this.env && attrs.identity !== undefined && node.children.length > 0))) {
+        result = this.hooks.component(node.openingElement, attrs.identity, () => this.build(node, type, scope, ctx, attrs, custom))
+      } else result = this.build(node, type, scope, ctx, attrs, false)
+    } catch (error) {
+      if (!(error instanceof UnsupportedOperation) || !independent.has(type)) throw error
+      result = new Output([{ type: '#unavailable', key: attrs.identity, props: { reason: error.operation }, children: [] }])
     }
-    const result = new Output(node.type === 'JSXFragment' ? children : [this.wrap(node, scope, ctx, children)])
     if (scope === this.env) this.output.set(node, result)
     return result
   }
 
-  private wrap(node: JSXElement, scope: Scope, ctx: Context, children: LiveChild[]) {
-    const tag = node.openingElement
-    if (tag.name.type !== 'JSXIdentifier' || tag.attributes.length > 64) throw new SyntaxError('Invalid JSX tag')
-    const type = tag.name.name
-    const props: Record<string, unknown> = Object.create(null)
-    let key: string | number | undefined
-    for (const attr of tag.attributes) {
-      if (attr.type !== 'JSXAttribute' || attr.name.type !== 'JSXIdentifier') throw new SyntaxError('Invalid prop')
-      const name = attr.name.name
-      const expr = attr.value?.type === 'JSXExpressionContainer' ? attr.value.expression : attr.value
-      if (expr?.type === 'JSXEmptyExpression') continue
-      const value = expr ? evaluate(expr, scope, ctx) : true
-      if (name === 'key') {
-        if (typeof value === 'string' || typeof value === 'number') key = ctx.text(String(value))
-      } else if (/^on[A-Z]/.test(name)) {
+  // Mapped children inside an open parent are already complete once their
+  // expression closes. Appending a sibling must not call their hooks again.
+  private childValue(expr: Expression, scope: Scope, ctx: Context): Value {
+    if (scope !== this.env) return evaluate(expr, scope, ctx)
+    if (this.expressions.has(expr)) return this.expressions.get(expr)
+    const value = evaluate(expr, scope, ctx)
+    this.expressions.set(expr, value)
+    return value
+  }
+
+  private build(node: Tag, type: string, scope: Scope, ctx: Context, attrs: Attributes, custom: boolean): Output {
+    const { props, identity } = attrs
+    const children: LiveChild[] = []
+    for (const [slot, child] of node.children.entries()) {
+      if (child.type === 'JSXText') children.push(jsxText(ctx.text(child.value)))
+      else if (child.type === 'JSXExpressionContainer') {
+        if (child.expression.type !== 'JSXEmptyExpression') flatten(children, this.childValue(child.expression, scope, ctx), ctx, slot)
+      } else if (child.type === 'JSXElement' || child.type === 'JSXFragment') {
+        flatten(children, evaluate(child, scope, ctx), ctx, slot)
+      } else throw new SyntaxError('Invalid JSX')
+    }
+    if (node.type === 'JSXFragment' || type === 'Fragment' || type === 'React.Fragment') return new Output(children, identity ?? true)
+    if (custom) {
+      if (children.length) props.children = children.length === 1 && typeof children[0] === 'string' ? children[0] : new Output(children)
+      const value = invoke(scope.get(type), [props], ctx)
+      const rendered: LiveChild[] = []
+      flatten(rendered, value, ctx, 0)
+      return new Output(rendered, identity ?? true)
+    }
+
+    for (const name of Object.keys(props)) {
+      const value = props[name]
+      if (/^on[A-Z]/.test(name)) {
         if (isCallable(value)) props[name] = (input?: unknown) => this.dispatch(value, input)
+        else delete props[name]
       } else if (name === 'src' || name === 'href' || name === 'xlinkHref') {
-        if (typeof value === 'string' && this.urls.has(value)) props[name] = value
-      } else {
-        props[name] = value
+        if (typeof value !== 'string' || !this.document.urls.has(value)) delete props[name]
       }
     }
-    return { type, key, props, children }
+    return new Output([{ type, key: identity, props, children }])
   }
 }

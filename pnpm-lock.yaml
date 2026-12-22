@@ -216,6 +216,9 @@ importers:
       '@astral/ui':
         specifier: workspace:*
         version: link:../ui
+      '@babel/parser':
+        specifier: 7.29.9
+        version: 7.29.9
       acorn:
         specifier: 8.19.0
         version: 8.19.0
