@@ -45,16 +45,36 @@ export function assertEntitlements(plist, { allowJit = false, requireJit = false
   }
 }
 
+async function mapConcurrent(items, limit, worker) {
+  let next = 0
+  let failure
+  const results = new Array(items.length)
+  async function run() {
+    while (!failure && next < items.length) {
+      const index = next++
+      try { results[index] = await worker(items[index], index) } catch (error) { failure ??= error }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
+  if (failure) throw failure
+  return results
+}
+
 async function verifyCode(target, configuration, entitlements, command, architectures) {
-  await command('/usr/bin/codesign', ['--verify', '--all-architectures', '--strict', '--verbose=2', target])
+  const verify = command('/usr/bin/codesign', ['--verify', '--all-architectures', '--strict', '--verbose=2', target])
   // codesign display defaults to the runner's architecture. Inspect every slice
   // explicitly so a universal framework cannot hide different signing metadata.
-  for (const architecture of architectures) {
-    const display = await command('/usr/bin/codesign', ['--display', '--architecture', architecture, '--verbose=4', target])
-    assertSigningMetadata(`${display.stdout}\n${display.stderr}`, configuration, target)
-    const result = await command('/usr/bin/codesign', ['--display', '--architecture', architecture, '--entitlements', ':-', target])
-    assertEntitlements(result.stdout, entitlements, target)
-  }
+  const inspect = (async () => {
+    for (const architecture of architectures) {
+      const [display, result] = await Promise.all([
+        command('/usr/bin/codesign', ['--display', '--architecture', architecture, '--verbose=4', target]),
+        command('/usr/bin/codesign', ['--display', '--architecture', architecture, '--entitlements', ':-', target]),
+      ])
+      assertSigningMetadata(`${display.stdout}\n${display.stderr}`, configuration, target)
+      assertEntitlements(result.stdout, entitlements, target)
+    }
+  })()
+  await Promise.all([verify, inspect])
 }
 
 async function architecturesOf(target, command) {
@@ -87,20 +107,20 @@ export async function verifyChecksums(directory, { names = executableNames, allo
     records.set(entry[2], entry[1])
   }
   if (!allowSubset && records.size !== names.length) throw new Error('Distribution checksum inventory is incomplete.')
-  for (const name of names) {
+  await Promise.all(names.map(async name => {
     if (!records.has(name) || records.get(name) !== await digest(path.join(directory, name))) throw new Error(`Distribution checksum mismatch: ${name}`)
-  }
+  }))
 }
 
 export async function verifyBinaries(directory, { configuration = signingEnvironment(), command = macCommand, names = executableNames, darwin = darwinNames, allowSubset = false } = {}) {
   await verifyChecksums(directory, { names, allowSubset })
-  for (const name of darwin) {
+  await Promise.all(darwin.map(async name => {
     const target = path.join(directory, name)
     const expectedArch = name.endsWith('amd64') ? 'x86_64' : 'arm64'
     const architectures = await architecturesOf(target, command)
     if (architectures.length !== 1 || architectures[0] !== expectedArch) throw new Error(`Unexpected Darwin architecture: ${target}`)
     await verifyCode(target, configuration, { allowJit: false }, command, architectures)
-  }
+  }))
 }
 
 export function verifyEmbeddedBinaries(directory, options) {
@@ -114,8 +134,7 @@ export async function signBinaries(directory, { configuration = signingEnvironme
   }
   // Every consumer receives the exact same already-signed Go bytes. Refresh the
   // complete manifest before Electron seals it into the application resources.
-  const sums = []
-  for (const name of executableNames) sums.push(`${await digest(path.join(directory, name))}  ${name}`)
+  const sums = await Promise.all(executableNames.map(async name => `${await digest(path.join(directory, name))}  ${name}`))
   await writeFile(path.join(directory, 'checksums.txt'), `${sums.join('\n')}\n`)
   await verifyBinaries(directory, { configuration, command })
 }
@@ -153,12 +172,12 @@ export async function verifyApp(app, { configuration = signingEnvironment(), com
     throw new Error('The signed bundle is missing the Astral executable or Electron renderer helper.')
   }
   let mainArchitectures
-  for (const target of files) {
+  await mapConcurrent(files, 4, async target => {
     const goBinary = darwinNames.some(name => target === path.join(binaries, name))
     const architectures = await architecturesOf(target, command)
     if (target === main) mainArchitectures = architectures
     await verifyCode(target, configuration, { allowJit: !goBinary, requireJit: target === main || target.includes('Astral Helper (Renderer).app/Contents/MacOS/') }, command, architectures)
-  }
+  })
   await verifyCode(app, configuration, { allowJit: true, requireJit: true }, command, mainArchitectures)
   await command('/usr/bin/codesign', ['--verify', '--all-architectures', '--deep', '--strict', '--verbose=2', app])
   console.log(`Verified Developer ID identity, Hardened Runtime, secure timestamps, entitlements and resource checksums for ${files.length} Mach-O files in ${app}.`)

@@ -54,9 +54,9 @@ async function inspectReleaseBundle(directory, { publicRelease, environment, req
     const entry = await lstat(path.join(directory, name))
     if (!entry.isFile() || entry.isSymbolicLink()) throw new Error('A sealed release bundle contains a non-regular file.')
   }
-  for (const [name, expected] of sums) {
+  await Promise.all([...sums].map(async ([name, expected]) => {
     if (await digest(path.join(directory, name)) !== expected) throw new Error(`Checksum mismatch before uploading ${name}.`)
-  }
+  }))
   const formats = JSON.parse(await readFile(path.join(directory, 'release-formats.json'), 'utf8'))
   validateDataFormats(formats, { version, sourceSHA: manifest.source_sha })
   for (const key of ['data_formats', 'host_schema', 'core_format', 'core_schema', 'storage_migrations', 'core_module_version', 'migration_status', 'migration_baselines', 'migration_targets', 'computer_environment']) {
@@ -75,8 +75,11 @@ async function inspectReleaseBundle(directory, { publicRelease, environment, req
     if (manifest.signing.macos !== (report.notarization_status === 'accepted' ? 'signed-and-notarized' : 'signed-notarization-pending')) throw new Error('Mac signing manifest must match the actual notarization report.')
   }
   await validateDesktopUpdateFeeds(directory, version)
-  const expectedAssets = new Map()
-  for (const name of files) expectedAssets.set(name, { size: (await stat(path.join(directory, name))).size, digest: `sha256:${sums.get(name) || await digest(path.join(directory, name))}` })
+  const expectedAssets = new Map(await Promise.all(files.map(async name => {
+    const file = path.join(directory, name)
+    const [info, hash] = await Promise.all([stat(file), sums.has(name) ? Promise.resolve(sums.get(name)) : digest(file)])
+    return [name, { size: info.size, digest: `sha256:${hash}` }]
+  })))
   const marker = `<!-- astral-${manifest.purpose}:${manifest.source_sha} -->`
   const notes = await readFile(path.join(directory, 'RELEASE_NOTES.md'), 'utf8')
   if (!notes.includes(marker)) throw new Error('Candidate release notes do not match the source.')

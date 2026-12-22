@@ -1,10 +1,19 @@
 import { createHash } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
-import { appendFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { execFile, execFileSync } from 'node:child_process'
+import { once } from 'node:events'
+import { createWriteStream } from 'node:fs'
+import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { promisify } from 'node:util'
 import { isDirectInvocation, repositoryRoot } from './release-version.mjs'
 import { releaseWorkflowPath, validateBuildMetadata } from './rolling-release-version.mjs'
+
+const execFileAsync = promisify(execFile)
+async function executeAsync(program, args, options) {
+  const { stdout } = await execFileAsync(program, args, options)
+  return stdout
+}
 
 function requireValue(value, message) { if (!value) throw new Error(message) }
 function positive(value, name) {
@@ -55,14 +64,16 @@ function safeEntries(entries) {
     names.add(normalized)
   }
 }
-function inspectArchive(archive, platform, execute) {
+async function inspectArchive(archive, platform, execute) {
   if (platform === 'win32') {
     const script = `$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip=[IO.Compression.ZipFile]::OpenRead($env:ASTRAL_ARCHIVE_ZIP); try { $items=@($zip.Entries | ForEach-Object { $kind=($_.ExternalAttributes -shr 16) -band 61440; @{name=$_.FullName; type=$(if ($kind -eq 40960 -or ($kind -ne 0 -and $kind -ne 32768 -and $kind -ne 16384)) {'special'} elseif ($_.FullName.EndsWith('/')) {'directory'} else {'file'})} }); ConvertTo-Json -InputObject $items -Compress } finally { $zip.Dispose() }`
-    return JSON.parse(execute('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 60_000, maxBuffer: 16 << 20, env: { ...process.env, ASTRAL_ARCHIVE_ZIP: archive } }).replace(/^\uFEFF/, ''))
+    return JSON.parse((await execute('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 60_000, maxBuffer: 16 << 20, env: { ...process.env, ASTRAL_ARCHIVE_ZIP: archive } })).replace(/^\uFEFF/, ''))
   }
-  const listingNames = execute('unzip', ['-Z1', archive], { encoding: 'utf8', timeout: 60_000, maxBuffer: 16 << 20 })
+  const [listingNames, listing] = await Promise.all([
+    execute('unzip', ['-Z1', archive], { encoding: 'utf8', timeout: 60_000, maxBuffer: 16 << 20 }),
+    execute('unzip', ['-Z', '-l', archive], { encoding: 'utf8', timeout: 60_000, maxBuffer: 16 << 20 }),
+  ])
   const names = (listingNames.endsWith('\n') ? listingNames.slice(0, -1) : listingNames).split('\n')
-  const listing = execute('unzip', ['-Z', '-l', archive], { encoding: 'utf8', timeout: 60_000, maxBuffer: 16 << 20 })
   const types = listing.split('\n').flatMap(line => {
     const permission = /^([-dlbcps][rwxstST-]{9})\s/.exec(line)?.[1]
     return permission ? [permission[0] === '-' ? 'file' : permission[0] === 'd' ? 'directory' : 'special'] : []
@@ -82,7 +93,7 @@ async function emptyDestination(output) {
   }
 }
 
-export async function downloadArtifact({ artifactID, runID, output, expectedSHA, environment = process.env, fetch: request = globalThis.fetch, execute = execFileSync, platform = process.platform }) {
+export async function downloadArtifact({ artifactID, runID, output, expectedSHA, environment = process.env, fetch: request = globalThis.fetch, execute = executeAsync, platform = process.platform }) {
   const id = positive(artifactID, 'Artifact ID'), producer = positive(runID, 'Producer run ID')
   if (expectedSHA !== undefined) sourceSHA(expectedSHA)
   const ctx = context(environment, request)
@@ -100,7 +111,11 @@ export async function downloadArtifact({ artifactID, runID, output, expectedSHA,
       response = await request(location.href, { redirect: 'manual', signal: AbortSignal.timeout(15 * 60_000) })
     }
     requireValue(response.ok && response.body, `Artifact archive download failed (HTTP ${response.status}).`)
-    const handle = await open(archive, 'wx', 0o600)
+    const stream = createWriteStream(archive, { flags: 'wx', mode: 0o600 })
+    const closed = new Promise((resolve, reject) => {
+      stream.once('close', resolve)
+      stream.once('error', reject)
+    })
     let size = 0
     const hash = createHash('sha256')
     try {
@@ -108,14 +123,20 @@ export async function downloadArtifact({ artifactID, runID, output, expectedSHA,
         size += chunk.length
         requireValue(size <= artifact.size_in_bytes, 'Artifact archive exceeds its immutable declared size.')
         hash.update(chunk)
-        await handle.writeFile(chunk)
+        if (!stream.write(chunk)) await once(stream, 'drain')
       }
-    } finally { await handle.close() }
+      stream.end()
+      await closed
+    } catch (error) {
+      stream.destroy()
+      await closed.catch(() => {})
+      throw error
+    }
     requireValue(size === artifact.size_in_bytes && `sha256:${hash.digest('hex')}` === artifact.digest, 'Artifact archive does not match its immutable GitHub SHA256 digest and size.')
-    safeEntries(inspectArchive(archive, platform, execute))
+    safeEntries(await inspectArchive(archive, platform, execute))
     createdOutput = await emptyDestination(output)
-    if (platform === 'win32') execute('pwsh', ['-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath $env:ASTRAL_ARCHIVE_ZIP -DestinationPath $env:ASTRAL_ARCHIVE_OUTPUT"], { timeout: 15 * 60_000, stdio: 'pipe', env: { ...process.env, ASTRAL_ARCHIVE_ZIP: archive, ASTRAL_ARCHIVE_OUTPUT: path.resolve(output) } })
-    else execute('unzip', ['-q', archive, '-d', output], { timeout: 15 * 60_000, stdio: 'pipe' })
+    if (platform === 'win32') await execute('pwsh', ['-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath $env:ASTRAL_ARCHIVE_ZIP -DestinationPath $env:ASTRAL_ARCHIVE_OUTPUT"], { timeout: 15 * 60_000, stdio: 'pipe', env: { ...process.env, ASTRAL_ARCHIVE_ZIP: archive, ASTRAL_ARCHIVE_OUTPUT: path.resolve(output) } })
+    else await execute('unzip', ['-q', archive, '-d', output], { timeout: 15 * 60_000, stdio: 'pipe' })
     return artifact
   } catch (error) {
     if (createdOutput) await rm(output, { recursive: true, force: true })

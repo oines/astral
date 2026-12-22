@@ -10,10 +10,15 @@ inputs:
   source-sha:
     required: true
     description: Exact source commit verified by the release resolver
+  setup-node:
+    required: false
+    default: 'true'
+    description: Install Node 26.7.0 unless the calling job already set it up
 runs:
   using: composite
   steps:
-    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+    - if: inputs.setup-node == 'true'
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
         node-version: '26.7.0'
     - name: Download and verify frozen build metadata

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createReadStream, readFileSync } from 'node:fs'
+import { constants, createReadStream, readFileSync } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { desktopArtifactName, desktopUpdateFeeds, writeDesktopUpdateFeeds, validateDesktopUpdateFeeds } from './desktop-update-feeds.mjs'
@@ -62,10 +62,10 @@ export async function validateMacSigningReport(report, { version, sourceSHA, fil
   if (!Array.isArray(report.assets) || report.assets.length !== names.length ||
       new Set(report.assets.map(asset => asset?.name)).size !== names.length ||
       report.assets.some(asset => !asset || !names.includes(asset.name) || !Number.isSafeInteger(asset.size) || asset.size <= 0 || !/^[a-f0-9]{64}$/.test(asset.sha256 || ''))) throw new Error('Mac signing report must describe exactly the four Darwin binaries and four Mac packages.')
-  for (const asset of report.assets) {
+  await Promise.all(report.assets.map(async asset => {
     const file = files.get(asset.name)
     if (!file || (await stat(file)).size !== asset.size || await digest(file) !== asset.sha256) throw new Error(`Mac signing report does not match final artifact bytes: ${asset.name}`)
-  }
+  }))
 }
 
 export async function digest(file) {
@@ -203,12 +203,17 @@ export async function collectCandidate({ input, output, sourceSHA, repository, r
   if (macSigned) await validateMacSigningReport(signingReport, { version, sourceSHA, files: inputs })
   if (buildMetadata !== undefined && (signingReport?.schema_version !== 3 || signingReport.notarization_status !== 'accepted')) throw new Error('Rolling releases require both native Mac architectures and every Apple notarization accepted before sealing.')
   const notarized = signingReport?.notarization_status === 'accepted'
-  for (const name of required) await copyFile(inputs.get(name), path.join(output, name))
+  const copied = await Promise.allSettled(required.map(name => copyFile(inputs.get(name), path.join(output, name), constants.COPYFILE_FICLONE)))
+  const failedCopy = copied.find(result => result.status === 'rejected')
+  if (failedCopy) throw failedCopy.reason
   await writeDesktopUpdateFeeds(output, version)
   await validateDesktopUpdateFeeds(output, version)
   required.push(...desktopUpdateFeeds(version).map(feed => feed.name))
-  const records = []
-  for (const name of required.sort()) records.push({ name, size: (await stat(path.join(output, name))).size, sha256: await digest(path.join(output, name)) })
+  const records = await Promise.all(required.sort().map(async name => {
+    const file = path.join(output, name)
+    const [info, sha256] = await Promise.all([stat(file), digest(file)])
+    return { name, size: info.size, sha256 }
+  }))
   await writeFile(path.join(output, 'checksums.txt'), `${executableNames.map(name => `${records.find(record => record.name === name).sha256}  ${name}`).join('\n')}\n`)
   records.push({ name: 'checksums.txt', size: (await stat(path.join(output, 'checksums.txt'))).size, sha256: await digest(path.join(output, 'checksums.txt')) })
   const manifest = {
@@ -286,8 +291,7 @@ ${capabilities}
 `
   await writeFile(path.join(output, 'RELEASE_NOTES.md'), body)
   const finalFiles = (await readdir(output)).sort()
-  const sums = []
-  for (const name of finalFiles) sums.push(`${await digest(path.join(output, name))}  ${name}`)
+  const sums = await Promise.all(finalFiles.map(async name => `${await digest(path.join(output, name))}  ${name}`))
   await writeFile(path.join(output, 'SHA256SUMS'), `${sums.join('\n')}\n`)
   return manifest
 }

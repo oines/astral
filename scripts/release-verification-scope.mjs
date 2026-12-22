@@ -5,9 +5,11 @@ import { isDirectInvocation, repositoryRoot } from './release-version.mjs'
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value)
 const knownRoots = new Set(['.github', '.husky', 'apps', 'cmd', 'docs', 'internal', 'packages', 'scripts', 'spec'])
 const nonProductFiles = new Set(['README.md', 'README.zh-CN.md', 'AGENTS.md', 'SPEC.md', 'CONTRIBUTING.md', 'SECURITY.md', '.gitignore', '.golangci.yml', 'eslint.config.mjs', 'vitest.config.ts', 'wrangler.jsonc'])
-// These modules implement ordinary Host behavior. Installation, supervision,
-// persistent storage and transport are deliberately outside this allowlist.
+// These modules implement ordinary Host or embedded Web UI behavior. Desktop
+// packaging, installation, supervision, persistent storage and transport are
+// deliberately outside these allowlists.
 const hostModules = new Set(['auth', 'channels', 'domain', 'filestream', 'gateway', 'harness', 'httpcontract', 'messages', 'modelbridge', 'presenter', 'recall', 'schedule', 'search', 'timezone'])
+const frontendPackages = new Set(['intelligent-ui', 'sdk', 'ui'])
 
 export function parseNameStatus(raw) {
   if (typeof raw !== 'string' && !Buffer.isBuffer(raw)) throw new Error('Git name-status output must be text or bytes.')
@@ -38,7 +40,14 @@ function affectedArea(name) {
   if (/(?:^|\/)(?:migrations?|datamigrate)(?:\/|$)/.test(name) || /(?:^|\/)(?:migrate|installer|install)(?:[-_.]|$)/.test(name)) return 'installation_or_migration'
   if (nonProductFiles.has(name) || root === 'docs' || root === '.husky' || name.startsWith('apps/website/') || name === '.github/workflows/website.yml') return undefined
   if (root === 'scripts' || root === '.github') return 'release_or_build'
-  if (root === 'apps' || root === 'packages') return 'desktop_or_frontend'
+  if (root === 'apps') {
+    if (module === 'web') return undefined
+    return 'desktop_or_unknown_app'
+  }
+  if (root === 'packages') {
+    if (frontendPackages.has(module)) return undefined
+    return 'desktop_or_shared_package'
+  }
   if (root === 'cmd' || root === 'spec') return 'entrypoint_or_contract'
   if (root === 'internal') {
     if (hostModules.has(module)) return undefined

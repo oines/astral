@@ -103,13 +103,20 @@ export async function restoreReleaseInputs({ input, output, root = repositoryRoo
   try {
     const packageOutput = path.join(temporary, 'payloads')
     await gather({ ...transport, root, environment, references, output: packageOutput, copyNotarization: false })
-    for (const name of payload) {
+    const verifiedPayloads = await Promise.allSettled(payload.map(async name => {
       const artifact = executableNames.includes(name) ? 'signed-distribution' : name.includes('-mac-') ? `desktop-mac-${name.includes('-arm64.') ? 'arm64' : 'x64'}` : name.includes('-win-') ? 'desktop-win' : 'desktop-linux'
       const source = path.join(packageOutput, artifact, name)
       requireValue(await digest(source) === sums.get(name), `Original package bytes differ from the sealed release index: ${name}.`)
-      await copy(source, path.join(output, name))
-    }
-    for (const name of metadataFiles) await copy(path.join(input, name), path.join(output, name))
+      return [source, path.join(output, name)]
+    }))
+    const failedVerify = verifiedPayloads.find(result => result.status === 'rejected')
+    if (failedVerify) throw failedVerify.reason
+    const copied = await Promise.allSettled([
+      ...verifiedPayloads.map(({ value: [source, target] }) => copy(source, target)),
+      ...metadataFiles.map(name => copy(path.join(input, name), path.join(output, name))),
+    ])
+    const failedCopy = copied.find(result => result.status === 'rejected')
+    if (failedCopy) throw failedCopy.reason
     const verified = await verify(output, { environment, requireSeal: true })
     requireValue(verified.sealSHA256 === expectedIndex && isDeepStrictEqual(verified.manifest, manifest), 'The restored bundle differs from its sealed source and inventory.')
     return { version: manifest.version, source_sha: manifest.source_sha, bundle_sha256: verified.sealSHA256, inputs_sha256: expectedInputs,

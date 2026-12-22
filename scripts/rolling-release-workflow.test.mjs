@@ -159,15 +159,23 @@ test('source validation runs in parallel without making packages while release r
   assert.equal(ci.jobs.native.needs, undefined)
   assert.doesNotMatch(Object.values(ci.jobs).map(script).join('\n'), /build:distribution|package:mac|package:windows|package:linux/)
   assert.match(script(ci.jobs.check), /openapi-generate[\s\S]*sdk-generate[\s\S]*git diff --exit-code/)
-  assert.deepEqual(ci.jobs.native.strategy.matrix.shard, [0, 1, 2, 3])
+  const matrix = ci.jobs.native.strategy.matrix.include
+  assert.ok(Array.isArray(matrix) && matrix.length > 0)
+  for (const [os, count] of [['windows-latest', 4], ['ubuntu-latest', 4], ['macos-15-intel', 2]]) {
+    const entries = matrix.filter(item => item.os === os)
+    assert.deepEqual(entries.map(item => item.shard), Array.from({ length: count }, (_, index) => index), os)
+    assert.ok(entries.every(item => item.shards === count), os)
+  }
+  assert.equal(matrix.length, 10)
   assert.match(script(ci.jobs.native), /test-go-shard\.mjs/)
   for (const check of ['pnpm lint', 'pnpm typecheck', 'pnpm test']) {
     assert.ok(script(ci.jobs.check).includes(check))
     assert.ok(!script(ci.jobs.native).includes(check))
   }
   const runtime = native.runs.steps.map(step => step.run || '').join('\n')
-  for (const check of ['TestDistributionInstallerRegistersActualDaemon', 'pnpm test:desktop-service', 'pnpm test:daemon-service', 'scripts/check-daemon-update.mjs', '--root-user']) assert.ok(runtime.includes(check), check)
+  for (const check of ['TestDistributionInstallerRegistersActualDaemon', 'scripts/check-desktop-service.mjs', 'scripts/check-daemon-service.mjs', 'scripts/check-daemon-update.mjs', '--root-user']) assert.ok(runtime.includes(check), check)
   assert.ok(release.jobs.native.steps.some(step => step.uses === './.github/actions/native-release-checks'))
+  assert.ok(!release.jobs.native.steps.some(step => step.uses?.startsWith('pnpm/action-setup')))
   for (const name of ['mac', 'desktop']) assert.ok(!release.jobs[name].steps.some(step => step.uses === './.github/actions/native-release-checks'))
   assert.match(script(release.jobs.containers), /go test -tags=integration -count=1 -timeout=20m/)
   assert.match(script(release.jobs.desktop), /scripts\/check-headless-install\.mjs/)

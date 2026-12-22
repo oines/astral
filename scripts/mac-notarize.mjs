@@ -280,34 +280,43 @@ async function notarizeApp(app, arch) {
       await staple(app)
       await command('/usr/sbin/spctl', ['--assess', '--type', 'open', '--context', 'context:primary-signature', '--verbose=2', dmg])
     }
-    // staple(app) already validated this exact ticket. Validate the final ZIP
-    // copy below instead of repeating the same Apple network check here.
-    await command('/usr/bin/ditto', ['-c', '-k', '--zlibCompressionLevel', '1', '--sequesterRsrc', '--keepParent', app, zip])
-
-    // Re-open the bytes users download. This also catches packaging an old App
-    // despite successful validation of the unpacked build directory.
-    const extracted = path.join(temporary, 'extracted')
-    await command('/usr/bin/ditto', ['-x', '-k', zip, extracted])
-    const extractedApp = path.join(extracted, 'Astral.app')
-    await verifyNotarizedApp(extractedApp, arch, { notarized })
     const nativeTested = arch === process.arch
-    if (nativeTested) {
-      await command(process.execPath, ['scripts/check-packaged-desktop.mjs'], {
-        env: { ...process.env, ASTRAL_PACKAGED_APP_EXECUTABLE: path.join(extractedApp, 'Contents/MacOS/Astral') }, timeout: 180_000,
-      })
+    // ZIP creation/extraction/launch and read-only DMG mount verification read
+    // disjoint files; overlap them and wait for both to finish cleanup.
+    const verifyZip = async () => {
+      // staple(app) already validated this exact ticket. Validate the final ZIP
+      // copy below instead of repeating the same Apple network check here.
+      await command('/usr/bin/ditto', ['-c', '-k', '--zlibCompressionLevel', '1', '--sequesterRsrc', '--keepParent', app, zip])
+
+      // Re-open the bytes users download. This also catches packaging an old App
+      // despite successful validation of the unpacked build directory.
+      const extracted = path.join(temporary, 'extracted')
+      await command('/usr/bin/ditto', ['-x', '-k', zip, extracted])
+      const extractedApp = path.join(extracted, 'Astral.app')
+      await verifyNotarizedApp(extractedApp, arch, { notarized })
+      if (nativeTested) {
+        await command(process.execPath, ['scripts/check-packaged-desktop.mjs'], {
+          env: { ...process.env, ASTRAL_PACKAGED_APP_EXECUTABLE: path.join(extractedApp, 'Contents/MacOS/Astral') }, timeout: 180_000,
+        })
+      }
     }
-    const mount = path.join(temporary, 'mounted-dmg')
-    await mkdir(mount)
-    await command('/usr/bin/hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mount, dmg])
-    // The mounted copy predates App stapling. Its outer DMG has already passed
-    // stapler validation; require the enclosed App's signature and Gatekeeper
-    // acceptance without claiming that this copy carries its own ticket.
-    try { await verifyNotarizedApp(path.join(mount, 'Astral.app'), arch, { stapled: false, notarized }) }
-    finally { await command('/usr/bin/hdiutil', ['detach', mount]) }
+    const verifyDmg = async () => {
+      const mount = path.join(temporary, 'mounted-dmg')
+      await mkdir(mount)
+      await command('/usr/bin/hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mount, dmg])
+      // The mounted copy predates App stapling. Its outer DMG has already passed
+      // stapler validation; require the enclosed App's signature and Gatekeeper
+      // acceptance without claiming that this copy carries its own ticket.
+      try { await verifyNotarizedApp(path.join(mount, 'Astral.app'), arch, { stapled: false, notarized }) }
+      finally { await command('/usr/bin/hdiutil', ['detach', mount]) }
+    }
+    const verifications = await Promise.allSettled([verifyZip(), verifyDmg()])
+    const failed = verifications.find(result => result.status === 'rejected')
+    if (failed) throw failed.reason
     await writeReport(arch, {
       version, source_sha: configuration.sourceSHA, arch, native_tested: nativeTested,
       team_id: configuration.team, certificate_expires_at: configuration.expiration,
-      notarizations: [dmgSubmission], assets: [await asset(zip), await asset(dmg)],
+      notarizations: [dmgSubmission], assets: await Promise.all([asset(zip), asset(dmg)]),
     })
   } finally { await rm(temporary, { recursive: true, force: true }) }
 }

@@ -67,6 +67,7 @@ jobs:
     timeout-minutes: 30
     env:
       GOWORK: 'off'
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -83,7 +84,7 @@ jobs:
         with:
           node-version: '26.7.0'
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @astral/web... --filter astral install --frozen-lockfile
       - name: Freeze this build's source, version and producer identity
         run: node scripts/rolling-release-version.mjs freeze --output release-build-metadata/release-build.json
       - name: Apply the frozen version in the runner checkout

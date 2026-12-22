@@ -1,3 +1,4 @@
+import { constants } from 'node:fs'
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -52,7 +53,7 @@ async function copyExact(source, target) {
     requireValue(info.isFile() && !info.isSymbolicLink() && await digest(source) === await digest(target), 'A different file already occupies a final package input path.')
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
-    await copyFile(source, target)
+    await copyFile(source, target, constants.COPYFILE_FICLONE)
   }
 }
 
@@ -112,7 +113,7 @@ export async function gatherPackageInputs({ root = repositoryRoot, environment =
       checksums.set(match[2], match[1])
     }
     requireValue(checksums.size === executableNames.length, 'Signed program checksum inventory is incomplete.')
-    for (const name of executableNames) requireValue(await digest(path.join(temporary, 'signed-distribution', name)) === checksums.get(name), 'Signed program bytes differ from their frozen checksums.')
+    await Promise.all(executableNames.map(async name => requireValue(await digest(path.join(temporary, 'signed-distribution', name)) === checksums.get(name), 'Signed program bytes differ from their frozen checksums.')))
     const partials = [
       ['mac-notary-binaries', 'binaries.json', undefined],
       ...['x64', 'arm64'].map(arch => [`desktop-mac-${arch}`, `notarization/${arch}.json`, arch]),
@@ -121,17 +122,21 @@ export async function gatherPackageInputs({ root = repositoryRoot, environment =
       const report = JSON.parse(await readFile(path.join(temporary, name, file), 'utf8'))
       requireValue(report.version === version && report.source_sha === metadata.source_sha && report.arch === arch, 'A notarization partial differs from the frozen release source/version/architecture.')
     }
+    const copies = []
     for (const [name, files] of plans) {
       for (const file of files) {
         const source = path.join(temporary, name, file)
         if (name === 'mac-notary-binaries' || file.startsWith('notarization/')) {
-          if (copyNotarization) await copyExact(source, path.join(root, 'apps/desktop/release', name === 'mac-notary-binaries' ? 'notarization/binaries.json' : file))
+          if (copyNotarization) copies.push([source, path.join(root, 'apps/desktop/release', name === 'mac-notary-binaries' ? 'notarization/binaries.json' : file)])
         } else {
-          await copyExact(source, path.join(output, name, file))
-          if (copyNotarization && name.startsWith('desktop-mac-')) await copyExact(source, path.join(root, 'apps/desktop/release', file))
+          copies.push([source, path.join(output, name, file)])
+          if (copyNotarization && name.startsWith('desktop-mac-')) copies.push([source, path.join(root, 'apps/desktop/release', file)])
         }
       }
     }
+    const copied = await Promise.allSettled(copies.map(([source, target]) => copyExact(source, target)))
+    const failedCopy = copied.find(result => result.status === 'rejected')
+    if (failedCopy) throw failedCopy.reason
     if (references === undefined) {
       const file = path.join(root, '.release-metadata/package-inputs.json'), bytes = `${JSON.stringify(frozen, null, 2)}\n`
       try { await writeFile(file, bytes, { flag: 'wx', mode: 0o600 }) }

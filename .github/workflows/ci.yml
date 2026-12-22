@@ -52,6 +52,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GOWORK: off
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - name: Validate the selected source SHA
         shell: bash
@@ -82,7 +83,7 @@ jobs:
         with:
           node-version: 26.7.0
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter '!astral-website' install --frozen-lockfile
       - name: Check release versions and asset contracts
         run: |
           node scripts/release-version.mjs check
@@ -108,12 +109,41 @@ jobs:
           pnpm sdk-generate
           git diff --exit-code -- spec/openapi/astral.json packages/sdk/src
   native:
-    name: Native ${{ matrix.os }} (race ${{ matrix.shard }})
+    name: Native ${{ matrix.os }} (race ${{ matrix.shard }}/${{ matrix.shards }})
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-15]
-        shard: [0, 1, 2, 3]
+        include:
+          - os: windows-latest
+            shard: 0
+            shards: 4
+          - os: windows-latest
+            shard: 1
+            shards: 4
+          - os: windows-latest
+            shard: 2
+            shards: 4
+          - os: windows-latest
+            shard: 3
+            shards: 4
+          - os: ubuntu-latest
+            shard: 0
+            shards: 4
+          - os: ubuntu-latest
+            shard: 1
+            shards: 4
+          - os: ubuntu-latest
+            shard: 2
+            shards: 4
+          - os: ubuntu-latest
+            shard: 3
+            shards: 4
+          - os: macos-15-intel
+            shard: 0
+            shards: 2
+          - os: macos-15-intel
+            shard: 1
+            shards: 2
     runs-on: ${{ matrix.os }}
     env:
       GOWORK: off
@@ -148,7 +178,8 @@ jobs:
       - name: Run the native race shard
         env:
           TEST_SHARD: ${{ matrix.shard }}
-        run: node scripts/test-go-shard.mjs "$TEST_SHARD" 4
+          TEST_SHARDS: ${{ matrix.shards }}
+        run: node scripts/test-go-shard.mjs "$TEST_SHARD" "$TEST_SHARDS"
         shell: bash
       - if: matrix.shard == 0
         run: go test -v github.com/oines/astral-core/standardtools/... -timeout 4m

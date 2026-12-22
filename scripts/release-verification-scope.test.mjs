@@ -10,21 +10,23 @@ import { parseNameStatus, releaseVerificationScope, scopeForChanges, writeScopeO
 const baseSHA = 'a'.repeat(40), sourceSHA = 'b'.repeat(40)
 const scope = paths => scopeForChanges({ baseSHA, sourceSHA, changes: paths.map(name => ({ status: 'M', paths: [name] })) })
 
-test('ordinary Host work can omit only the prepublication old-App fixture', () => {
+test('ordinary Host and embedded Web UI work can omit only the prepublication old-App fixture', () => {
   for (const name of [
     'internal/harness/inputs.go', 'internal/channels/weixin.go', 'internal/modelbridge/requests.go',
     'internal/messages/archive.go', 'internal/gateway/session.go', 'internal/schedule/service.go',
     'internal/search/request.go', 'internal/domain/session.go', 'internal/auth/settings.go',
+    'apps/web/src/components/settings/DesktopUpdates.vue', 'apps/web/src/App.vue',
+    'packages/ui/src/Button.vue', 'packages/intelligent-ui/src/runtime/clock.ts', 'packages/sdk/src/client.gen.ts',
     'docs/releasing.md', 'README.md', 'apps/website/src/content/docs/docs/start.md',
     'scripts/mac-notarize.test.mjs', 'apps/desktop/src/main/updates.test.ts', 'internal/platform/installations_test.go',
   ]) assert.equal(scope([name]).full_desktop_update, false, name)
 })
 
-test('Desktop, installation, migrations, dependencies, release orchestration and unknown inputs require the full fixture', () => {
+test('Desktop, icons, config, installation, migrations, dependencies, release orchestration and unknown inputs require the full fixture', () => {
   for (const name of [
     'apps/desktop/src/main/updates.ts', 'apps/desktop/src/main/index.ts', 'apps/desktop/src/preload/index.ts',
     'apps/desktop/electron-builder.release.cjs', 'apps/desktop/electron.vite.config.ts',
-    'apps/web/src/components/settings/DesktopUpdates.vue', 'packages/ui/src/Button.vue',
+    'packages/icons/assets/astral-mark.svg', 'packages/config/tsconfig.json', 'packages/unknown/index.ts', 'apps/new-shell/index.ts',
     'internal/platform/daemon_update.go', 'internal/cli/serve.go', 'internal/datamigrate/upgrade.go',
     'internal/persistence/migrations/00007_next.sql', 'internal/persistence/migrate.go', 'internal/persistence/store.go',
     'internal/daemonservice/update.go', 'internal/serverupdate/update.go', 'internal/releasefeed/releases.go',

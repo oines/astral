@@ -247,17 +247,13 @@ jobs:
       RELEASE_SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
       CSC_IDENTITY_AUTO_DISCOVERY: 'true'
       GOWORK: 'off'
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.validate.outputs.source_sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/release-source
-        with:
-          metadata-artifact-id: ${{ needs.validate.outputs.build_metadata_artifact_id }}
-          build-run-id: ${{ needs.validate.outputs.build_run_id }}
-          source-sha: ${{ needs.validate.outputs.source_sha }}
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: '10.31.0'
@@ -265,6 +261,12 @@ jobs:
         with:
           node-version: '26.7.0'
           cache: pnpm
+      - uses: ./.github/actions/release-source
+        with:
+          metadata-artifact-id: ${{ needs.validate.outputs.build_metadata_artifact_id }}
+          build-run-id: ${{ needs.validate.outputs.build_run_id }}
+          source-sha: ${{ needs.validate.outputs.source_sha }}
+          setup-node: 'false'
       - name: Select desktop tool cache directories
         shell: bash
         run: |
@@ -283,7 +285,7 @@ jobs:
             ${{ runner.temp }}/astral-electron-builder-cache
           key: desktop-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: desktop-tools-${{ runner.os }}-${{ runner.arch }}-
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @astral/desktop... --filter astral install --frozen-lockfile
       - name: Download the exact signed unified programs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -383,17 +385,13 @@ jobs:
     env:
       GOWORK: 'off'
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.validate.outputs.source_sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/release-source
-        with:
-          metadata-artifact-id: ${{ needs.validate.outputs.build_metadata_artifact_id }}
-          build-run-id: ${{ needs.validate.outputs.build_run_id }}
-          source-sha: ${{ needs.validate.outputs.source_sha }}
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: '10.31.0'
@@ -401,6 +399,12 @@ jobs:
         with:
           node-version: '26.7.0'
           cache: pnpm
+      - uses: ./.github/actions/release-source
+        with:
+          metadata-artifact-id: ${{ needs.validate.outputs.build_metadata_artifact_id }}
+          build-run-id: ${{ needs.validate.outputs.build_run_id }}
+          source-sha: ${{ needs.validate.outputs.source_sha }}
+          setup-node: 'false'
       - name: Select desktop tool cache directories
         shell: bash
         run: |
@@ -419,7 +423,7 @@ jobs:
             ${{ runner.temp }}/astral-electron-builder-cache
           key: desktop-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: desktop-tools-${{ runner.os }}-${{ runner.arch }}-
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @astral/desktop... --filter astral install --frozen-lockfile
       - name: Download the exact signed unified programs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -459,6 +463,11 @@ jobs:
           $env:ASTRAL_PACKAGED_APP_EXECUTABLE = Join-Path $astralExtracted 'Astral.exe'
           pnpm test:packaged-desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - if: runner.os == 'Linux'
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26.4'
+          cache: true
       - name: Verify headless installation and recovery before registering the DEB
         if: runner.os == 'Linux'
         run: node scripts/check-headless-install.mjs
@@ -534,14 +543,6 @@ jobs:
           metadata-artifact-id: ${{ needs.validate.outputs.build_metadata_artifact_id }}
           build-run-id: ${{ needs.validate.outputs.build_run_id }}
           source-sha: ${{ needs.validate.outputs.source_sha }}
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          version: '10.31.0'
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '26.7.0'
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
       - name: Download the exact signed unified programs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -586,7 +587,11 @@ jobs:
         run: chmod +x dist/bin/astral-*
       - name: Reserve space for the pinned environment
         run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /opt/hostedtoolcache/CodeQL &
+          wait
           docker builder prune --force
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
