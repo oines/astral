@@ -1,0 +1,29 @@
+const [watch, setWatch] = useState({ origin: null, elapsed: 0, paused: false })
+const running = watch.origin !== null
+useEffect(() => {
+  if (!running) return
+  const tick = () => {
+    const now = Date.now()
+    setWatch(w => w.origin === null ? w : { ...w, elapsed: Math.max(w.elapsed, now - w.origin) })
+  }
+  tick()
+  const id = setInterval(tick, 1000)
+  return () => clearInterval(id)
+}, [running])
+const toggle = () => {
+  const now = Date.now()
+  setWatch(w => w.origin === null
+    ? { ...w, origin: now - w.elapsed, paused: false }
+    : { origin: null, elapsed: Math.max(w.elapsed, now - w.origin), paused: true })
+}
+const seconds = Math.floor(watch.elapsed / 1000)
+const two = n => String(n).padStart(2, "0")
+const time = two(Math.floor(seconds / 60)) + ":" + two(seconds % 60)
+<Stack gap={12} style={{ alignItems: "center" }}>
+  <Text color="muted" size="sm">秒表</Text>
+  <Text size={36} weight="medium" style={{ fontVariantNumeric: "tabular-nums" }}>{time}</Text>
+  <Row justify="center">
+    <Button variant="primary" onClick={toggle}>{running ? "暂停" : watch.paused ? "继续" : "开始"}</Button>
+    <Button onClick={() => setWatch({ origin: null, elapsed: 0, paused: false })}>重置</Button>
+  </Row>
+</Stack>

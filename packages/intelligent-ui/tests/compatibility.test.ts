@@ -174,3 +174,75 @@ const value = v === 2 ? missing(v) : v
     expect(() => example(source)).toThrow()
   })
 })
+
+describe('local updates', () => {
+  it('applies common object and list edits without mutating prior state', () => {
+    const app = example(`
+const [data,set] = useState({ scores: [1,2,3], turn: 0 })
+const edit = () => set(prev => {
+  const next = [...prev.scores]
+  next[0]++
+  const cut = next.splice(1, 1, 10)
+  const row = {...prev, ...(false && {turn:100})}
+  row.turn += cut[0]
+  Object.assign(row, {scores:next})
+  return row
+})
+const ok = 'scores' in data && data != null
+<Stack><Button {...false} onClick={edit}/><Text>{ok && data.scores.join(",")} / {data.turn}</Text></Stack>`)
+    expect(app.event('Button', 0)).toBe(true)
+    expect(app.get('Text')[0]!.children.join('')).toBe('2,10,3 / 2')
+    expect(app.event('Button', 0)).toBe(true)
+    expect(app.get('Text')[0]!.children.join('')).toBe('3,10,3 / 12')
+  })
+
+  it('accepts event-local sampling and blocks writes to captured render data', () => {
+    const app = example(`
+const [v,set] = useState(0)
+const list = [1]
+<Stack><Button onClick={() => set(1 + Math.floor(Math.random() * 6))}/><Button onClick={() => {list[0]++;set(-1)}}/><Stat value={v}/></Stack>`)
+    expect(app.event('Button', 0)).toBe(true)
+    const n = app.get('Stat')[0]!.props.value
+    expect(n).toBeGreaterThanOrEqual(1)
+    expect(n).toBeLessThanOrEqual(6)
+    expect(app.event('Button', 1)).toBe(false)
+    expect(app.get('Stat')[0]!.props.value).toBe(n)
+  })
+
+  it('provides scoped event actions and local geometry', () => {
+    const app = example(`
+const [v,set] = useState(0)
+<Stack><Button onClick={e => {
+ e.preventDefault()
+ e.stopPropagation()
+ set(e.currentTarget.getBoundingClientRect().width)
+}}/><Stat value={v}/></Stack>`)
+    let calls = 0
+    const count = () => { calls++ }
+    const send = app.get('Button')[0]!.props.onClick as LiveEvent
+    expect(send({}, { preventDefault: count, stopPropagation: count }, () => ({
+      width: 240, height: 10, left: 50, top: 60, bottom: 70, right: 290, x: 50, y: 60,
+    }))).toBe(true)
+    expect(app.get('Stat')[0]!.props.value).toBe(240)
+    expect(calls).toBe(2)
+  })
+})
+
+it('keeps nested edits to a data ref or state draft local to the transaction', () => {
+  const app = example(`
+const pos = useRef({ x: 0 })
+const [rows, setRows] = useState([{ x: 1 }])
+const update = fail => {
+  pos.current.x++
+  setRows(prev => {
+    const draft = [...prev]
+    draft[0].x += pos.current.x
+    return draft
+  })
+  if (fail) missing()
+}
+<Button onClick={update}>{rows[0].x}</Button>`)
+  expect(app.event('Button', 0, true)).toBe(false)
+  expect(app.event('Button', 0, false)).toBe(true)
+  expect(app.get('Button')[0]?.children).toEqual(['2'])
+})

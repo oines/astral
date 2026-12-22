@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { checkState, createContext, invoke, read, UnsupportedOperation, type Value } from '../runtime/values'
 import { construct, dateValue, globals, method, owns, property } from './international'
+import { stringMethod } from './strings'
 
 const budget = () => createContext(() => { throw new Error('unexpected JSX') })
 const call = (obj: Value, name: string, ...args: Value[]) => method(obj, name, args, budget())
@@ -41,10 +42,37 @@ describe('live numeric labels', () => {
     expect(call(globals.Intl, 'getCanonicalLocales', 'zh-cn')).toEqual(['zh-CN'])
     const fmt = property(direct, 'format', budget())
     expect([100, 200].map((n, i, arr) => invoke(fmt, [n, i, arr], budget()))).toEqual([100, 200].map(expected.format))
-    const decimal = '9007199254740993.12'
-    expect(call(direct, 'format', decimal)).toBe(expected.format(decimal))
+    for (const decimal of ['9007199254740993.12', ' 9007199254740993.12 ', '900719925474099312e-2'] as const) {
+      expect(call(direct, 'format', decimal)).toBe(expected.format(decimal))
+    }
     expect(call(direct, 'formatRange', 1, 2)).toEqual(expected.formatRange(1, 2))
     expect(call(direct, 'formatRangeToParts', 1, 2)).toEqual(expected.formatRangeToParts(1, 2))
+  })
+
+  it('formats measured values with their units', () => {
+    const opts = { style: 'unit', unit: 'kilometer-per-hour', unitDisplay: 'long' } as const
+    expect(call(12.5, 'toLocaleString', 'zh-CN', opts)).toBe((12.5).toLocaleString('zh-CN', opts))
+  })
+})
+
+describe('live sorting', () => {
+  it('exposes a bound, budgeted comparator with the requested collation', () => {
+    const langs = ['zh-CN', 'en']
+    const opts = { sensitivity: 'base', numeric: true } as const
+    const expected = new Intl.Collator(langs, opts)
+    const ctor = property(globals.Intl, 'Collator', budget())
+    const cmp = construct(ctor, [langs, opts], budget())
+    expect(call(ctor, 'supportedLocalesOf', langs)).toEqual(Intl.Collator.supportedLocalesOf(langs))
+    expect(call(cmp, 'resolvedOptions')).toEqual(expected.resolvedOptions())
+    const compare = property(cmp, 'compare', budget())
+    const names = ['张10', '李', '张2', '王']
+    expect(names.toSorted((a, b) => Number(invoke(compare, [a, b], budget())))).toEqual(names.toSorted(expected.compare))
+    expect(call(cmp, 'compare', 'É', 'e')).toBe(0)
+    expect(call(cmp, 'compare', 10, 2)).toBeGreaterThan(0)
+    expect(() => property(cmp, 'format', budget())).toThrow('Intl.Collator.format')
+    const event = budget()
+    event.step(99999)
+    expect(() => invoke(compare, ['a', 'b'], event)).toThrow(/limit exceeded/)
   })
 })
 
@@ -83,11 +111,24 @@ describe('live date labels', () => {
     expect(call(fmt, 'formatRange', makeDate(0), date)).toBe(expected.formatRange(0, reference))
     expect(call(fmt, 'formatRangeToParts', makeDate(0), date)).toEqual(expected.formatRangeToParts(0, reference))
     expect(call(ctor, 'supportedLocalesOf', 'fr-FR')).toEqual(Intl.DateTimeFormat.supportedLocalesOf('fr-FR'))
+    const clock = { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false } as const
     for (const k of ['toLocaleDateString', 'toLocaleTimeString', 'toLocaleString'] as const) {
-      for (const config of [{ timeZone: 'UTC' }, { timeZone: 'Asia/Shanghai', hour12: false }, opts]) {
+      for (const config of [{ timeZone: 'UTC' }, { timeZone: 'Asia/Shanghai', hour12: false }, clock, opts]) {
         expect(call(date, k, 'zh-CN', config)).toBe(reference[k]('zh-CN', config))
       }
     }
+  })
+
+  it('keeps localized relative labels and the units on numeric parts', () => {
+    const opts = { numeric: 'auto' } as const
+    const expected = new Intl.RelativeTimeFormat('zh-CN', opts)
+    const ctor = property(globals.Intl, 'RelativeTimeFormat', budget())
+    const fmt = construct(ctor, ['zh-CN', opts], budget())
+    expect(call(ctor, 'supportedLocalesOf', ['zh-CN'])).toEqual(Intl.RelativeTimeFormat.supportedLocalesOf(['zh-CN']))
+    expect(call(fmt, 'resolvedOptions')).toEqual(expected.resolvedOptions())
+    expect(call(fmt, 'format', 1, 'day')).toBe(expected.format(1, 'day'))
+    expect(call(fmt, 'formatToParts', -2.5, 'minutes')).toEqual(expected.formatToParts(-2.5, 'minutes'))
+    expect(() => call(fmt, 'format', 3, 'invalid')).toThrow(UnsupportedOperation)
   })
 })
 
@@ -98,7 +139,8 @@ describe('Intl isolation and budgets', () => {
     const languages = Object.defineProperty([], '0', { get: spy })
     const hostile = { valueOf: spy, toString: spy }
     const fmt = call(globals.Intl, 'NumberFormat')
-    for (const opaque of [makeDate(0), fmt, globals.Date, globals.Math, globals.Intl]) {
+    const collator = call(globals.Intl, 'Collator')
+    for (const opaque of [makeDate(0), fmt, collator, globals.Date, globals.Math, globals.Intl]) {
       expect(owns(opaque)).toBe(true)
       expect(() => checkState(opaque)).toThrow()
       expect(() => read(opaque, 'value')).toThrow()
@@ -108,11 +150,23 @@ describe('Intl isolation and budgets', () => {
     expect(() => construct(globals.Number, [], budget())).toThrow()
     expect(() => call(globals.Math, 'random')).toThrow()
     expect(() => call(globals.Intl, 'NumberFormat', 'en', vendor)).toThrow()
+    expect(() => stringMethod('a', 'localeCompare', ['b', 'en', vendor], budget())).toThrow()
+    expect(() => call(collator, 'compare', 'a', hostile)).toThrow()
     expect(() => call(5, 'toLocaleString', languages)).toThrow()
     expect(() => call(fmt, 'format', hostile)).toThrow()
     expect(() => call(globals.Math, 'max', hostile)).toThrow()
     expect(() => makeDate(hostile)).toThrow()
     expect(spy).not.toHaveBeenCalled()
+  })
+
+  it('shares the bounded formatter cache between localeCompare and Collator', () => {
+    const ctx = budget()
+    for (let i = 0; i < 15; i++) method(1, 'toLocaleString', ['en', { minimumFractionDigits: i }], ctx)
+    const args = ['zh-CN', { numeric: true }]
+    method(globals.Intl, 'Collator', args, ctx)
+    expect(stringMethod('项2', 'localeCompare', ['项10', ...args], ctx)).toBeLessThan(0)
+    expect(() => stringMethod('项2', 'localeCompare', ['项10', 'zh-CN', { numeric: false }], ctx)).toThrow()
+    expect(stringMethod('项2', 'localeCompare', ['项10', 'zh-CN', { numeric: false }], budget())).toBeGreaterThan(0)
   })
 
   it('distinguishes missing operations from access violations', () => {

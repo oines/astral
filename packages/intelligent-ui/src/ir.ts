@@ -8,5 +8,19 @@ export interface LiveNode {
 }
 
 export type LiveChild = LiveNode | string
-export type LiveEvent = (value?: unknown) => void | boolean
+export interface EventActions {
+  preventDefault: () => void
+  stopPropagation: () => void
+}
+export interface EventBounds {
+  x: number
+  y: number
+  top: number
+  left: number
+  right: number
+  bottom: number
+  width: number
+  height: number
+}
+export type LiveEvent = (value?: unknown, actions?: EventActions, bounds?: () => EventBounds) => void | boolean
 export type RenderImage = (src: string, alt: string, fit?: string, svg?: Readonly<Record<string, unknown>>) => VNodeChild

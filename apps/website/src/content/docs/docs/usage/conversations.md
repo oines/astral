@@ -24,7 +24,9 @@ Clicking **Stop** halts the active run, but already modified files or sent exter
 
 In Astral Web and Desktop, a Bot can include interactive charts and diagrams in a reply. Try a slider or switch options as soon as they appear, even while the Bot is still writing. Images can come from [files the Bot can access](/docs/usage/files/) or from external websites. Your device loads external images directly from those sites.
 
-Changes apply only to the chart you’re viewing. Reopening the session restores its initial values. To have the Bot use your choices, include them in your next message. Chat apps can’t display the interactive controls, so ask the Bot to share the conclusions as text.
+Timers in a reply can count down on their own. The display stops updating when you switch tabs or scroll the timer out of view. For an alert at a specific time, use your device’s alarm.
+
+Interactions stay on the current page. Reopening the session restores the initial values. To have the Bot use your choices, include them in your next message. Chat apps can’t display the interactive controls, so ask the Bot to share the conclusions as text.
 
 ## Subagents
 

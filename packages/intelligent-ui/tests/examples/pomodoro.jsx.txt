@@ -1,0 +1,59 @@
+const modes = ["专注", "短休息", "长休息"]
+const durations = [25, 5, 15].map(minutes => minutes * 60000)
+const paints = ["#df644e", "success", "accent"]
+const [clock, setClock] = useState({ mode: 0, left: durations[0], deadline: null, paused: false, focus: 0, rest: 0 })
+const refresh = (s, now) => {
+  if (s.deadline === null) return s
+  const left = Math.max(0, Math.min(s.left, s.deadline - now))
+  if (left > 0) return { ...s, left }
+  return { ...s, left: 0, deadline: null, focus: s.focus + (s.mode === 0 ? 1 : 0), rest: s.rest + (s.mode === 0 ? 0 : 1) }
+}
+useEffect(() => {
+  if (clock.deadline === null) return
+  const tick = () => {
+    const now = Date.now()
+    setClock(s => refresh(s, now))
+  }
+  tick()
+  const id = setInterval(tick, 1000)
+  return () => clearInterval(id)
+}, [clock.deadline])
+const toggle = () => {
+  const now = Date.now()
+  setClock(s => {
+    if (s.deadline !== null) {
+      const current = refresh(s, now)
+      return { ...current, deadline: null, paused: current.left > 0 }
+    }
+    const left = s.left || durations[s.mode]
+    return { ...s, left, deadline: now + left, paused: false }
+  })
+}
+const reset = mode => {
+  const now = Date.now()
+  setClock(s => ({ ...refresh(s, now), mode, left: durations[mode], deadline: null, paused: false }))
+}
+const running = clock.deadline !== null
+const seconds = Math.ceil(clock.left / 1000)
+const two = n => String(n).padStart(2, "0")
+const time = two(Math.floor(seconds / 60)) + ":" + two(seconds % 60)
+const status = !clock.left ? "已完成" : clock.paused ? "已暂停" : running ? (clock.mode === 0 ? "专注中" : "休息中") : modes[clock.mode] + "时间"
+const paint = paints[clock.mode]
+<Stack gap={16} style={{ alignItems: "center" }}>
+  <Tabs label="番茄钟模式" options={modes} value={clock.mode} onChange={mode => { if (mode !== clock.mode) reset(mode) }} />
+  <svg width={248} height={248} viewBox="0 0 248 248" role="img" aria-label={status + "，剩余 " + time}>
+    <circle cx="124" cy="124" r="113" fill="none" stroke="surface" strokeWidth="10" />
+    <circle cx="124" cy="124" r="113" fill="none" stroke={paint} strokeWidth="10" strokeLinecap="round" pathLength="100" strokeDasharray="100 100" strokeDashoffset={100 * (1 - clock.left / durations[clock.mode])} transform="rotate(-90 124 124)" />
+    <circle cx="124" cy="124" r="97" fill="none" stroke="panel-line" strokeWidth="4" pathLength="120" strokeDasharray="0.5 9.5" />
+    <text x="124" y="134" textAnchor="middle" fontSize="50" fontWeight="600" letterSpacing="-1" fill="ink">{time}</text>
+    <text x="124" y="163" textAnchor="middle" fontSize="15" fill="muted">{status}</text>
+  </svg>
+  <Row justify="center" gap={10}>
+    <Button variant="primary" style={{ minWidth: 104 }} onClick={toggle}>{running ? "暂停" : clock.paused ? "继续" : "开始"}</Button>
+    <Button style={{ minWidth: 76 }} onClick={() => reset(clock.mode)}>重置</Button>
+  </Row>
+  <Row justify="center" gap={22}>
+    <Text color="muted" size="sm">专注 {clock.focus} 次</Text>
+    <Text color="muted" size="sm">休息 {clock.rest} 次</Text>
+  </Row>
+</Stack>

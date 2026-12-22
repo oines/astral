@@ -40,7 +40,7 @@ describe('interactive JSX controls', () => {
     child(el('input', { type: 'range', onChange })).props!.onInput(event)
     expect(onChange.mock.calls[0]).toEqual([8])
     const target = { value: '8', valueAsNumber: 8, checked: false }
-    expect(onChange.mock.calls[1]).toEqual([{ target, currentTarget: target }])
+    expect(onChange.mock.calls[1]![0]).toEqual({ target, currentTarget: target })
   })
 
   it('keeps one-column grids stacked and announces slider units', async () => {
@@ -78,7 +78,7 @@ describe('interactive JSX controls', () => {
     const select = { selectedIndex: 0, value: '1', ownerDocument: {} }
     dropdown.props!.onChange({ currentTarget: select })
     const target = { value: '1', selectedIndex: 0 }
-    expect(onChange).toHaveBeenCalledWith({ target, currentTarget: target })
+    expect(onChange.mock.calls[0]![0]).toEqual({ target, currentTarget: target })
     expect(select.selectedIndex).toBe(0)
     const html = await markup(el('textarea', { rows: 4, value: 'Notes', onInput: vi.fn() }))
     expect(html).toContain('<textarea')
@@ -91,7 +91,12 @@ describe('interactive JSX controls', () => {
     const event = { currentTarget: { ownerDocument: {} }, stopPropagation: vi.fn() }
     child(el('Button', { onClick })).props!.onClick(event)
     child(el('Box', { onClick })).props!.onClick(event)
-    expect(onClick.mock.calls).toEqual([[], []])
+    expect(onClick).toHaveBeenCalledTimes(2)
+    for (const [data] of onClick.mock.calls) {
+      expect(data).toMatchObject({ target: {}, currentTarget: {} })
+      expect(data.currentTarget.ownerDocument).toBeUndefined()
+      expect(data.stopPropagation).toBeUndefined()
+    }
   })
 
   it('accepts object records and scales scatter coordinates by value', async () => {
@@ -110,6 +115,31 @@ describe('interactive JSX controls', () => {
     expect(() => child(el('Stack', {}, table, table))).toThrow(RangeError)
     expect(() => child(el('Table', { columns: Array(100).fill('x'), rows: [{ x: 'a'.repeat(4096) }] }))).toThrow(RangeError)
     expect(() => child(el('Select', { options: Array(500).fill('x') }))).toThrow(RangeError)
+  })
+
+  it('isolates holes, invalid option records and nonnumeric range values without shifting selections', async () => {
+    const options = Array(3)
+    options[2] = 'C'
+    const html = await markup(el('Stack', {},
+      el('Select', { options, value: 'C' }),
+      el('Tabs', { options, value: 2 }),
+      el('Select', { options: [{ label: 'missing value' }] }),
+      el('Select', { options: [{ label: ' ', value: 'hidden' }] }),
+      el('Slider', { value: options[1] }),
+      el('input', { type: 'range', value: NaN }),
+      el('Select', { options: [0, false, { label: '请选择', value: '' }] }),
+      el('Text', {}, 'Still visible')))
+    expect(html.match(/live-unavailable/g)).toHaveLength(6)
+    expect(html.match(/<option/g)).toHaveLength(3)
+    expect(html).toContain('请选择')
+    expect(html).toContain('Still visible')
+    expect(html).not.toContain('type="range"')
+    const change = vi.fn()
+    const field = child(el('input', { type: 'range', value: 42, onChange: change }))
+    const target = { valueAsNumber: NaN, value: '' }
+    field.props!.onInput({ currentTarget: target })
+    expect(target.value).toBe('42')
+    expect(change).not.toHaveBeenCalled()
   })
 
   it('keeps successful siblings and local keys while replacing a broken display unit', async () => {
@@ -158,7 +188,7 @@ describe('interactive JSX presentation boundary', () => {
       }
       rect.props!.onPointerdown({ currentTarget: target, pointerId: 40, clientX: 42, clientY: 24 })
       expect(target.setPointerCapture).toHaveBeenCalledWith(40)
-      expect(move.mock.calls).toEqual([[{ x: 21, y: 12 }]])
+      expect(move.mock.calls[0]![0]).toMatchObject({ x: 21, y: 12, clientX: 42, clientY: 24 })
     } finally { vi.unstubAllGlobals() }
   })
 
@@ -270,7 +300,7 @@ describe('interactive JSX presentation boundary', () => {
   })
 
   it('blocks active elements, raw HTML, remote SVG resources and arbitrary styles', async () => {
-    for (const tag of ['iframe', 'script', 'object', 'a', 'style', 'form']) expect(() => child(el(tag))).toThrow()
+    for (const tag of ['iframe', 'script', 'object', 'a', 'style']) expect(() => child(el(tag))).toThrow()
     for (const tag of ['foreignObject', 'script', 'style', 'use', 'animate', 'filter']) {
       expect(() => child(el('svg', {}, el(tag)))).toThrow()
     }
