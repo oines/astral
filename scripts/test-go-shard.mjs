@@ -71,7 +71,7 @@ export function testPatterns(names, maxLength = 24_000) {
   return patterns
 }
 
-export function shardPackagePlans(packages, index, count, { workers = 1, maxPatternLength = 24_000, chunkSize = 24 } = {}) {
+export function shardPackagePlans(packages, index, count, { workers = 1, maxPatternLength = 24_000, chunkSize = 32 } = {}) {
   shardTests([], index, count)
   const plans = []
   for (const { pkg, names } of packages) {
@@ -98,7 +98,8 @@ function defaultMaxPatternLength() {
 }
 
 function defaultWorkers() {
-  return Math.max(1, Math.min(4, availableParallelism()))
+  const cap = process.platform === 'win32' ? 2 : 4
+  return Math.max(1, Math.min(cap, availableParallelism()))
 }
 
 function spawnBuffered(program, args, options) {
@@ -192,12 +193,14 @@ export async function runShardParallel(index, count, { log = console.log, worker
       })
     }
 
+    const workerProcs = String(Math.max(1, Math.floor(availableParallelism() / workers)))
+    const workerEnv = workers > 1 ? { ...options.env, GOMAXPROCS: workerProcs } : options.env
     await runPool(plans, workers, async plan => {
       const started = Date.now()
       const binary = compiledBinaries.get(plan.pkg)
       const result = binary
-        ? await spawnBuffered(binary, ['-test.timeout=20m', `-test.run=${plan.pattern}`], { cwd: packageDirs.get(plan.pkg) || repositoryRoot, env: options.env })
-        : await spawnBuffered('go', ['test', '-race', '-timeout=20m', '-run', plan.pattern, plan.pkg], options)
+        ? await spawnBuffered(binary, ['-test.timeout=20m', `-test.run=${plan.pattern}`], { cwd: packageDirs.get(plan.pkg) || repositoryRoot, env: workerEnv })
+        : await spawnBuffered('go', ['test', '-race', '-timeout=20m', '-run', plan.pattern, plan.pkg], { ...options, env: workerEnv })
       if (result.error) throw result.error
       if (result.status !== 0) {
         if (result.output) process.stderr.write(result.output)
