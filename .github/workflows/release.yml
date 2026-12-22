@@ -237,7 +237,7 @@ jobs:
         include:
           - os: macos-15-intel
             arch: x64
-          - os: macos-15
+          - os: macos-26
             arch: arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 70
@@ -340,7 +340,7 @@ jobs:
           astral_app_dir=mac
           if [ "$MAC_ARCH" = arm64 ]; then astral_app_dir=mac-arm64; fi
           node scripts/mac-notarize.mjs app "$GITHUB_WORKSPACE/apps/desktop/release/$astral_app_dir/Astral.app" "$MAC_ARCH"
-      - name: Always remove signing and Apple credentials
+      - name: Remove signing and Apple credentials before artifact upload and native checks
         if: always()
         timeout-minutes: 5
         run: node scripts/mac-credentials.mjs cleanup
@@ -354,6 +354,11 @@ jobs:
             apps/desktop/release/notarization/${{ matrix.arch }}.json
           if-no-files-found: error
           retention-days: 14
+      # Run ARM64 program lifecycle checks on this same Apple silicon runner
+      # after Desktop replacement acceptance, credential cleanup and artifact
+      # upload so Phase 1 needs only one ARM64 VM instead of two.
+      - if: matrix.arch == 'arm64'
+        uses: ./.github/actions/native-release-checks
       - name: Preserve Apple receipts, submission bytes and native diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -527,7 +532,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-15, windows-2022, ubuntu-24.04]
+        os: [macos-15-intel, windows-2022, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
@@ -732,7 +737,7 @@ jobs:
           - os: macos-15-intel
             platform: mac
             arch: x64
-          - os: macos-15
+          - os: macos-26
             platform: mac
             arch: arm64
           - os: windows-2022

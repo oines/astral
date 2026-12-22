@@ -169,6 +169,22 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: 1.26.4
+          cache: false
+      - name: Locate Go module and race build caches
+        id: go-env
+        shell: bash
+        run: |
+          echo "gomodcache=$(go env GOMODCACHE | tr -d '\r')" >> "$GITHUB_OUTPUT"
+          echo "gocache=$(go env GOCACHE | tr -d '\r')" >> "$GITHUB_OUTPUT"
+      - name: Restore dedicated Go race cache
+        id: go-race-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.go-env.outputs.gomodcache }}
+            ${{ steps.go-env.outputs.gocache }}
+          key: go-race-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.4-${{ hashFiles('go.sum') }}
+          restore-keys: go-race-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.4-
       - uses: actions/setup-node@v4
         with:
           node-version: 26.7.0
@@ -183,3 +199,11 @@ jobs:
         shell: bash
       - if: matrix.shard == 0
         run: go test -v github.com/oines/astral-core/standardtools/... -timeout 4m
+      - name: Save dedicated Go race cache
+        if: matrix.shard == 0 && steps.go-race-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ steps.go-env.outputs.gomodcache }}
+            ${{ steps.go-env.outputs.gocache }}
+          key: go-race-v1-${{ runner.os }}-${{ runner.arch }}-go1.26.4-${{ hashFiles('go.sum') }}

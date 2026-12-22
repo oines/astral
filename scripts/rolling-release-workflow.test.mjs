@@ -123,7 +123,7 @@ test('all Desktop platforms use the same signed programs without waiting for App
     assert.match(download?.run || '', /--artifact-id "\$ARTIFACT_ID"/)
   }
   assert.deepEqual(release.jobs.mac.strategy.matrix.include, [
-    { os: 'macos-15-intel', arch: 'x64' }, { os: 'macos-15', arch: 'arm64' },
+    { os: 'macos-15-intel', arch: 'x64' }, { os: 'macos-26', arch: 'arm64' },
   ])
   assert.match(script(release.jobs.mac), /process\.arch !== process\.env\.NATIVE_ARCH/)
   assert.equal(script(release.jobs['mac-binaries-notary']).match(/mac-notarize\.mjs binaries/g)?.length, 1)
@@ -174,9 +174,16 @@ test('source validation runs in parallel without making packages while release r
   }
   const runtime = native.runs.steps.map(step => step.run || '').join('\n')
   for (const check of ['TestDistributionInstallerRegistersActualDaemon', 'scripts/check-desktop-service.mjs', 'scripts/check-daemon-service.mjs', 'scripts/check-daemon-update.mjs', '--root-user']) assert.ok(runtime.includes(check), check)
+  assert.deepEqual(release.jobs.native.strategy.matrix.os, ['macos-15-intel', 'windows-2022', 'ubuntu-24.04'])
   assert.ok(release.jobs.native.steps.some(step => step.uses === './.github/actions/native-release-checks'))
   assert.ok(!release.jobs.native.steps.some(step => step.uses?.startsWith('pnpm/action-setup')))
-  for (const name of ['mac', 'desktop']) assert.ok(!release.jobs[name].steps.some(step => step.uses === './.github/actions/native-release-checks'))
+  assert.ok(!release.jobs.desktop.steps.some(step => step.uses === './.github/actions/native-release-checks'))
+  const macSteps = release.jobs.mac.steps
+  const cleanupIndex = macSteps.findIndex(step => (step.run || '').includes('mac-credentials.mjs cleanup'))
+  const uploadIndex = macSteps.findIndex(step => step.uses?.startsWith('actions/upload-artifact@') && step.with?.name === 'desktop-mac-${{ matrix.arch }}')
+  const arm64NativeIndex = macSteps.findIndex(step => step.uses === './.github/actions/native-release-checks')
+  assert.ok(cleanupIndex >= 0 && uploadIndex > cleanupIndex && arm64NativeIndex > uploadIndex, 'ARM64 native checks must run after credential cleanup and artifact upload')
+  assert.equal(macSteps[arm64NativeIndex].if, "matrix.arch == 'arm64'")
   assert.match(script(release.jobs.containers), /go test -tags=integration -count=1 -timeout=20m/)
   assert.match(script(release.jobs.desktop), /scripts\/check-headless-install\.mjs/)
 })
