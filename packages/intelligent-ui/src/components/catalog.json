@@ -1,0 +1,20 @@
+{
+  "Stack": ["gap"],
+  "Row": ["gap", "align", "justify", "wrap"],
+  "Grid": ["columns", "gap"],
+  "Box": ["padding", "gap", "background"],
+  "Text": ["size", "weight", "color"],
+  "Heading": ["level"],
+  "Divider": [],
+  "Stat": ["label", "value", "unit", "color"],
+  "Image": ["src", "alt", "fit"],
+  "Button": ["onClick", "disabled", "variant"],
+  "Slider": ["label", "min", "max", "step", "value", "onChange", "unit", "disabled"],
+  "Switch": ["label", "checked", "onChange", "disabled"],
+  "Checkbox": ["label", "checked", "onChange", "disabled"],
+  "Input": ["label", "type", "value", "onChange", "placeholder", "min", "max", "step", "disabled"],
+  "Select": ["label", "options", "value", "onChange", "disabled"],
+  "Tabs": ["options", "value", "onChange", "label", "disabled"],
+  "Table": ["columns", "rows"],
+  "Chart": ["type", "data", "x", "y", "label", "color"]
+}

@@ -1,0 +1,47 @@
+const [stage, setStage] = useState(1)
+const titles = ["定义程序", "托管执行", "分发更新", "设备渲染"]
+const notes = ["Agent 定义需要的数据、触发条件和处理规则。", "调度器决定何时运行，运行时获取数据并更新状态。", "服务器将最新状态推送到设备，设备也可以主动同步。", "设备把同一份状态呈现为小组件、实时活动或通知。"]
+const colors = ["#605de0", "#0c877d", "#b86508", "#436e98"]
+const tone = i => stage === i ? 1 : 0.09
+const ink = i => stage === i ? "white" : "ink"
+<Stack>
+  <svg viewBox="0 0 500 484" fontSize="20" textAnchor="middle" aria-label="从 Agent 定义程序到设备渲染">
+    <path d="M250 81V126 M244 119L250 126L256 119 M250 277V365 M86 407V381H414V407 M250 365V407"
+      fill="none" stroke="#94a3b8" strokeWidth="2" />
+    <g onClick={() => setStage(0)} aria-label="定义程序">
+      <rect x="126" y="4" width="248" height="77" rx="17" fill={colors[0]} fillOpacity={tone(0)} stroke={colors[0]} />
+      <text x="250" y="37" fill={ink(0)} fontSize="22" fontWeight="600">AI Agent</text>
+      <text x="250" y="61" fill={ink(0)}>Program Definition</text>
+    </g>
+    <g onClick={() => setStage(1)} aria-label="托管执行">
+      <rect x="12" y="128" width="476" height="149" rx="17" fill="canvas" stroke="#94a3b8" strokeDasharray="6 5" />
+      <text x="28" y="155" textAnchor="start" fontWeight="500">OrbiPin Server</text>
+      <line x1="72" y1="210" x2="422" y2="210" stroke="#94a3b8" strokeWidth="2" />
+      {["Scheduler", "Runtime", "State Store"].map((label, i) =>
+        <g key={i} transform={`translate(${28 + i * 152} 175)`}>
+          <rect width="140" height="70" rx="12" fill="canvas" />
+          <rect width="140" height="70" rx="12" fill={colors[1]} fillOpacity={tone(1)} />
+          <text x="70" y="41" fill={ink(1)} fontWeight="500">{label}</text>
+        </g>
+      )}
+    </g>
+    <g onClick={() => setStage(2)} aria-label="分发更新">
+      <rect x="156" y="301" width="188" height="50" rx="25" fill="bg" />
+      <rect x="156" y="301" width="188" height="50" rx="25" fill={colors[2]} fillOpacity={tone(2)} stroke={colors[2]} />
+      <text x="250" y="332" fill={ink(2)}>Push / Sync</text>
+    </g>
+    <g onClick={() => setStage(3)} aria-label="设备渲染">
+      {["Widget", "Live Activity", "Notification"].map((label, i) =>
+        <g key={i} transform={`translate(${10 + i * 164} 407)`}>
+          <rect width="152" height="70" rx="12" fill={colors[3]} fillOpacity={tone(3)} stroke={colors[3]} />
+          <text x="76" y="41" fill={ink(3)}>{label}</text>
+        </g>
+      )}
+    </g>
+  </svg>
+  <Tabs label="查看阶段" options={["定义", "执行", "分发", "渲染"]} value={stage} onChange={setStage} />
+  <Box padding={12} gap={3} background="canvas">
+    <Text weight="bold">{titles[stage]}</Text>
+    <Text>{notes[stage]}</Text>
+  </Box>
+</Stack>

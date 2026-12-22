@@ -83,6 +83,9 @@ importers:
       '@astral/icons':
         specifier: workspace:*
         version: link:../../packages/icons
+      '@astral/intelligent-ui':
+        specifier: workspace:*
+        version: link:../../packages/intelligent-ui
       '@astral/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
@@ -207,6 +210,25 @@ importers:
       vue:
         specifier: 3.5.40
         version: 3.5.40(typescript@6.0.3)
+
+  packages/intelligent-ui:
+    dependencies:
+      '@astral/ui':
+        specifier: workspace:*
+        version: link:../ui
+      acorn:
+        specifier: 8.19.0
+        version: 8.19.0
+      acorn-jsx:
+        specifier: 5.3.2
+        version: 5.3.2(acorn@8.19.0)
+      vue:
+        specifier: 3.5.40
+        version: 3.5.40(typescript@6.0.3)
+    devDependencies:
+      '@types/estree-jsx':
+        specifier: 1.0.5
+        version: 1.0.5
 
   packages/sdk:
     dependencies:

@@ -3,5 +3,5 @@
   "compilerOptions": {
     "paths": { "@/*": ["./src/*"] }
   },
-  "include": ["src/**/*.ts", "src/**/*.vue", "../../packages/ui/src/**/*.ts", "../../packages/ui/src/**/*.vue"]
+  "include": ["src/**/*.ts", "src/**/*.vue", "../../packages/ui/src/**/*.ts", "../../packages/ui/src/**/*.vue", "../../packages/intelligent-ui/**/*.ts"]
 }

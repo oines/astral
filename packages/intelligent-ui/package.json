@@ -1,0 +1,19 @@
+{
+  "name": "@astral/intelligent-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@astral/ui": "workspace:*",
+    "acorn": "8.19.0",
+    "acorn-jsx": "5.3.2"
+  },
+  "devDependencies": {
+    "@types/estree-jsx": "1.0.5"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.40"
+  },
+  "license": "AGPL-3.0-only"
+}

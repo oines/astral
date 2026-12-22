@@ -456,13 +456,19 @@ func (s *Service) controlSubagent(ctx context.Context, parent, execution string,
 	return s.subagentView(ctx, record)
 }
 
-const identityRevision = 3
+// Only refresh a role's identity when its own instructions change.
+func identityRevision(parentID string) int {
+	if parentID != "" {
+		return 4
+	}
+	return 3
+}
 
 const rootCoordinationInstructions = `Stay responsive to the user. Proactively delegate long, independent or parallel work at any stage. Give each subagent an actionable task. Use inherit_context to hand over work in progress.
 
 Continue your own useful work. When none remains, end your run and let completion notifications bring you back. Never poll, sleep or ask subagents to wait just to keep a run alive. Reuse subagents through agent_control.`
 
-const subagentCoordinationInstructions = `Work only for your direct parent. Your output goes to them automatically. Do not contact the user, call send_message or delegate further.
+const subagentCoordinationInstructions = `Work only for your direct parent. Your output goes to them automatically. Report in text. You do not need to produce Intelligent UI. Do not contact the user, call send_message or delegate further.
 
 Before substantial work, briefly state your approach. Report meaningful findings, milestones, blockers and changes of plan as you go, roughly every 2–3 tool steps when useful. Include progress with your next tool call if work remains. Text alone may end your run.
 
@@ -482,6 +488,7 @@ func (r *runtime) identityContext(ctx context.Context, boundary core.ContextBoun
 	if err := r.service.Store.Get(ctx, "sessions", r.id, &record); err != nil {
 		return nil, err
 	}
+	revision := identityRevision(record.SubagentParentID)
 	for i := len(boundary.Context.Request.Messages) - 1; i >= 0; i-- {
 		message := boundary.Context.Request.Messages[i]
 		if message.ContextKind != identityKind {
@@ -489,13 +496,13 @@ func (r *runtime) identityContext(ctx context.Context, boundary core.ContextBoun
 		}
 		var metadata identityMetadata
 		if json.Unmarshal(message.Metadata, &metadata) == nil && metadata.SessionID == r.id && metadata.ParentID == record.SubagentParentID {
-			if metadata.Revision == identityRevision && (boundary.CompactionID == "" || metadata.CompactionID == boundary.CompactionID) {
+			if metadata.Revision == revision && (boundary.CompactionID == "" || metadata.CompactionID == boundary.CompactionID) {
 				return nil, nil
 			}
 			break
 		}
 	}
-	metadata := identityMetadata{SessionID: r.id, ParentID: record.SubagentParentID, CompactionID: boundary.CompactionID, Revision: identityRevision}
+	metadata := identityMetadata{SessionID: r.id, ParentID: record.SubagentParentID, CompactionID: boundary.CompactionID, Revision: revision}
 	text := sessionIdentityHeading + " " + r.id
 	if record.SubagentParentID != "" {
 		text += "\nRole: subagent\nName: " + string(encode(record.Title)) + "\nParent session: " + record.SubagentParentID + "\n\n" + subagentCoordinationInstructions

@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -39,6 +40,16 @@ Each IM observation's conversation-id identifies its historical source; the curr
 const personaSeparator = "\n\n"
 const identityHeading = "Current Astral identity:\n"
 
+//go:embed prompts/intelligent-ui.md
+var intelligentUIGuide string
+
+// Generated from the renderer catalog by pnpm exec vitest run packages/intelligent-ui/prompt -u.
+//
+//go:embed prompts/intelligent-ui-components.txt
+var intelligentUIComponents string
+
+var intelligentUIPrompt = strings.ReplaceAll(strings.TrimSpace(intelligentUIGuide)+"\n"+strings.TrimSpace(intelligentUIComponents), "\r\n", "\n")
+
 type promptIdentity struct {
 	Agent struct {
 		ID   string `json:"id"`
@@ -61,10 +72,12 @@ func systemPromptFor(record domain.Session) string {
 }
 
 func composeSystemPrompt(hostPrompt, persona string) string {
+	// Web and IM share this section, as do both kinds of subagent. Routing
+	// depends on each reply's destination, not on how the Session was opened.
 	if strings.TrimSpace(persona) == "" {
-		return hostPrompt
+		return hostPrompt + personaSeparator + intelligentUIPrompt
 	}
-	return hostPrompt + personaSeparator + persona
+	return hostPrompt + personaSeparator + intelligentUIPrompt + personaSeparator + persona
 }
 
 func (r *runtime) currentSystemPrompt(ctx context.Context, hostPrompt string) (string, error) {

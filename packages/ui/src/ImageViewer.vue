@@ -86,6 +86,7 @@ watch(() => [viewerOpen.value, activeIndex.value, item.value?.src, item.value?.o
   }
   previewState.value = 'loading'
   preview = new Image()
+  preview.referrerPolicy = 'no-referrer'
   preview.onload = () => {
     if (!current || !preview) return
     previewState.value = 'ready'
@@ -98,6 +99,7 @@ watch(() => [viewerOpen.value, activeIndex.value, item.value?.src, item.value?.o
     if (!original || original === src) return
     dispose(full)
     const image = new Image()
+    image.referrerPolicy = 'no-referrer'
     full = image
     originalState.value = 'loading'
     image.onload = () => {
@@ -388,6 +390,7 @@ function focusClose(event: Event) {
         >
           <img
             v-if="displayedSrc"
+            referrerpolicy="no-referrer"
             class="image-viewer-image"
             :src="displayedSrc"
             :alt="item?.name || labels.title"

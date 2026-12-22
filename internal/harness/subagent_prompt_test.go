@@ -31,7 +31,7 @@ func TestSubagentCoordinationPromptsKeepRolesAndChannels(t *testing.T) {
 			t.Fatalf("missing role identity: %+v %v", identity, err)
 		}
 		var metadata identityMetadata
-		if err := json.Unmarshal(identity[0].Metadata, &metadata); err != nil || metadata.SessionID != record.ID || metadata.ParentID != record.SubagentParentID || metadata.Revision != identityRevision {
+		if err := json.Unmarshal(identity[0].Metadata, &metadata); err != nil || metadata.SessionID != record.ID || metadata.ParentID != record.SubagentParentID || metadata.Revision != identityRevision(record.SubagentParentID) {
 			t.Fatalf("identity lost its Host fields: %+v %v", metadata, err)
 		}
 		text := identity[0].Content[0].Text
@@ -50,13 +50,23 @@ func TestSubagentCoordinationPromptsKeepRolesAndChannels(t *testing.T) {
 		if strings.Contains(text, "You may manage your own direct subagents") {
 			t.Fatal("identity still permits recursive delegation")
 		}
+		if strings.Contains(text, "You do not need to produce Intelligent UI") != scoped {
+			t.Fatal("only subagent identities should suggest text-only reporting")
+		}
+		old := identity[0]
+		metadata.Revision = 3
+		old.Metadata = encode(metadata)
+		boundary.Context.Request.Messages = []core.Message{old}
+		if update, err := r.identityContext(f.ctx, boundary); err != nil || (len(update) == 1) != scoped {
+			t.Fatalf("only the subagent identity should refresh from revision 3: %+v %v", update, err)
+		}
 		boundary.Context.Request.Messages = append(boundary.Context.Request.Messages, identity...)
 		if again, err := r.identityContext(f.ctx, boundary); err != nil || len(again) != 0 {
 			t.Fatalf("ordinary collection repeated current role identity: %+v %v", again, err)
 		}
 		boundary.CompactionID = "next-compaction"
 		afterCompact, err := r.identityContext(f.ctx, boundary)
-		if err != nil || len(afterCompact) != 1 {
+		if err != nil || len(afterCompact) != 1 || afterCompact[0].Content[0].Text != text {
 			t.Fatalf("compaction did not restate current identity once: %+v %v", afterCompact, err)
 		}
 		boundary.Context.Request.Messages = append(boundary.Context.Request.Messages, afterCompact...)
@@ -249,7 +259,7 @@ func TestIdentityRevisionUpgradesExistingRootAndChildOnceWithoutRewritingHistory
 				continue
 			}
 			var metadata identityMetadata
-			if json.Unmarshal(entry.Message.Metadata, &metadata) == nil && metadata.SessionID == id && metadata.Revision == identityRevision {
+			if json.Unmarshal(entry.Message.Metadata, &metadata) == nil && metadata.SessionID == id && metadata.Revision == identityRevision(metadata.ParentID) {
 				count++
 			}
 		}
