@@ -81,7 +81,7 @@ func savePersona(t *testing.T, f *fixture, persona string) {
 }
 
 func TestSystemPromptMatchesCurrentBindingAndExposedTools(t *testing.T) {
-	for _, rule := range []string{"Astral Web and Desktop", "IM delivery", "Leave out live JSX", "```jsx live\n", "Slider(label,"} {
+	for _, rule := range []string{"Astral Web and Desktop", "IM delivery", "Leave out live JSX", "```jsx live on its own line", "Slider(label,"} {
 		if !strings.Contains(intelligentUIPrompt, rule) {
 			t.Errorf("interactive guide missing %q", rule)
 		}

@@ -7,7 +7,7 @@ import handoff from './examples/handoff.jsx.txt?raw'
 import compound from './examples/compound.jsx.txt?raw'
 import kv from './examples/kv-cache.jsx.txt?raw'
 import orbi from './examples/orbipin.jsx.txt?raw'
-import guide from '../../../internal/harness/prompts/intelligent-ui.md?raw'
+import parallel from './examples/parallel.jsx.txt?raw'
 
 function elements(children: readonly LiveChild[]) {
   return children.filter((item): item is LiveNode => typeof item !== 'string')
@@ -17,7 +17,7 @@ const compile = (source: string) => new Compiler().update(source, false)!
 const render = (source: string) => new Program(vi.fn()).render(compile(source))
 
 describe('assistant illustrations', () => {
-  it.each(Object.entries({ handoff, kv, orbi, compound, guide: guide.split('```jsx live\n').at(-1)!.split('```')[0]! }))(
+  it.each(Object.entries({ handoff, kv, orbi, compound, parallel }))(
     'accepts every split of %s, including quoted delimiters, maps and arrow functions', (_, source) => {
       const compiler = new Compiler()
       const runtime = new Program(vi.fn())

@@ -1,0 +1,9 @@
+const [n, setN] = useState(4)
+const minutes = Math.ceil(24 / n) * 5
+<Stack>
+  <Slider label="Parallel tasks" min={1} max={8} step={1} value={n} onChange={setN} />
+  <Stat label="Duration" value={minutes} unit="min" />
+  <svg viewBox="0 0 400 48">
+    {Array.from({length: 8}, (_, i) => <rect key={i} x={i * 50} y={4} width={44} height={40} rx={5} fill={i < n ? "accent" : "surface"} />)}
+  </svg>
+</Stack>
