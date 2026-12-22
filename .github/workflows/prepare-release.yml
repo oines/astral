@@ -84,7 +84,7 @@ jobs:
         with:
           node-version: '26.7.0'
           cache: pnpm
-      - run: pnpm --filter @astral/web... --filter astral install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile
       - name: Freeze this build's source, version and producer identity
         run: node scripts/rolling-release-version.mjs freeze --output release-build-metadata/release-build.json
       - name: Apply the frozen version in the runner checkout
