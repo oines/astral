@@ -12,7 +12,7 @@ function revealTarget(source: string) {
   const start = source.lastIndexOf('\n') + 1
   if (source.length - start <= 14) {
     const line = source.slice(start)
-    if (/^ {0,3}`/.test(line) && '```jsx live'.startsWith(line.trimStart())) return source.slice(0, start)
+    if (/^ {0,3}`/.test(line) && ['```jsx live', '```tsx live'].some(fence => fence.startsWith(line.trimStart()))) return source.slice(0, start)
   }
   return source
 }

@@ -1,17 +1,19 @@
 import { Parser } from 'acorn'
 import jsx from 'acorn-jsx'
-import type { Expression, JSXElement, JSXFragment, Program } from 'estree-jsx'
+import type { Expression, JSXElement, JSXFragment, Program, Statement } from 'estree-jsx'
 
 const parser = Parser.extend(jsx({ allowNamespaces: false }))
 const options = { ecmaVersion: 2022 } as const
 type Tag = JSXElement | JSXFragment
 type Child = Tag['children'][number]
-type Binding = { name: string; value: Expression; setter?: string }
+type Parse = (source: string) => Program
+const parse: Parse = source => parser.parse(source, { ...options, sourceType: 'module' }) as unknown as Program
 
 export interface UIProgram {
-  bindings: readonly Binding[]
+  setup: readonly Statement[]
   root: Tag
   urls: ReadonlySet<string>
+  pending?: ReadonlySet<Tag>
 }
 
 // Only literal URLs in this block may become image requests. Selection from
@@ -27,29 +29,58 @@ function literalURLs(node: object, urls: Set<string>) {
   }
 }
 
-function declarations(header: string, urls: Set<string>): Binding[] {
-  // The line before JSX ends the declaration section even without a
-  // semicolon. In ordinary JS a leading '<' could instead mean comparison.
-  const tree = parser.parse(header, options) as unknown as Program
-  const bindings: Binding[] = []
-  for (const statement of tree.body) {
-    if (statement.type !== 'VariableDeclaration' || statement.kind !== 'const') throw new SyntaxError('Expected const')
-    for (const { id, init } of statement.declarations) {
-      if (!init || bindings.length >= 128) throw new SyntaxError('Invalid binding')
-      if (id.type === 'Identifier') {
-        bindings.push({ name: id.name, value: init })
-      } else if (id.type === 'ArrayPattern' && id.elements.length === 2 &&
-        init.type === 'CallExpression' && init.callee.type === 'Identifier' && init.callee.name === 'useState') {
-        const [state, setter] = id.elements
-        const [value] = init.arguments
-        if (state?.type !== 'Identifier' || setter?.type !== 'Identifier' ||
-          init.arguments.length !== 1 || !value || value.type === 'SpreadElement') throw new SyntaxError('Invalid useState')
-        bindings.push({ name: state.name, setter: setter.name, value })
-      } else throw new SyntaxError('Invalid declaration')
+function declarations(body: Program['body']): Statement[] {
+  const result: Statement[] = []
+  for (const node of body) {
+    if (node.type === 'ImportDeclaration') {
+      // The React spelling is an alias for our own bindings, never a loader.
+      if (node.source.value !== 'react' || node.specifiers.some(part =>
+        part.type === 'ImportSpecifier' ? part.imported.type !== 'Identifier' || part.imported.name !== part.local.name
+          : part.local.name !== 'React')) throw new SyntaxError('Unsupported import')
+      continue
+    }
+    if (node.type === 'ExportDefaultDeclaration' || node.type === 'ExportAllDeclaration' ||
+      node.type === 'ExportNamedDeclaration' || (node.type === 'ExpressionStatement' &&
+        (node.expression.type === 'JSXElement' || node.expression.type === 'JSXFragment'))) throw new SyntaxError('Expected one JSX root')
+    result.push(node)
+  }
+  if (result.length > 128) throw new RangeError('Too many statements')
+  return result
+}
+
+// A model may return an entire function instead of the usual incremental
+// root. Parse completed wrappers once, and run them through the same VM.
+function complete(source: string, parseSource: Parse): UIProgram {
+  const tree = parseSource(source)
+  const urls = new Set<string>()
+  literalURLs(tree, urls)
+  const body = tree.body.filter(node => node.type !== 'EmptyStatement')
+  const last = body.at(-1)
+  if (last?.type === 'ExpressionStatement' && (last.expression.type === 'JSXElement' || last.expression.type === 'JSXFragment')) {
+    return { setup: declarations(body.slice(0, -1)), root: last.expression, urls }
+  }
+  const exported = body.find(node => node.type === 'ExportDefaultDeclaration' || node.type === 'ExportNamedDeclaration')
+  const index = exported ? body.indexOf(exported) : body.length - 1
+  const node = exported?.declaration ?? last
+  let id
+  if (node?.type === 'FunctionDeclaration') {
+    id = node.id ?? { type: 'Identifier' as const, name: 'DefaultComponent' }
+    body.splice(index, 1, { ...node, id })
+  } else if (node?.type === 'VariableDeclaration') {
+    if (exported) body[index] = node
+    const d = node.declarations.at(-1)
+    if (d?.id.type === 'Identifier' && (d.init?.type === 'ArrowFunctionExpression' || d.init?.type === 'FunctionExpression')) id = d.id
+  } else if (exported?.type === 'ExportDefaultDeclaration') {
+    body.splice(index, 1)
+    if (node?.type === 'JSXElement' || node?.type === 'JSXFragment') return { setup: declarations(body), root: node, urls }
+    if (node?.type === 'Identifier') id = node
+    else if (node?.type === 'ArrowFunctionExpression') {
+      id = { type: 'Identifier' as const, name: 'DefaultComponent' }
+      body.splice(index, 0, { type: 'VariableDeclaration', kind: 'const', declarations: [{ type: 'VariableDeclarator', id, init: node }] })
     }
   }
-  literalURLs(tree, urls)
-  return bindings
+  if (!id || !/^[A-Z][$\w]*$/.test(id.name)) throw new SyntaxError('Missing JSX root')
+  return { setup: declarations(body), root: element('<' + id.name + ' />'), urls }
 }
 
 // Acorn tokenizes strings, JSX, comments and nested template substitutions.
@@ -79,17 +110,20 @@ function element(text: string): Tag {
   return node
 }
 
-function name(tag: Tag) {
+export function tagName(tag: Tag) {
   if (tag.type === 'JSXFragment') return ''
-  if (tag.openingElement.name.type !== 'JSXIdentifier') throw new SyntaxError('Invalid tag')
-  return tag.openingElement.name.name
+  const id = tag.openingElement.name
+  if (id.type === 'JSXIdentifier') return id.name
+  if (id.type === 'JSXMemberExpression' && id.object.type === 'JSXIdentifier' && id.object.name === 'React' &&
+    id.property.name === 'Fragment') return 'React.Fragment'
+  throw new SyntaxError('Invalid tag')
 }
 
 // Keep completed siblings by identity. Only the open path gets a new
 // snapshot. A cut inside a token leaves the last usable tree untouched.
 export class Compiler {
   private readonly urls = new Set<string>()
-  private bindings?: Binding[]
+  private setup?: Statement[]
   private readonly stack: Tag[] = []
   private finished?: Tag
   private cursor = 0
@@ -99,6 +133,8 @@ export class Compiler {
   private attempts = 0
   private snapshot?: UIProgram
 
+  constructor(private readonly parseSource: Parse = parse, private readonly parseElement = element) {}
+
   private start(source: string) {
     const root = /(?:^|[\n;])[ \t]*(\(\s*)?<(?=[A-Za-z>])/g
     // A multiline arrow can itself return JSX. An unfinished const before
@@ -106,10 +142,12 @@ export class Compiler {
     root.lastIndex = this.headerOffset
     let match
     while ((match = root.exec(source))) {
-      if (++this.attempts > 16) throw new RangeError('Too many JSX header candidates')
+      if (++this.attempts > 16) return false
       const offset = root.lastIndex - 1
       try {
-        this.bindings = declarations(source.slice(0, offset - (match[1]?.length ?? 0)), this.urls)
+        const tree = this.parseSource(source.slice(0, offset - (match[1]?.length ?? 0)))
+        this.setup = declarations(tree.body)
+        literalURLs(tree, this.urls)
       } catch (error) {
         if (!(error instanceof SyntaxError)) throw error
         this.headerOffset = root.lastIndex
@@ -134,7 +172,7 @@ export class Compiler {
       const end = text.indexOf('>')
       if (end < 0) return 0
       const tag = this.stack.at(-1)
-      if (!tag || name(tag) !== text.slice(2, end).trim()) throw new SyntaxError('Mismatched JSX tag')
+      if (!tag || tagName(tag) !== text.slice(2, end).trim()) throw new SyntaxError('Mismatched JSX tag')
       this.stack.pop()
       this.add(tag)
       return end + 1
@@ -146,12 +184,12 @@ export class Compiler {
     const raw = text.slice(0, end)
     if (tag) {
       const closed = raw.endsWith('/>')
-      const node = element(closed ? raw : raw === '<>' ? '<></>' : raw.slice(0, -1) + '/>')
+      const node = this.parseElement(closed ? raw : raw === '<>' ? '<></>' : raw.slice(0, -1) + '/>')
       literalURLs(node, this.urls)
       if (closed) this.add(node)
       else this.stack.push(node)
-    } else if (raw.trim()) {
-      const node = element('<>' + raw + '</>')
+    } else if (raw.trim() || !raw.includes('\n')) {
+      const node = this.parseElement('<>' + raw + '</>')
       if (expression) literalURLs(node, this.urls)
       for (const child of node.children) this.add(child)
     }
@@ -162,8 +200,8 @@ export class Compiler {
   // with a fresh instance, as do retries and different transcript blocks.
   update(source: string, streaming: boolean): UIProgram | undefined {
     if (source.length > 96 * 1024) throw new RangeError('Live JSX source limit')
-    if (!this.bindings && !this.start(source)) {
-      if (!streaming) throw new SyntaxError('Missing JSX')
+    if (!this.setup && !this.start(source)) {
+      if (!streaming) return complete(source, this.parseSource)
       return
     }
     const from = this.cursor
@@ -182,15 +220,24 @@ export class Compiler {
     }
     if (!streaming) {
       const tail = source.slice(this.cursor).trim()
-      if (!this.finished || !(this.wrapped ? /^\)\s*;?$/ : /^;?$/).test(tail)) throw new SyntaxError('Incomplete JSX')
+      if (!this.finished) throw new SyntaxError('Incomplete JSX')
+      if (tail || this.wrapped) {
+        const tokens = parser.tokenizer(tail, options)
+        if (this.wrapped && tokens.getToken().type.label !== ')') throw new SyntaxError('Incomplete JSX')
+        let token = tokens.getToken()
+        while (token.type.label === ';') token = tokens.getToken()
+        if (token.type.label !== 'eof') throw new SyntaxError('Unexpected trailing code')
+      }
     }
     if (from === this.cursor) return this.snapshot
     let root = this.finished
+    const pending = this.stack.length ? new Set<Tag>() : undefined
     for (let i = this.stack.length - 1; i >= 0; i--) {
       const tag = this.stack[i]!
       root = { ...tag, children: root ? [...tag.children, root] : tag.children.slice() }
+      pending?.add(root)
     }
-    if (root) this.snapshot = { bindings: this.bindings!, root, urls: this.urls }
+    if (root) this.snapshot = { pending, setup: this.setup!, root, urls: this.urls }
     return this.snapshot
   }
 }

@@ -1,19 +1,20 @@
 import { cloneVNode, h, isVNode, type VNodeChild } from 'vue'
-import type { LiveChild, RenderImage } from '../ir'
+import type { LiveChild, LiveNode, RenderImage } from '../ir'
 import catalog from '../components/catalog.json'
 import { control } from '../components/controls'
 import { chart, table } from '../components/data'
 import { layout } from '../components/layout'
 import { draw } from './svg'
-import { text, type Props } from './values'
+import { DisplayError, text, type Props } from './values'
 import './style.css'
 
 export interface RenderOptions {
   id: string
   image?: RenderImage
+  fallback?: (reason: string) => VNodeChild
 }
 
-const controls = new Set(['Slider', 'Switch', 'Checkbox', 'Button', 'Input', 'Select', 'Tabs', 'button', 'input'])
+const controls = new Set(['Slider', 'Switch', 'Checkbox', 'Button', 'Input', 'Select', 'Tabs', 'button', 'input', 'textarea', 'select'])
 
 // Enforce the same component prop surface presented to the model. HTML aliases
 // and SVG tags are handled by separate positive lists in the render functions.
@@ -22,7 +23,7 @@ function componentProps(type: string, props: Props): Props {
   const filtered: Record<string, unknown> = {}
   const names: string[] = catalog[type as keyof typeof catalog]
   for (const name of names) if (props[name] !== undefined) filtered[name] = props[name]
-  for (const key of ['style', 'aria-label', 'onClick']) if (props[key] !== undefined) filtered[key] = props[key]
+  for (const key of ['style', 'aria-label', 'onClick', 'onInput']) if (props[key] !== undefined) filtered[key] = props[key]
   return filtered
 }
 
@@ -32,30 +33,41 @@ export function renderTree(children: readonly LiveChild[], options: RenderOption
   let remaining = 4096
   let characters = 262144
   let diagram = 0
+  const motion = { remaining: 16 }
   function reserve(count: number, length = 0) {
     remaining -= count
     characters -= length
     if (remaining < 0 || characters < 0) throw new RangeError('Too many rendered items')
   }
-  function render(node: LiveChild): VNodeChild {
-    if (typeof node === 'string') return node
+  function unit(node: LiveNode): VNodeChild {
     const tag = node.type
     const p = componentProps(tag, node.props)
-    let result: VNodeChild
     switch (tag) {
-      case 'svg': return draw(node, options.id + '-' + diagram++ + '-', options.image)
+      case 'svg': return draw(node, options.id + '-' + diagram++ + '-', options.image, motion)
       case 'img':
       case 'Image': {
         const alt = text(p.alt)
-        result = options.image?.(text(p.src), alt, p.fit === 'cover' ? 'cover' : 'contain') ?? alt
-        break
+        return options.image?.(text(p.src), alt, p.fit === 'cover' ? 'cover' : 'contain') ?? alt
       }
-      case 'Table': result = table(p, reserve); break
-      case 'Chart': result = chart(p, reserve); break
+      case 'Table': return table(p, reserve)
+      case 'Chart': return chart(p, reserve)
       default: {
         const content = node.children.map(render)
-        result = controls.has(tag) ? control(tag, p, content, reserve) : layout(tag, p, content)
+        return controls.has(tag) ? control(tag, p, content, reserve) : layout(tag, p, content)
       }
+    }
+  }
+  function unavailable(reason: string) {
+    return h('span', { class: 'live-unavailable' }, [options.fallback?.(reason) ?? '—'])
+  }
+  function render(node: LiveChild): VNodeChild {
+    if (typeof node === 'string') return node
+    let result: VNodeChild
+    try {
+      result = node.type === '#unavailable' ? unavailable(text(node.props.reason)) : unit(node)
+    } catch (error) {
+      if (!(error instanceof DisplayError)) throw error
+      result = unavailable(error.message)
     }
     return node.key !== undefined && isVNode(result) ? cloneVNode(result, { key: node.key }) : result
   }

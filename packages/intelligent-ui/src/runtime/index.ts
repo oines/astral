@@ -1,6 +1,10 @@
-import type { BinaryOperator, Expression, Pattern, SpreadElement, Statement } from 'estree-jsx'
-import { builtin, method, property } from './builtins'
-import { collection, invoke, isCallable, key, native, number, read, record, reject, scalar } from './values'
+import type { BinaryOperator, Expression, SpreadElement } from 'estree-jsx'
+import { iterate } from '../stdlib/collections'
+import { dateValue } from '../stdlib/international'
+import { Pattern } from '../stdlib/strings'
+import { callable, Locals } from './statements'
+import { builtin, construct, method, property } from './builtins'
+import { collection, invoke, isCallable, key, number, read, record, reject, scalar } from './values'
 import type { Context, Scope, Value } from './values'
 
 export { checkState, createContext, invoke, isCallable, native } from './values'
@@ -8,7 +12,11 @@ export type { Context, Scope, Value } from './values'
 
 function binary(op: BinaryOperator, a: Value, b: Value, ctx: Context): Value {
   if (op === '===' || op === '!==') return op === '===' ? a === b : a !== b
-  const l = scalar(a), r = scalar(b)
+  // Dates use a string hint for addition and a numeric hint for subtraction.
+  const leftDate = dateValue(a), rightDate = dateValue(b)
+  const defaultHint = op === '+' || op === '==' || op === '!='
+  const l = scalar(defaultHint && leftDate !== undefined ? new Date(leftDate).toString() : leftDate ?? a)
+  const r = scalar(defaultHint && rightDate !== undefined ? new Date(rightDate).toString() : rightDate ?? b)
   if (typeof l === 'string') ctx.text(l)
   if (typeof r === 'string') ctx.text(r)
   if (op === '==' || op === '!=') return op === '==' ? l == r : l != r
@@ -36,76 +44,12 @@ function binary(op: BinaryOperator, a: Value, b: Value, ctx: Context): Value {
   }
 }
 
-// An overlay avoids eagerly reading reactive bindings (or copying all parent
-// variables per array element). Every call gets fresh parameters and locals.
-class Locals implements Scope {
-  readonly values = new Map<string, Value>()
-  constructor(readonly parent: Scope) {}
-  has(name: string): boolean { return this.values.has(name) || this.parent.has(name) }
-  get(name: string): Value { return this.values.has(name) ? this.values.get(name) : this.parent.get(name) }
-}
-
-function bind(p: Pattern, value: Value, env: Locals, ctx: Context) {
-  ctx.enter()
-  switch (p.type) {
-    case 'Identifier': env.values.set(p.name, value); break
-    case 'AssignmentPattern':
-      bind(p.left, value === undefined ? evaluate(p.right, env, ctx) : value, env, ctx)
-      break
-    case 'ArrayPattern':
-      p.elements.forEach((item, i) => { if (item) bind(item, read(value, String(i)), env, ctx) })
-      break
-    case 'ObjectPattern':
-      for (const item of p.properties) {
-        if (item.type !== 'Property' || item.computed || item.key.type !== 'Identifier') reject()
-        bind(item.value, read(value, key(item.key.name)), env, ctx)
-      }
-      break
-    default: reject()
-  }
-  ctx.leave()
-}
-
-function statement(node: Statement, env: Locals, ctx: Context): { result: Value } | undefined {
-  ctx.enter()
-  try {
-    switch (node.type) {
-      case 'BlockStatement': {
-        const scope = new Locals(env)
-        for (const child of node.body) {
-          const returned = statement(child, scope, ctx)
-          if (returned) return returned
-        }
-        return
-      }
-      case 'VariableDeclaration':
-        if (node.kind !== 'const') reject()
-        for (const decl of node.declarations) {
-          if (!decl.init) reject()
-          bind(decl.id, evaluate(decl.init, env, ctx), env, ctx)
-        }
-        return
-      case 'ReturnStatement': return { result: node.argument ? evaluate(node.argument, env, ctx) : undefined }
-      case 'IfStatement': {
-        const branch = evaluate(node.test, env, ctx) ? node.consequent : node.alternate
-        return branch ? statement(branch, env, ctx) : undefined
-      }
-      case 'ExpressionStatement': evaluate(node.expression, env, ctx); return
-      case 'EmptyStatement': return
-      default: return reject()
-    }
-  } finally {
-    ctx.leave()
-  }
-}
-
 function elements(nodes: (Expression | SpreadElement | null)[], scope: Scope, ctx: Context) {
   const out: Value[] = []
   ctx.items(nodes.length)
   for (const node of nodes) {
     if (node?.type === 'SpreadElement') {
-      const values = evaluate(node.argument, scope, ctx)
-      if (!Array.isArray(values)) reject()
+      const values = iterate(evaluate(node.argument, scope, ctx), ctx)
       ctx.items(out.length + values.length)
       out.push(...values)
     } else out.push(node ? evaluate(node, scope, ctx) : undefined)
@@ -121,7 +65,8 @@ export function evaluate(node: Expression, scope: Scope, ctx: Context): Value {
   try {
     switch (node.type) {
       case 'Literal':
-        if ('regex' in node || 'bigint' in node) reject()
+        if ('regex' in node) return new Pattern(node.regex.pattern, node.regex.flags)
+        if ('bigint' in node) reject()
         return typeof node.value === 'string' ? ctx.text(node.value) : scalar(node.value)
       case 'Identifier': return scope.has(node.name) ? scope.get(node.name) : builtin(node.name)
       case 'TemplateLiteral': {
@@ -163,24 +108,41 @@ export function evaluate(node: Expression, scope: Scope, ctx: Context): Value {
       case 'UnaryExpression': {
         const v = evaluate(node.argument, scope, ctx)
         switch (node.operator) {
+          case 'void': return undefined
           case '!': return !v
-          case '+': return number(v, ctx)
-          case '-': return -number(v, ctx)
-          case '~': return ~number(v, ctx)
+          case '+': return number(dateValue(v) ?? v, ctx)
+          case '-': return -number(dateValue(v) ?? v, ctx)
+          case '~': return ~number(dateValue(v) ?? v, ctx)
           case 'typeof': return isCallable(v) ? 'function' : typeof v
           default: return reject()
         }
       }
-      case 'ArrowFunctionExpression':
-      case 'FunctionExpression':
-        if (node.async || node.generator) reject()
-        return native((args, budget) => {
-          const local = new Locals(scope)
-          node.params.forEach((param, i) => bind(param, args[i], local, budget))
-          return node.body.type === 'BlockStatement'
-            ? statement(node.body, local, budget)?.result
-            : evaluate(node.body, local, budget)
-        })
+      case 'ArrowFunctionExpression': case 'FunctionExpression': return callable(node, scope)
+      case 'NewExpression':
+        if (node.callee.type === 'Super') reject()
+        return construct(evaluate(node.callee, scope, ctx), elements(node.arguments, scope, ctx), ctx)
+      case 'SequenceExpression': {
+        let result: Value
+        for (const item of node.expressions) result = evaluate(item, scope, ctx)
+        return result
+      }
+      case 'UpdateExpression': {
+        if (node.argument.type !== 'Identifier' || !(scope instanceof Locals)) reject()
+        const before = number(evaluate(node.argument, scope, ctx), ctx)
+        const after = node.operator === '++' ? before + 1 : before - 1
+        scope.assign(node.argument.name, after, ctx)
+        return node.prefix ? after : before
+      }
+      case 'AssignmentExpression': {
+        if (node.left.type !== 'Identifier' || !(scope instanceof Locals)) reject()
+        const before = scope.get(node.left.name)
+        const op = node.operator
+        if ((op === '&&=' && !before) || (op === '||=' && before) || (op === '??=' && before != null)) return before
+        const right = evaluate(node.right, scope, ctx)
+        const value = ['=', '&&=', '||=', '??='].includes(op) ? right : binary(op.slice(0, -1) as BinaryOperator, before, right, ctx)
+        scope.assign(node.left.name, value, ctx)
+        return value
+      }
       case 'ChainExpression':
         try {
           return evaluate(node.expression, scope, ctx)
@@ -197,8 +159,27 @@ export function evaluate(node: Expression, scope: Scope, ctx: Context): Value {
           const obj = evaluate(target.object, scope, ctx)
           if (obj == null && target.optional) throw shortCircuit
           const name = key(!target.computed && target.property.type === 'Identifier' ? target.property.name : evaluate(target.property, scope, ctx))
-          if (node.type === 'MemberExpression') return property(obj, name)
-          return method(obj, name, elements(node.arguments, scope, ctx), ctx)
+          if (node.type === 'MemberExpression') return property(obj, name, ctx)
+          if (node.optional && record(obj) && read(obj, name) == null) throw shortCircuit
+          const args = elements(node.arguments, scope, ctx)
+          if (Array.isArray(obj) && target.object.type === 'Identifier' && scope instanceof Locals) {
+            const id = target.object.name
+            const local = scope.builder(id, ctx)
+            if (local && ['push', 'pop', 'unshift', 'shift'].includes(name)) {
+              ctx.items(obj.length + args.length)
+              const copy = obj.slice()
+              const value = name === 'push' ? copy.push(...args) : name === 'unshift' ? copy.unshift(...args)
+                : name === 'shift' ? copy.shift() : copy.pop()
+              local.declare(id, collection(copy))
+              return value
+            }
+            if (local && ['sort', 'reverse', 'fill', 'copyWithin'].includes(name)) {
+              const result = method(obj, name, args, ctx)
+              local.declare(id, result)
+              return result
+            }
+          }
+          return method(obj, name, args, ctx)
         }
         if (node.type !== 'CallExpression') reject()
         const fn = evaluate(target, scope, ctx)

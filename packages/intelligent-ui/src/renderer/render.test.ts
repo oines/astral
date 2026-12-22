@@ -51,6 +51,41 @@ describe('interactive JSX controls', () => {
     expect(html).toContain('aria-valuetext="0 组"')
   })
 
+  it('restores actual native fields when an event transaction fails', () => {
+    const onChange = vi.fn(() => false)
+    const field = child(el('Slider', { value: 1000, onChange }))
+    const slider = (field.children as VNode[]).find(v => v.type === 'input')!
+    const range = { value: '2000', valueAsNumber: 2000 }
+    slider.props!.onInput({ currentTarget: range })
+    expect(onChange).toHaveBeenCalledWith(2000)
+    expect(range.value).toBe('1000')
+
+    const checkbox = child(el('input', { type: 'checkbox', checked: true, onChange }))
+    const box = { checked: false, ownerDocument: {} }
+    checkbox.props!.onChange({ currentTarget: box })
+    expect(box.checked).toBe(true)
+    const dropdown = child(el('Select', { value: 'Yearly', options: ['Monthly', 'Yearly'], onChange }))
+    const select = { selectedIndex: 0, value: '0' }
+    dropdown.props!.onChange({ currentTarget: select })
+    expect(onChange).toHaveBeenLastCalledWith('Monthly')
+    expect(select.selectedIndex).toBe(1)
+  })
+
+  it('supports native option values and emits only reduced select fields', async () => {
+    const onChange = vi.fn()
+    const dropdown = child(el('select', { value: 2, onChange },
+      el('option', { value: 1 }, 'A'), el('option', { value: 2 }, 'B')))
+    const select = { selectedIndex: 0, value: '1', ownerDocument: {} }
+    dropdown.props!.onChange({ currentTarget: select })
+    const target = { value: '1', selectedIndex: 0 }
+    expect(onChange).toHaveBeenCalledWith({ target, currentTarget: target })
+    expect(select.selectedIndex).toBe(0)
+    const html = await markup(el('textarea', { rows: 4, value: 'Notes', onInput: vi.fn() }))
+    expect(html).toContain('<textarea')
+    expect(html).toContain('rows="4"')
+    expect(html).not.toContain('disabled')
+  })
+
   it('does not forward browser events from buttons or actions', () => {
     const onClick = vi.fn()
     const event = { currentTarget: { ownerDocument: {} }, stopPropagation: vi.fn() }
@@ -75,6 +110,35 @@ describe('interactive JSX controls', () => {
     expect(() => child(el('Stack', {}, table, table))).toThrow(RangeError)
     expect(() => child(el('Table', { columns: Array(100).fill('x'), rows: [{ x: 'a'.repeat(4096) }] }))).toThrow(RangeError)
     expect(() => child(el('Select', { options: Array(500).fill('x') }))).toThrow(RangeError)
+  })
+
+  it('keeps successful siblings and local keys while replacing a broken display unit', async () => {
+    const broken = { ...el('Chart', { data: [2, NaN, 8] }), key: 'growth' }
+    const fallback = vi.fn((reason: string) => h('em', 'Unavailable ' + reason))
+    const tree = el('Stack', {}, el('Stat', { label: '本金', value: 1000 }), broken,
+      el('Table', { columns: ['rate'], rows: [[Infinity]] }),
+      el('Stat', { value: NaN }),
+      el('#unavailable', { reason: 'format' }),
+      el('svg', {}, el('g', {}, el('#unavailable', { reason: 'geometry' }))),
+      el('Text', {}, 'After'))
+    const html = await markup(tree, { id: 'demo', fallback })
+    expect(fallback.mock.calls.flat()).toEqual(['chart', 'table', 'stat', 'format', 'geometry'])
+    expect(html).toContain('1000')
+    expect(html).toContain('Unavailable chart')
+    expect(html).toContain('After')
+    expect(html).not.toMatch(/NaN|Infinity|polyline|<svg/)
+    expect(child(broken).key).toBe('growth')
+    expect(() => child(el('Stack', {}, broken, el('script')))).toThrow()
+    expect(() => child(el('Stack', {}, broken, el('Chart', { data: Array(3000).fill(1) })))).toThrow(RangeError)
+  })
+
+  it('does not replace a missing named numeric series with a different metric', async () => {
+    const html = await markup(el('Chart', { y: 'earnings', data: [{ value: 999 }] }))
+    expect(html).toContain('live-unavailable')
+    expect(html).not.toContain('999')
+    const valid = await markup(el('Chart', { type: 'area', data: [{ name: 'Jan', value: 1 }, { name: 'Feb', value: -2 }] }))
+    expect(valid).toContain('<polygon')
+    expect(valid).toContain('Feb · -2')
   })
 })
 
@@ -128,6 +192,68 @@ describe('interactive JSX presentation boundary', () => {
     expect(html).toContain('fill="var(--muted)"')
     expect(html).toContain('stop-color="#03a"')
     expect(html).toContain('transform="translate(5,8)"')
+  })
+
+  it('preserves a fixed SVG viewport independently of its viewBox', async () => {
+    const html = await markup(el('svg', { width: 230, height: 86, viewBox: '0 0 460 172' }))
+    expect(html).toContain('viewBox="0 0 460 172"')
+    expect(html).toContain('live-sized')
+    expect(html).toContain('aspect-ratio:230 / 86')
+    const inline = await markup(el('svg', { style: { width: '230px', height: 86, maxWidth: 210 } }))
+    expect(inline).toContain('viewBox="0 0 230 86"')
+    expect(inline).toContain('max-width:min(100%, 210px)')
+    expect(await markup(el('svg', { width: '100%', viewBox: '0 0 460 172' }))).not.toContain('live-sized')
+  })
+
+  it('supports bounded common JSX layout, typography and native table semantics', async () => {
+    const html = await markup(el('section', { style: {
+      display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', width: '100%',
+      padding: '8px 12px', marginTop: 4, gap: '1rem', border: '1px solid var(--line)',
+      background: 'linear-gradient(90deg, #fff 0%, rgba(1,2,3,.25) 100%)',
+    } }, el('article', {}, el('strong', { style: { fontSize: '17px' } }, 'Phase')),
+    el('table', {}, el('tbody', {}, el('tr', {}, el('th', { scope: 'row' }, 'Week'), el('td', { colSpan: 2 }, '1')))),
+    el('progress', { value: 25, max: 100 })))
+    expect(html).toContain('grid-template-columns:repeat(2,minmax(0,1fr))')
+    expect(html).toContain('background:linear-gradient(90deg, #fff 0%, rgba(1,2,3,.25) 100%)')
+    expect(html).toContain('padding:8px 12px')
+    expect(html).toContain('margin-top:4px')
+    expect(html).toContain('border:1px solid var(--line)')
+    expect(html).toContain('font-size:17px')
+    expect(html).toContain('scope="row"')
+    expect(html).toContain('colspan="2"')
+    expect(html).toContain('<progress')
+  })
+
+  it('rejects CSS resource references, layout escapes and unbounded repeats', async () => {
+    const html = await markup(el('div', { style: {
+      background: 'linear-gradient(red, url(https://invalid))', border: '1px solid var(--unknown)',
+      padding: '8px; position: fixed', color: 'var(--accent, url(invalid))', margin: '-200px',
+      width: '9999999px', position: 'absolute', animation: 'infinite', zIndex: 1000,
+      gridTemplateColumns: 'repeat(100000, repeat(1000, 1fr))', transition: 'all .2s',
+    } }))
+    expect(html).not.toMatch(/invalid|unknown|fixed|margin|width|absolute|infinite|z-index|repeat|transition/)
+    const many = Object.fromEntries(Array.from({ length: 65 }, (_, i) => [i, 1]))
+    expect(() => child(el('Box', { style: many }))).toThrow(RangeError)
+  })
+
+  it('accepts SVG presentation aliases without yielding arbitrary CSS or external paint', async () => {
+    const html = await markup(el('svg', { viewbox: '0 0 120 40', role: 'img' },
+      el('path', { d: 'M0 0 L10 10', style: { strokeLinecap: 'round', strokeDasharray: '5 3', pointerEvents: 'none' } }),
+      el('text', { style: { fontFamily: 'monospace', textAnchor: 'middle', fill: 'url(https://invalid)' } }, 'A')))
+    expect(html).toContain('viewBox="0 0 120 40"')
+    expect(html).toContain('stroke-linecap="round"')
+    expect(html).toContain('stroke-dasharray="5 3"')
+    expect(html).toContain('pointer-events="none"')
+    expect(html).toContain('font-family="monospace"')
+    expect(html).not.toContain('invalid')
+  })
+
+  it('keeps inline icons and nested SVG viewports at their authored size', async () => {
+    const icon = el('svg', { width: 18, height: 18 }, el('circle', { cx: 9, cy: 9, r: 8 }))
+    const html = await markup(el('Row', {}, icon, el('svg', { viewBox: '0 0 200 60' }, icon)))
+    expect(html.match(/live-icon/g)).toHaveLength(1)
+    expect(html.match(/live-drawing/g)).toHaveLength(1)
+    expect(html.match(/viewBox="0 0 18 18"/g)).toHaveLength(2)
   })
 
   it('allows image loading only through the host image callback', async () => {

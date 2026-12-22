@@ -6,9 +6,11 @@ import MarkdownImage from './MarkdownImage.vue'
 
 const common = { link: MarkdownLink, image: MarkdownImage }
 setCustomComponents('astral', common)
+const live = defineAsyncComponent(() => import('./InteractiveReply.vue'))
 setCustomComponents('astral-reply', {
   ...common,
-  'jsx live': defineAsyncComponent(() => import('./InteractiveReply.vue')),
+  'jsx live': live,
+  'tsx live': live,
 })
 enableKatex()
 enableMermaid()

@@ -4,6 +4,15 @@ export type Value = unknown
 export type Scope = Pick<ReadonlyMap<string, Value>, 'has' | 'get'>
 type JSX = (node: JSXElement | JSXFragment, scope: Scope, ctx: Context) => Value
 
+// Only a known presentation operation can fail locally. Access violations
+// and exhausted budgets must escape every presentation boundary.
+export class UnsupportedOperation extends Error {
+  constructor(readonly operation: string) { super('Unsupported operation: ' + operation) }
+}
+export function unsupported(name: string): never {
+  throw new UnsupportedOperation(name)
+}
+
 export function reject(): never {
   throw new Error('Unsupported interactive expression')
 }
@@ -116,6 +125,7 @@ export function read(value: Value, name: string): Value {
 // for a renderer to flatten or for a later event to retain.
 interface Size { nodes: number; chars: number; depth: number }
 const sizes = new WeakMap<object, Size>()
+export function isCollection(value: object) { return sizes.has(value) }
 export function collection<T extends Value[] | Record<string, Value>>(value: T): T {
   const size = { nodes: 1, chars: 0, depth: 1 }
   for (const item of Array.isArray(value) ? value : Object.values(value)) {
