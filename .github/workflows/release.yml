@@ -237,7 +237,7 @@ jobs:
         include:
           - os: macos-15-intel
             arch: x64
-          - os: macos-26
+          - os: macos-15
             arch: arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 70
@@ -737,7 +737,7 @@ jobs:
           - os: macos-15-intel
             platform: mac
             arch: x64
-          - os: macos-26
+          - os: macos-15
             platform: mac
             arch: arm64
           - os: windows-2022

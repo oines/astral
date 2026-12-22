@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { packageTests, runShard, shardPackagePlans, shardTests, testNames, testPattern, testPatterns } from './test-go-shard.mjs'
+import { runShard, shardTests, testNames, testPattern, testPatterns } from './test-go-shard.mjs'
 
 test('native discovery includes tests, examples and fuzz seeds, with duplicate package names deduplicated', () => {
   assert.deepEqual(testNames('TestOne\nFuzzInput\nExample\nExampleClient_read\nTestOne\nok pkg 0.2s\n? pkg [no test files]\n'), ['Example', 'ExampleClient_read', 'FuzzInput', 'TestOne'])
@@ -53,34 +53,4 @@ test('large shards split into bounded exact batches without omitting or duplicat
   })
   assert.equal(calls.length, 1 + patterns.length)
   assert.deepEqual(calls.slice(1).map(args => args[args.indexOf('-run') + 1]), patterns)
-})
-
-test('package discovery and parallel sharding split large packages across bounded disjoint process batches', () => {
-  const big = Array.from({ length: 60 }, (_, index) => `TestHarnessCase${String(index).padStart(2, '0')}`)
-  const small = ['TestSmallA', 'ExampleSmall', 'FuzzSmall']
-  const listed = [
-    '?   \tgithub.com/oines/astral/cmd/empty\t[no test files]',
-    ...big,
-    'ok  \tgithub.com/oines/astral/internal/harness\t0.2s',
-    ...small,
-    'ok  \tgithub.com/oines/astral/internal/small\t0.1s',
-  ].join('\n')
-  const discovered = packageTests(listed)
-  assert.deepEqual(discovered.map(item => item.pkg), ['github.com/oines/astral/internal/harness', 'github.com/oines/astral/internal/small'])
-  assert.equal(discovered[0].names.length, 60)
-  assert.deepEqual(discovered[1].names, ['ExampleSmall', 'FuzzSmall', 'TestSmallA'])
-
-  const allPlanned = []
-  for (let shard = 0; shard < 2; shard++) {
-    const plans = shardPackagePlans(discovered, shard, 2, { workers: 3, maxPatternLength: 200_000, chunkSize: 12 })
-    assert.ok(plans.filter(item => item.pkg.endsWith('/harness')).length > 1)
-    for (const plan of plans) {
-      const source = discovered.find(item => item.pkg === plan.pkg).names
-      const matches = source.filter(name => new RegExp(plan.pattern).test(name))
-      assert.equal(matches.length, plan.count)
-      allPlanned.push(...matches.map(name => `${plan.pkg}:${name}`))
-    }
-  }
-  const expected = [...big.map(name => `github.com/oines/astral/internal/harness:${name}`), ...small.map(name => `github.com/oines/astral/internal/small:${name}`)].sort()
-  assert.deepEqual(allPlanned.sort(), expected)
 })

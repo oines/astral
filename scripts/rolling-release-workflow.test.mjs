@@ -123,7 +123,7 @@ test('all Desktop platforms use the same signed programs without waiting for App
     assert.match(download?.run || '', /--artifact-id "\$ARTIFACT_ID"/)
   }
   assert.deepEqual(release.jobs.mac.strategy.matrix.include, [
-    { os: 'macos-15-intel', arch: 'x64' }, { os: 'macos-26', arch: 'arm64' },
+    { os: 'macos-15-intel', arch: 'x64' }, { os: 'macos-15', arch: 'arm64' },
   ])
   assert.match(script(release.jobs.mac), /process\.arch !== process\.env\.NATIVE_ARCH/)
   assert.equal(script(release.jobs['mac-binaries-notary']).match(/mac-notarize\.mjs binaries/g)?.length, 1)
