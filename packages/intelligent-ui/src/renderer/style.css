@@ -1,0 +1,84 @@
+/* The response owns one bounded drawing surface. It never owns the scrollport. */
+.astral-live {
+  container-type: inline-size;
+  contain: layout paint;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  padding: 16px;
+  border: 1px solid var(--panel-line);
+  border-radius: var(--radius-panel);
+  font: inherit;
+  color: var(--ink);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.astral-live :where(div, span, section, label, button, input, select, figure) { min-width: 0; max-width: 100%; }
+.astral-live :is(.live-stack, .live-grid, .live-row) { gap: 12px; }
+.astral-live .live-stack { display: flex; flex-direction: column; }
+.astral-live .live-grid { display: grid; }
+.astral-live .live-row, .astral-live .live-between, .astral-live .live-check, .astral-live .live-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.astral-live .live-between { justify-content: space-between; gap: 8px; font-size: 13px; }
+.astral-live .live-check { gap: 8px; cursor: pointer; font-size: 14px; min-height: var(--control-small-height); }
+.astral-live .live-tabs { gap: 4px; }
+.astral-live .live-tabs .button { border-radius: 99px; color: var(--muted); }
+.astral-live .live-tabs .button[aria-pressed='true'] { background: var(--surface); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
+.astral-live .button { white-space: normal; align-self: flex-start; }
+.astral-live .button:only-child { align-self: auto; }
+.astral-live .live-field { gap: 4px; flex: 1 1 auto; }
+.astral-live .live-row > .live-field { flex: 1 1 min(144px, 100%); }
+.astral-live input[type='range'] { display: block; width: 100%; margin: 0; height: var(--control-small-height); cursor: pointer; accent-color: var(--control-active); }
+.astral-live .live-number { font-variant-numeric: tabular-nums; }
+.astral-live .live-stat { flex: 1 1 auto; }
+.astral-live .live-stat .live-number { font-size: 21px; font-weight: 550; letter-spacing: -.015em; line-height: 1.35; }
+.astral-live .live-unit { font-size: 14px; font-weight: 400; margin-inline-start: 4px; }
+.astral-live :is(h1, h2, h3, h4) { font-size: 1em; line-height: 1.4; font-weight: 600; }
+.astral-live h1 { font-size: 1.25em; }
+.astral-live h2 { font-size: 1.1em; }
+.astral-live [role='button'] { cursor: pointer; }
+.astral-live svg.live-drawing {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  max-height: 800px;
+  stroke-width: 1;
+  overflow: hidden;
+}
+.astral-live svg.live-drawing:not([fill]) { fill: currentColor; }
+.astral-live svg.live-drawing:not([viewBox]) { height: revert; }
+.astral-live .live-drag { touch-action: none; cursor: grab; }
+.astral-live img { max-width: 100%; }
+.astral-live .live-chart { margin: 0; }
+.astral-live .live-chart figcaption { font-weight: 550; margin-bottom: 8px; }
+.astral-live .live-chart text { font-size: 14px; font-variant-numeric: tabular-nums; }
+.astral-live .live-table { overflow-x: auto; }
+.astral-live .live-table table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+.astral-live .live-table :is(td, th) { padding: 7px 10px; text-align: start; }
+.astral-live .live-table th { font-weight: 550; }
+.astral-live .live-table tr:not(:last-child) td, .astral-live .live-table th { border-bottom: 1px solid var(--panel-line); }
+@container (max-width: 400px) {
+  .astral-live .live-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr)) !important; }
+  .astral-live input:not([type='range'], [type='checkbox']), .astral-live select { font-size: 16px; }
+}
+@media (pointer: coarse) {
+  .astral-live :is(.button, input[type='range'], .live-check, .live-between:has(.switch)) { min-height: 44px; }
+}
+@media (forced-colors: active) {
+  .astral-live .live-tabs .button[aria-pressed='true'] { border-color: Highlight; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Only newly inserted blocks enter. Never key the whole answer on a
+     streaming revision, move a hit target, or animate existing history. */
+  .interactive-reply.is-streaming .astral-live :is(.live-field, .live-stat, .live-tabs, .live-table, .live-chart, svg.live-drawing) {
+    transition: opacity 120ms ease-out;
+    @starting-style { opacity: .65; }
+  }
+  .astral-live .live-drawing :is(circle, ellipse, rect, path, g, text) { transition: fill var(--motion-fast) ease, stroke var(--motion-fast) ease, opacity var(--motion-fast) ease; }
+}

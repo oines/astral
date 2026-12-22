@@ -206,6 +206,13 @@ export function useTranscriptScroll(options: Options) {
     if (next !== touchY) input(next > touchY ? 'up' : 'down')
     touchY = next
   }
+  function onFocusin(event: Event) {
+    if ((event.target as Element).closest('.interactive-reply')) pause()
+  }
+  function onPointerdown(event: PointerEvent) {
+    input('pointer')
+    onFocusin(event)
+  }
   function onKeydown(event: KeyboardEvent) {
     if (event.defaultPrevented || (event.target as Element).closest('input,textarea,select,button,a,[contenteditable="true"]')) return
     if (['ArrowUp', 'PageUp', 'Home'].includes(event.key) || event.key === ' ' && event.shiftKey) input('up')
@@ -232,5 +239,5 @@ export function useTranscriptScroll(options: Options) {
   onDeactivated(() => { savePosition(); active = false; stop() })
   onBeforeUnmount(savePosition)
   onScopeDispose(() => { savePosition(); active = false; stop() })
-  return { showJump, onScroll, onScrollEnd, onWheel, onTouchStart, onTouchMove, onKeydown, onPointerdown: () => input('pointer'), pause, bottom }
+  return { showJump, onScroll, onScrollEnd, onWheel, onTouchStart, onTouchMove, onKeydown, onPointerdown, onFocusin, pause, bottom }
 }

@@ -4,8 +4,7 @@ import { ImageNode, type ImageNodeProps } from 'markstream-vue'
 import { useI18n } from 'vue-i18n'
 import { markdownSource } from '../lib/markdown'
 import { quoteTarget } from '../lib/file-quote'
-import { parseComputerFile, previewFileURL } from '../lib/computer-file'
-import { fileReferenceID, fileURL } from '../lib/api'
+import { replyImage } from '../lib/reply-image'
 import { useImagePreviewStore } from '../stores/image-preview'
 
 defineOptions({ inheritAttrs: false })
@@ -14,16 +13,12 @@ const source = inject(markdownSource, undefined)
 const target = inject(quoteTarget, undefined)
 const images = useImagePreviewStore()
 const { t } = useI18n()
-function imageURL(download = false) {
+const reference = computed(() => source?.value.assistantReply && props.node.src?.startsWith('astral-file:')
+  ? replyImage(props.node.src, source.value.sessionID) : undefined)
+function imageURL() {
   const src = props.node.src
   if (!src || props.node.loading) return ''
-  if (src.startsWith('astral-file:')) {
-    if (!source?.value.assistantReply) return ''
-    const file = parseComputerFile(src)
-    if (file) return previewFileURL(file, source.value.sessionID, download)
-    const id = fileReferenceID(src)
-    return id ? fileURL(id, source.value.sessionID, download) : ''
-  }
+  if (src.startsWith('astral-file:')) return reference.value?.src ?? ''
   // Raw relative/same-origin API URLs in untrusted Markdown must not initiate
   // authenticated file reads. Uploaded attachments render outside Markdown.
   if (!source?.value.assistantReply) {
@@ -40,13 +35,11 @@ function open(event: Event) {
   if (!node.value.src) return
   event.preventDefault()
   event.stopPropagation()
-  const src = props.node.src
   const context = source?.value
-  const id = src && fileReferenceID(src)
-  const file = src && (parseComputerFile(src) || (id && { id }))
+  const file = reference.value?.file
   images.show([{
     src: node.value.src,
-    downloadUrl: imageURL(true),
+    downloadUrl: reference.value?.downloadUrl ?? node.value.src,
     name: props.node.alt || t('imagePreviewTitle'),
     quote: target && context?.assistantReply && file ? { target, sessionID: context.sessionID, file } : undefined,
   }])

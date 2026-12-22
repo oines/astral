@@ -140,6 +140,7 @@ function externalTime(entry: Entry) { return formatTimestamp.value(externalMessa
       @touchstart.passive="scroll.onTouchStart"
       @touchmove.passive="scroll.onTouchMove"
       @pointerdown="scroll.onPointerdown"
+      @focusin="scroll.onFocusin"
       @keydown="scroll.onKeydown"
     >
       <div
@@ -190,6 +191,7 @@ function externalTime(entry: Entry) { return formatTimestamp.value(externalMessa
                 v-else-if="block.kind === 'text'"
                 class="message message-assistant"
                 assistant-reply
+                :interactive="!readonly"
                 :content="block.text"
                 :streaming="block.streaming"
                 :session-i-d="sessionID"

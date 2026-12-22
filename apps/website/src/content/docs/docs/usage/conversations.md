@@ -20,6 +20,12 @@ While a build or test runs, the Bot can end its turn and return to the same sess
 
 Clicking **Stop** halts the active run, but already modified files or sent external messages are not rolled back. When a session shows **Continue**, you can resume directly or add a clarifying message first.
 
+## Interactive charts and diagrams
+
+In Astral Web and Desktop, a Bot can include interactive charts and diagrams in a reply. Try a slider or switch options as soon as they appear, even while the Bot is still writing. Images can come from [files the Bot can access](/docs/usage/files/) or from external websites. Your device loads external images directly from those sites.
+
+Changes apply only to the chart you’re viewing. Reopening the session restores its initial values. To have the Bot use your choices, include them in your next message. Chat apps can’t display the interactive controls, so ask the Bot to share the conclusions as text.
+
 ## Subagents
 
 For slow or parallel tasks (such as auditing frontend and backend separately), the Bot can delegate work to background **subagents**, or you can ask it to do so:

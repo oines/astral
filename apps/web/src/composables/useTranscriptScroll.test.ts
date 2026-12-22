@@ -465,3 +465,15 @@ describe('returning to the latest message', () => {
     expect(t.scrollTo).not.toHaveBeenCalled()
   })
 })
+
+it.each(['onFocusin', 'onPointerdown'] as const)('holds the reading position during interactive %s', async method => {
+  const { scroll, el, grow, frame, writes } = await transcript()
+  const position = el.scrollTop
+  scroll[method]({ target: { closest: (selector: string) => selector === '.interactive-reply' } } as unknown as PointerEvent)
+  grow(180)
+  vi.advanceTimersByTime(250)
+  frame()
+  expect(el.scrollTop).toBe(position)
+  expect(writes).toEqual([])
+  expect(scroll.showJump.value).toBe(true)
+})

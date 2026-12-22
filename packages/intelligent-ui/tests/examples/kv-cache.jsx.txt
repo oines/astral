@@ -1,0 +1,33 @@
+const [mode, setMode] = useState(0)
+const [n, setN] = useState(8)
+const reuse = mode ? n - 1 : 0
+const step = Math.min(72, 520 / n)
+const left = (520 - n * step) / 2
+const cached = "#13b984"
+const projected = "#f59e0b"
+<Stack>
+  <Tabs label="解码模式" options={["无缓存", "使用 KV Cache"]} value={mode} onChange={setMode} />
+  <svg viewBox="0 0 520 306" aria-label={`复用 ${reuse} 组，本步计算 ${n - reuse} 组，全部参与注意力计算`}>
+    <text x="3" y="22" fontSize="20" fontWeight="500">输入 Token 序列</text>
+    {Array.from({length: n}, (_, i) =>
+      <g key={i} transform={`translate(${left + step * i} 0)`}>
+        {!mode || i === n - 1 ? <line x1={step / 2} y1="83" x2={step / 2} y2="139" stroke="subtle" /> : null}
+        <line x1={step / 2} y1="197" x2={260 - left - step * i} y2="252" stroke="#94a3b8" strokeOpacity="0.65" strokeWidth="1.5" />
+        <rect x="3" y="40" width={step - 6} height="43" rx="7" fill={i === n - 1 ? projected : "#94a3b8"} />
+        <rect x="3" y="139" width={step - 6} height="58" rx="7" fill={i < reuse ? cached : projected} />
+      </g>
+    )}
+    <text x="3" y="124" fontSize="20" paintOrder="stroke" stroke="bg" strokeWidth="6">K / V</text>
+    <rect x="147" y="252" width="226" height="50" rx="12" fill="#605de0" />
+    <text x="260" y="284" fontSize="20" fontWeight="500" textAnchor="middle" fill="white">Attention</text>
+  </svg>
+  <Row gap={12}>
+    <Text size="sm"><Text color={cached}>● </Text>复用缓存</Text>
+    <Text size="sm"><Text color={projected}>● </Text>本步计算</Text>
+  </Row>
+  <Slider label="当前序列长度" min={2} max={16} step={1} value={n} onChange={setN} unit=" tokens" />
+  <Grid columns={2}>
+    <Stat label="本步计算的 K/V" value={n - reuse} unit="组" />
+    <Stat label="减少的 K/V 投影量" value={Math.round(1000 * reuse / n) / 10} unit="%" color="success" />
+  </Grid>
+</Stack>

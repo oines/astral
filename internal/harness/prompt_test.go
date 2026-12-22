@@ -81,6 +81,11 @@ func savePersona(t *testing.T, f *fixture, persona string) {
 }
 
 func TestSystemPromptMatchesCurrentBindingAndExposedTools(t *testing.T) {
+	for _, rule := range []string{"Astral Web and Desktop", "IM delivery", "Leave out live JSX", "```jsx live\n", "Slider(label,"} {
+		if !strings.Contains(intelligentUIPrompt, rule) {
+			t.Errorf("interactive guide missing %q", rule)
+		}
+	}
 	f := newFixture(t, 0, func(context.Context, int, map[string]any) any { return textReply("done") })
 	persona := "You are a fictional photographer named River."
 	savePersona(t, f, persona)
@@ -108,6 +113,11 @@ func TestSystemPromptMatchesCurrentBindingAndExposedTools(t *testing.T) {
 		}
 		if strings.Contains(prompt, messages.ChatContextHeading) != bound {
 			t.Fatalf("%s: current IM chat did not follow the actual binding: %s", label, prompt)
+		}
+		_, afterIdentity, found := strings.Cut(prompt, personaSeparator+identityHeading)
+		_, afterIdentity, hasGuide := strings.Cut(afterIdentity, personaSeparator)
+		if !found || !hasGuide || afterIdentity != intelligentUIPrompt+personaSeparator+persona || strings.Count(prompt, "# Intelligent UI") != 1 {
+			t.Fatalf("%s: expected one shared interactive guide between identity and persona", label)
 		}
 		if !strings.HasSuffix(prompt, personaSeparator+persona) || strings.Contains(prompt, "Probe") || strings.Contains(prompt, "Host context") {
 			t.Fatalf("%s: prompt lost persona or included irrelevant runtime instructions: %s", label, prompt)
@@ -272,7 +282,7 @@ func TestPersonaDoesNotReplaceCompactionPromptOrLeakAcrossBots(t *testing.T) {
 		t.Fatalf("missing compaction: %v", err)
 	}
 	request, err := session.Attempts().Request(f.ctx, page.Attempts[0].ID)
-	if err != nil || strings.Contains(request.SystemPrompt, persona) || strings.HasPrefix(request.SystemPrompt, commonSystemPrompt) {
+	if err != nil || strings.Contains(request.SystemPrompt, persona) || strings.Contains(request.SystemPrompt, intelligentUIPrompt) || strings.HasPrefix(request.SystemPrompt, commonSystemPrompt) {
 		t.Fatalf("persona replaced the summary instruction: %v", err)
 	}
 	view, err := f.service.InspectContext(f.ctx, f.session.ID)
@@ -289,7 +299,7 @@ func TestPersonaDoesNotReplaceCompactionPromptOrLeakAcrossBots(t *testing.T) {
 		t.Fatal(err)
 	}
 	view, err = f.service.InspectContext(f.ctx, otherSession.ID)
-	if err != nil || withoutPromptIdentity(view.Request.SystemPrompt) != webSystemPrompt {
+	if err != nil || withoutPromptIdentity(view.Request.SystemPrompt) != webSystemPrompt+personaSeparator+intelligentUIPrompt {
 		t.Fatalf("persona leaked into another Bot: %v", err)
 	}
 }
