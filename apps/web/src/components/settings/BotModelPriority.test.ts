@@ -91,7 +91,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.clearAllMocks()
   vi.stubGlobal('window', new EventTarget())
-  fixture.agent = reactive({ id: 'bot', revision: 1, created_at: '', updated_at: '', name: 'Bot', allowed_computers: [], default_model_id: 'preferred', default_reasoning: { effort: 'high' }, model_priority: [{ id: 'preferred', reasoning: { effort: 'high' } }, { id: 'disabled', reasoning: {} }], model_auto_restore: false, handoff_enabled: true })
+  fixture.agent = reactive({ id: 'bot', revision: 1, created_at: '', updated_at: '', name: 'Bot', allowed_computers: [], default_model_id: 'preferred', default_reasoning: { effort: 'high' }, model_priority: [{ id: 'preferred', reasoning: { effort: 'high' } }, { id: 'disabled', reasoning: {} }], model_auto_restore: false, handoff_enabled: true, intelligent_ui_enabled: true })
   fixture.models = [{ id: 'preferred', name: 'Preferred', available: true }, { id: 'disabled', name: 'Paused', available: false }, { id: 'alternate', name: 'Alternate', available: true }] as Profile[]
   fixture.save.mockImplementation(async ({ body }) => ({ data: { ...body, revision: body.revision + 1 } }))
   fixture.apply.mockResolvedValue({ data: { updated: 3 } })
@@ -181,7 +181,7 @@ describe('Bot model priority settings', () => {
     expect(view.policy.models.map(model => model.id)).toEqual(['disabled', 'preferred'])
     await settled()
     expect(fixture.save).toHaveBeenCalledOnce()
-    expect(fixture.save.mock.calls[0]![0].body).toMatchObject({ model_priority: [{ id: 'disabled', reasoning: {} }, { id: 'preferred', reasoning: { effort: 'high' } }], default_model_id: 'disabled', default_reasoning: {}, model_auto_restore: false, handoff_enabled: true })
+    expect(fixture.save.mock.calls[0]![0].body).toMatchObject({ model_priority: [{ id: 'disabled', reasoning: {} }, { id: 'preferred', reasoning: { effort: 'high' } }], default_model_id: 'disabled', default_reasoning: {}, model_auto_restore: false, handoff_enabled: true, intelligent_ui_enabled: true })
   })
   it('refuses duplicates and restores the confirmed list after a rejected complete save', async () => {
     const view = mount()

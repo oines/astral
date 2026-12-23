@@ -33,6 +33,7 @@ const selected = computed(() => app.agents.find(a => a.id === route.query.agent)
 const resource = computed(() => `agent:${selected.value?.id || ''}`)
 const selectedSearch = computed(() => saves.value(`${resource.value}/search`, selected.value?.search_provider_id || ''))
 const handoffScope = computed(() => `${resource.value}/handoff`)
+const intelligentUIScope = computed(() => `${resource.value}/intelligent-ui`)
 const searchOptions = computed(() => {
   const options = [{ value: '', label: t('notEnabled') }, ...(searches.data.value || []).map(p => ({ value: p.id, label: p.name }))]
   return selectedSearch.value && searches.data.value && !options.some(option => option.value === selectedSearch.value)
@@ -56,7 +57,7 @@ const visibleAgents = computed(() => app.agents.filter(a => a.name.toLocaleLower
 const computers = computed(() => app.computers.filter(c => !c.temporary && (!c.revoked || selected.value?.allowed_computers?.includes(c.id))))
 const allowedComputers = computed(() => app.computers.filter(c => !c.temporary && !c.revoked && selected.value?.allowed_computers?.includes(c.id)))
 
-function newBot() { action.error.value = ''; creating.value = { ...newMeta(), name: '', avatar: '', default_model_id: '', model_auto_restore: false, handoff_enabled: false, allowed_computers: [] } }
+function newBot() { action.error.value = ''; creating.value = { ...newMeta(), name: '', avatar: '', default_model_id: '', model_auto_restore: false, handoff_enabled: false, intelligent_ui_enabled: false, allowed_computers: [] } }
 function openAgent(id: string) { void router.push({ path: '/settings/agents', query: { agent: id } }) }
 async function latest(id: string) {
   const value = (await request(listAgents())).find(a => a.id === id)
@@ -256,6 +257,15 @@ function preventDeleteDismiss(event: Event) { if (action.busy.value) event.preve
             />
           </SettingsRow>
           <SettingsFeedback :scope="handoffScope" />
+          <SettingsRow :label="t('botIntelligentUI')">
+            <Switch
+              :model-value="saves.value(intelligentUIScope, selected.intelligent_ui_enabled ?? false)"
+              :label="t('botIntelligentUI')"
+              :disabled="saves.state(intelligentUIScope).status === 'uncertain'"
+              @update:model-value="update(selected!.id, 'intelligent-ui', { intelligent_ui_enabled: $event }, $event)"
+            />
+          </SettingsRow>
+          <SettingsFeedback :scope="intelligentUIScope" />
           <SettingsRow
             :label="t('probeModel')"
             :description="t('probeModelHint')"

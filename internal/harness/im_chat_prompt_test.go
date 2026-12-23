@@ -115,7 +115,7 @@ func TestIMChatMetadataUpdatesDuringRunAndKeepsFrozenRequestsAndHistory(t *testi
 	}
 	f.idle(t, child.ID)
 	view, err := f.service.InspectContext(f.ctx, child.ID)
-	if err != nil || withoutPromptIdentity(view.Request.SystemPrompt) != webSystemPrompt+personaSeparator+intelligentUIPrompt {
+	if err != nil || withoutPromptIdentity(view.Request.SystemPrompt) != webSystemPrompt {
 		t.Fatalf("Fork inherited a live IM context: %v", err)
 	}
 	found := false
@@ -164,7 +164,7 @@ func TestIMSystemPreparationUsesRequestChatAndIgnoresPersonaReferences(t *testin
 		t.Fatal(err)
 	}
 	recordA := domain.Session{BindingID: "binding-A", ConversationID: chatA.ID}
-	request := core.Request{SystemPrompt: composeSystemPrompt(systemPromptFor(recordA), "stale persona"), Tools: []core.ToolDefinition{DefaultMessageTool()}}
+	request := core.Request{SystemPrompt: composeSystemPrompt(systemPromptFor(recordA), "stale persona", true), Tools: []core.ToolDefinition{DefaultMessageTool()}}
 	prepared, err := core.PrepareRequest(f.ctx, resolved.Model, request)
 	if err != nil {
 		t.Fatal(err)
@@ -176,7 +176,7 @@ func TestIMSystemPreparationUsesRequestChatAndIgnoresPersonaReferences(t *testin
 	if got := readPromptIdentity(t, prepared.SystemPrompt); got.Session.ID != f.session.ID || got.Session.ConversationID != chatA.ID {
 		t.Fatalf("identity did not retain request chat: %+v", got)
 	}
-	want := composeSystemPrompt(imSystemPrompt+personaSeparator+messages.ChatContext(connection, chatA), persona)
+	want := composeSystemPrompt(imSystemPrompt+personaSeparator+messages.ChatContext(connection, chatA), persona, false)
 	if withoutPromptIdentity(prepared.SystemPrompt) != want || string(encode(prepared.Tools)) != string(encode(request.Tools)) {
 		t.Fatal("preparation used the Session's new binding or changed its selected tools")
 	}
@@ -184,7 +184,7 @@ func TestIMSystemPreparationUsesRequestChatAndIgnoresPersonaReferences(t *testin
 	if err != nil || again.SystemPrompt != prepared.SystemPrompt {
 		t.Fatalf("repeated preparation duplicated or misread chat context: %v", err)
 	}
-	if request.SystemPrompt != composeSystemPrompt(systemPromptFor(recordA), "stale persona") {
+	if request.SystemPrompt != composeSystemPrompt(systemPromptFor(recordA), "stale persona", true) {
 		t.Fatal("preparation mutated its original request")
 	}
 	if _, err := promptConversationID(imSystemPrompt + personaSeparator + messages.ChatContextHeading + "\nchat-title: \"missing ID\"" + personaSeparator + persona); err == nil {

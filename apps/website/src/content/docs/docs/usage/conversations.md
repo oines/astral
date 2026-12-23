@@ -22,7 +22,9 @@ Clicking **Stop** halts the active run, but already modified files or sent exter
 
 ## Interactive charts and diagrams
 
-In Astral Web and Desktop, a Bot can include interactive charts and diagrams in a reply. Try a slider or switch options as soon as they appear, even while the Bot is still writing. Images can come from [files the Bot can access](/docs/usage/files/) or from external websites. Your device loads external images directly from those sites.
+To give a Bot instructions for creating interactive charts, select it in Settings and turn on **Generative UI** under **Models**. It’s off by default. Astral Web and Desktop still display interactive charts when it’s off.
+
+Try a slider or switch options as soon as they appear, even while the Bot is still writing. Images can come from [files the Bot can access](/docs/usage/files/) or from external websites. Your device loads external images directly from those sites.
 
 Timers in a reply can count down on their own. The display stops updating when you switch tabs or scroll the timer out of view. For an alert at a specific time, use your device’s alarm.
 

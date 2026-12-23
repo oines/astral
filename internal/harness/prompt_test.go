@@ -80,6 +80,18 @@ func savePersona(t *testing.T, f *fixture, persona string) {
 	}
 }
 
+func setIntelligentUI(t *testing.T, f *fixture, enabled bool) {
+	t.Helper()
+	var agent domain.Agent
+	if err := f.store.Get(f.ctx, "agents", f.agent.ID, &agent); err != nil {
+		t.Fatal(err)
+	}
+	agent.IntelligentUIEnabled = enabled
+	if err := f.service.SaveAgent(f.ctx, &agent); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSystemPromptMatchesCurrentBindingAndExposedTools(t *testing.T) {
 	for _, rule := range []string{"Astral Web and Desktop", "IM delivery", "Leave out live JSX", "```jsx live on its own line", "Slider(label,"} {
 		if !strings.Contains(intelligentUIPrompt, rule) {
@@ -89,6 +101,7 @@ func TestSystemPromptMatchesCurrentBindingAndExposedTools(t *testing.T) {
 	f := newFixture(t, 0, func(context.Context, int, map[string]any) any { return textReply("done") })
 	persona := "You are a fictional photographer named River."
 	savePersona(t, f, persona)
+	enabled := false
 	check := func(label, id string, bound bool) {
 		t.Helper()
 		if _, err := f.service.Submit(f.ctx, id, InputRequest{ID: domain.ID("input"), Text: "continue the conversation"}); err != nil {
@@ -115,9 +128,13 @@ func TestSystemPromptMatchesCurrentBindingAndExposedTools(t *testing.T) {
 			t.Fatalf("%s: current IM chat did not follow the actual binding: %s", label, prompt)
 		}
 		_, afterIdentity, found := strings.Cut(prompt, personaSeparator+identityHeading)
-		_, afterIdentity, hasGuide := strings.Cut(afterIdentity, personaSeparator)
-		if !found || !hasGuide || afterIdentity != intelligentUIPrompt+personaSeparator+persona || strings.Count(prompt, "# Intelligent UI") != 1 {
-			t.Fatalf("%s: expected one shared interactive guide between identity and persona", label)
+		_, afterIdentity, hasSuffix := strings.Cut(afterIdentity, personaSeparator)
+		want := persona
+		if enabled {
+			want = intelligentUIPrompt + personaSeparator + persona
+		}
+		if !found || !hasSuffix || afterIdentity != want {
+			t.Fatalf("%s: wrong guide or persona after identity, enabled=%t", label, enabled)
 		}
 		if !strings.HasSuffix(prompt, personaSeparator+persona) || strings.Contains(prompt, "Probe") || strings.Contains(prompt, "Host context") {
 			t.Fatalf("%s: prompt lost persona or included irrelevant runtime instructions: %s", label, prompt)
@@ -148,7 +165,10 @@ func TestSystemPromptMatchesCurrentBindingAndExposedTools(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	check("ordinary Web Session", f.session.ID, false)
+	check("ordinary Web Session defaults to no guide", f.session.ID, false)
+	enabled = true
+	setIntelligentUI(t, f, enabled)
+	check("enabled on the same Session", f.session.ID, false)
 	setBinding("first", "")
 	check("Web-created Session bound to IM", f.session.ID, true)
 	persona = "You are a fictional gardener named Brook."
@@ -170,6 +190,9 @@ func TestSystemPromptMatchesCurrentBindingAndExposedTools(t *testing.T) {
 	check("unbound original Session", f.session.ID, false)
 	setBinding("second", "im")
 	check("IM-created Session", f.session.ID, true)
+	enabled = false
+	setIntelligentUI(t, f, enabled)
+	check("disabled while still bound to IM", f.session.ID, true)
 	setBinding("", "")
 	check("IM-created Session after unbinding", f.session.ID, false)
 }
@@ -181,7 +204,7 @@ func TestPersonaAppliesToNextRequestInEverySessionWithoutContextChanges(t *testi
 	expected.Store(original)
 	entered, release := make(chan struct{}), make(chan struct{})
 	f := newFixture(t, 1, func(ctx context.Context, n int, request map[string]any) any {
-		if got, want := withoutPromptIdentity(wireSystemPrompt(request)), composeSystemPrompt(webSystemPrompt, expected.Load().(string)); got != want {
+		if got, want := withoutPromptIdentity(wireSystemPrompt(request)), composeSystemPrompt(webSystemPrompt, expected.Load().(string), false); got != want {
 			t.Errorf("request %d did not use current persona: %q", n, got)
 		}
 		if n == 1 {
@@ -256,7 +279,7 @@ func TestPersonaAppliesToNextRequestInEverySessionWithoutContextChanges(t *testi
 		seen[withoutPromptIdentity(request.SystemPrompt)] = true
 	}
 	for _, persona := range []string{original, updated, ""} {
-		if !seen[composeSystemPrompt(webSystemPrompt, persona)] {
+		if !seen[composeSystemPrompt(webSystemPrompt, persona, false)] {
 			t.Fatalf("frozen request lost persona %q", persona)
 		}
 	}
@@ -268,6 +291,7 @@ func TestPersonaDoesNotReplaceCompactionPromptOrLeakAcrossBots(t *testing.T) {
 		return textReply("The prior conversation concerned painting.")
 	})
 	savePersona(t, f, persona)
+	setIntelligentUI(t, f, true)
 	if _, err := f.service.Submit(f.ctx, f.session.ID, InputRequest{ID: "long", Text: strings.Repeat("conversation about painting ", 3500)}); err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +310,7 @@ func TestPersonaDoesNotReplaceCompactionPromptOrLeakAcrossBots(t *testing.T) {
 		t.Fatalf("persona replaced the summary instruction: %v", err)
 	}
 	view, err := f.service.InspectContext(f.ctx, f.session.ID)
-	if err != nil || withoutPromptIdentity(view.Request.SystemPrompt) != composeSystemPrompt(webSystemPrompt, persona) {
+	if err != nil || withoutPromptIdentity(view.Request.SystemPrompt) != composeSystemPrompt(webSystemPrompt, persona, true) {
 		t.Fatalf("compaction lost current persona: %v", err)
 	}
 	other := f.agent
@@ -299,8 +323,8 @@ func TestPersonaDoesNotReplaceCompactionPromptOrLeakAcrossBots(t *testing.T) {
 		t.Fatal(err)
 	}
 	view, err = f.service.InspectContext(f.ctx, otherSession.ID)
-	if err != nil || withoutPromptIdentity(view.Request.SystemPrompt) != webSystemPrompt+personaSeparator+intelligentUIPrompt {
-		t.Fatalf("persona leaked into another Bot: %v", err)
+	if err != nil || withoutPromptIdentity(view.Request.SystemPrompt) != webSystemPrompt {
+		t.Fatalf("persona or interactive guide leaked into another Bot: %v", err)
 	}
 }
 

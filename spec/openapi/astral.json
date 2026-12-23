@@ -2233,6 +2233,9 @@
           "id": {
             "type": "string"
           },
+          "intelligent_ui_enabled": {
+            "type": "boolean"
+          },
           "model_auto_restore": {
             "type": "boolean"
           },
@@ -2273,6 +2276,7 @@
           "name",
           "model_auto_restore",
           "handoff_enabled",
+          "intelligent_ui_enabled",
           "allowed_computers"
         ],
         "type": "object"
