@@ -11,7 +11,7 @@ import (
 	"github.com/oines/astral/internal/testkit"
 )
 
-func TestAgentHandoffDefaultsOffAndPersistsPerBot(t *testing.T) {
+func TestAgentHandoffAndIntelligentUIDefaultOffAndPersistPerBot(t *testing.T) {
 	p := testkit.New(t, 0, func(context.Context, int, map[string]any) any {
 		t.Error("changing a Bot setting started inference")
 		return testkit.Text("unexpected")
@@ -31,35 +31,52 @@ func TestAgentHandoffDefaultsOffAndPersistsPerBot(t *testing.T) {
 		}
 		return bot
 	}
-	bot := save(map[string]string{"name": "New"})
-	if bot.HandoffEnabled {
-		t.Fatal("new Bot enabled handoff by default")
-	}
-	check := func(enabled bool) {
+	const persona = "Answer in Chinese"
+	bot := save(map[string]string{"name": "New", "persona": persona})
+	check := func(handoff, intelligentUI bool) {
 		t.Helper()
+		if bot.HandoffEnabled != handoff || bot.IntelligentUIEnabled != intelligentUI || bot.Persona != persona {
+			t.Fatalf("saved settings: handoff=%t intelligent_ui=%t persona=%q", bot.HandoffEnabled, bot.IntelligentUIEnabled, bot.Persona)
+		}
 		res := request(t, p.Context, server, http.MethodGet, "/api/v1/agents", nil, true)
 		defer res.Body.Close()
-		var bots []struct {
-			ID      string `json:"id"`
-			Handoff *bool  `json:"handoff_enabled"`
+		type settings struct {
+			ID            string `json:"id"`
+			Persona       string `json:"persona"`
+			Handoff       *bool  `json:"handoff_enabled"`
+			IntelligentUI *bool  `json:"intelligent_ui_enabled"`
 		}
+		var bots []settings
 		if err := json.NewDecoder(res.Body).Decode(&bots); err != nil || res.StatusCode != http.StatusOK {
 			t.Fatalf("list: status=%d err=%v", res.StatusCode, err)
 		}
-		values := make(map[string]*bool)
+		values := make(map[string]settings)
 		for _, b := range bots {
-			values[b.ID] = b.Handoff
+			values[b.ID] = b
 		}
-		for id, want := range map[string]bool{bot.ID: enabled, legacy.ID: false, p.Agent.ID: false} {
-			if got := values[id]; got == nil || *got != want {
+		if got := values[bot.ID].Persona; got != persona {
+			t.Fatalf("reloaded persona = %q, want %q", got, persona)
+		}
+		for _, id := range []string{bot.ID, legacy.ID, p.Agent.ID} {
+			if got, want := values[id].Handoff, id == bot.ID && handoff; got == nil || *got != want {
 				t.Fatalf("missing or incorrect handoff_enabled for %s, want %t", id, want)
+			}
+			if got, want := values[id].IntelligentUI, id == bot.ID && intelligentUI; got == nil || *got != want {
+				t.Fatalf("missing or incorrect intelligent_ui_enabled for %s, want %t", id, want)
 			}
 		}
 	}
-	check(false)
-	for _, enabled := range []bool{true, false} {
-		bot.HandoffEnabled = enabled
-		bot = save(bot)
-		check(enabled)
-	}
+	check(false, false)
+	bot.HandoffEnabled = true
+	bot = save(bot)
+	check(true, false)
+	bot.IntelligentUIEnabled = true
+	bot = save(bot)
+	check(true, true)
+	bot.HandoffEnabled = false
+	bot = save(bot)
+	check(false, true)
+	bot.IntelligentUIEnabled = false
+	bot = save(bot)
+	check(false, false)
 }

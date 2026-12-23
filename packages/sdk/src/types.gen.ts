@@ -725,6 +725,7 @@ export type AstralInternalDomainAgent = {
     deletion?: boolean;
     handoff_enabled: boolean;
     id: string;
+    intelligent_ui_enabled: boolean;
     model_auto_restore: boolean;
     model_priority?: Array<AstralCoreModelSelection>;
     name: string;

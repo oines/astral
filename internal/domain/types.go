@@ -38,6 +38,7 @@ type Agent struct {
 	ModelPriority            []core.ModelSelection  `json:"model_priority,omitempty"`
 	ModelAutoRestore         bool                   `json:"model_auto_restore"`
 	HandoffEnabled           bool                   `json:"handoff_enabled"`
+	IntelligentUIEnabled     bool                   `json:"intelligent_ui_enabled"`
 	ProbeModelID             string                 `json:"probe_model_id,omitempty"`
 	ProbeReasoning           *core.ReasoningOptions `json:"probe_reasoning,omitempty"`
 	ActivitySummaryMode      string                 `json:"activity_summary_mode,omitempty"`

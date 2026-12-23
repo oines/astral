@@ -113,6 +113,7 @@ func TestSubagentSpawnBeyondFormerBotLimit(t *testing.T) {
 
 func TestSubagentSpawnPreservesPrefixHistoryAndCurrentComputer(t *testing.T) {
 	f := newFixture(t, 2, func(context.Context, int, map[string]any) any { return textReply("Report ready.") })
+	setIntelligentUI(t, f, true)
 	parent := subagentTestSeed(t, f)
 	if err := f.service.SelectComputer(f.ctx, parent.id, f.daemons[1].Credentials.ComputerID, ""); err != nil {
 		t.Fatal(err)
@@ -122,6 +123,9 @@ func TestSubagentSpawnPreservesPrefixHistoryAndCurrentComputer(t *testing.T) {
 	}
 	f.idle(t, parent.id)
 	parentRequest := subagentTestRequest(t, f, parent.id)
+	if !strings.HasSuffix(parentRequest.SystemPrompt, personaSeparator+intelligentUIPrompt) {
+		t.Fatal("parent did not include the enabled UI guide")
+	}
 	parentState := parent.core.Load().State()
 	parentPath, err := f.coreStore.Scan(f.ctx, parentState.RolloutID, core.Query{PathHead: parentState.Branch.HeadID, Limit: 1000, MaxBytes: 128 << 20})
 	if err != nil || parentPath.Next != "" {

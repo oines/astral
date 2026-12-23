@@ -71,13 +71,16 @@ func systemPromptFor(record domain.Session) string {
 	return webSystemPrompt
 }
 
-func composeSystemPrompt(hostPrompt, persona string) string {
-	// Web and IM share this section, as do both kinds of subagent. Routing
-	// depends on each reply's destination, not on how the Session was opened.
-	if strings.TrimSpace(persona) == "" {
-		return hostPrompt + personaSeparator + intelligentUIPrompt
+func composeSystemPrompt(hostPrompt, persona string, includeUI bool) string {
+	// Web, IM and subagents share the Bot's guide. The destination of each
+	// reply determines whether the model should use it.
+	if includeUI {
+		hostPrompt += personaSeparator + intelligentUIPrompt
 	}
-	return hostPrompt + personaSeparator + intelligentUIPrompt + personaSeparator + persona
+	if strings.TrimSpace(persona) != "" {
+		hostPrompt += personaSeparator + persona
+	}
+	return hostPrompt
 }
 
 func (r *runtime) currentSystemPrompt(ctx context.Context, hostPrompt string) (string, error) {
@@ -117,7 +120,7 @@ func (r *runtime) currentSystemPrompt(ctx context.Context, hostPrompt string) (s
 		hostPrompt = webSystemPrompt
 	}
 	hostPrompt += personaSeparator + identityHeading + string(encode(identity))
-	return composeSystemPrompt(hostPrompt, agent.Persona), nil
+	return composeSystemPrompt(hostPrompt, agent.Persona, agent.IntelligentUIEnabled), nil
 }
 
 func (r *runtime) prefixSourceID() string {
@@ -268,7 +271,7 @@ func (m sessionModel) ProjectRequest(ctx context.Context, request core.Request) 
 func (m sessionModel) preparePrompt(ctx context.Context, request core.Request) (core.Request, error) {
 	var err error
 	// Keep the Host variant and chat identity selected with the tool schema.
-	// Only metadata and persona are fresh; never re-read the Session's binding.
+	// Only metadata and Bot settings are fresh; never re-read the Session's binding.
 	if _, host := hostPromptMetadata(request.SystemPrompt); host {
 		request.SystemPrompt, err = m.runtime.currentSystemPrompt(ctx, request.SystemPrompt)
 	}
