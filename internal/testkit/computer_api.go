@@ -26,7 +26,9 @@ func ComputerAPI(t *testing.T, p *Platform, binding domain.ExecutionBinding) *ht
 	if runtime.GOOS == "windows" {
 		command = "[Console]::WriteLine($env:ASTRAL_API_TOKEN); "
 	}
-	command += testshell.Sleep(time.Minute)
+	// Exiting revokes the credential and cancels in-flight requests. Allow the
+	// full fixture budget and let cleanup terminate the command on completion.
+	command += testshell.Sleep(platformTimeout)
 	process, err := (&computers.Backend{Hub: p.Hub}).StartProcess(p.Context,
 		core.Invocation{SessionID: binding.SessionID, ExecutionID: domain.ID("execution"), Binding: computers.BindingJSON(binding)},
 		standardtools.ProcessRequest{Command: command})
