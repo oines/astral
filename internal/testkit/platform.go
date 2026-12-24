@@ -23,6 +23,8 @@ import (
 	"github.com/oines/astral/internal/securetransport"
 )
 
+const platformTimeout = 2 * time.Minute
+
 type Platform struct {
 	Context   context.Context
 	Store     *persistence.Store
@@ -65,7 +67,7 @@ func NewWithHub(t *testing.T, computerCount int, generate func(context.Context, 
 	t.Helper()
 	// The fixture budget includes database/identity setup and multiple real
 	// platform operations, which are substantially slower under native -race.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), platformTimeout)
 	p := &Platform{Context: ctx, Directory: t.TempDir()}
 	var err error
 	p.Store, err = persistence.Open(filepath.Join(p.Directory, "data"))
