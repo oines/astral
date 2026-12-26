@@ -153,30 +153,51 @@ func (h *Hub) Enroll(ctx context.Context, serverURL string, options EnrollmentOp
 	if err := h.Store.Save(ctx, "enrollments", &e.Meta, &e); err != nil {
 		return EnrollmentResult{}, err
 	}
+	return h.enrollmentCommands(e, serverURL, token), nil
+}
+
+// InstallerForEnrollment renders the same installer as Enroll without issuing
+// another credential. Only the authenticated owner supplies the original token.
+func (h *Hub) InstallerForEnrollment(ctx context.Context, id, token, serverURL, proxy string) (EnrollmentResult, error) {
+	var e domain.Enrollment
+	if err := h.Store.Get(ctx, "enrollments", id, &e); err != nil {
+		return EnrollmentResult{}, err
+	}
+	if e.Local || e.State != "waiting" || !validEnrollmentToken(e, token) {
+		return EnrollmentResult{}, domain.Forbidden("enrollment expired or invalid")
+	}
+	result := h.enrollmentCommands(e, serverURL, token)
+	result.Command = "(export ASTRAL_GITHUB_PROXY=" + shellQuote(proxy) + "; " + result.Command + ")"
+	result.PowerShellCommand = "& { $previousAstralProxy = $env:ASTRAL_GITHUB_PROXY; try { $env:ASTRAL_GITHUB_PROXY = " + powerShellQuote(proxy) + "; " + result.PowerShellCommand + " } finally { $env:ASTRAL_GITHUB_PROXY = $previousAstralProxy } }"
+	return result, nil
+}
+
+func validEnrollmentToken(e domain.Enrollment, token string) bool {
+	hash := tokenHash(token)
+	return subtle.ConstantTimeCompare([]byte(e.TokenHash), []byte(hash)) == 1 && time.Now().Before(e.ExpiresAt)
+}
+
+func (h *Hub) enrollmentCommands(e domain.Enrollment, serverURL, token string) EnrollmentResult {
 	cmd := "--server " + shellQuote(serverURL) + " --server-pin " + shellQuote(h.ServerPin()) + " --enrollment " + shellQuote(e.ID) + " --token " + shellQuote(token)
 	ps := "-Server " + powerShellQuote(serverURL) + " -ServerPin " + powerShellQuote(h.ServerPin()) + " -Enrollment " + powerShellQuote(e.ID) + " -Token " + powerShellQuote(token)
-	directArgs := "--server " + shellQuote(serverURL) + " --server-pin " + shellQuote(h.ServerPin()) + " --enrollment " + shellQuote(e.ID) + " --token " + shellQuote(token)
-	directPSArgs := "--server " + powerShellQuote(serverURL) + " --server-pin " + powerShellQuote(h.ServerPin()) + " --enrollment " + powerShellQuote(e.ID) + " --token " + powerShellQuote(token)
 
-	if options.Container {
+	if e.Container {
 		cmd += " --container"
 		ps += " -Container"
 	}
-	if options.Temporary {
+	if e.Temporary {
 		cmd += " --temporary"
 		ps += " -Temporary"
-		directArgs += " --temporary"
-		directPSArgs += " --temporary"
 	}
 	result := EnrollmentResult{
 		Enrollment: e, Token: token, ServerPin: h.ServerPin(),
 		Command: ShellInstallerCommand(cmd), PowerShellCommand: PowerShellInstallerCommand(ps),
 	}
-	if options.Temporary {
-		result.DirectCommand = DirectShellCommand(directArgs)
-		result.DirectPowerShellCommand = DirectPowerShellCommand(directPSArgs)
+	if e.Temporary {
+		result.DirectCommand = DirectShellCommand(cmd)
+		result.DirectPowerShellCommand = DirectPowerShellCommand(ps)
 	}
-	return result, nil
+	return result
 }
 
 // PrepareContainer claims the normal short-lived enrollment before expensive
@@ -187,8 +208,7 @@ func (h *Hub) PrepareContainer(ctx context.Context, id, token string) error {
 		if err := tx.Get(ctx, "enrollments", id, &enrollment); err != nil {
 			return domain.Forbidden("invalid container enrollment")
 		}
-		hash := tokenHash(token)
-		if token == "" || !enrollment.Container || enrollment.State != "waiting" || time.Now().After(enrollment.ExpiresAt) || subtle.ConstantTimeCompare([]byte(enrollment.TokenHash), []byte(hash)) != 1 {
+		if token == "" || !enrollment.Container || enrollment.State != "waiting" || !validEnrollmentToken(enrollment, token) {
 			return domain.Forbidden("container enrollment expired or invalid")
 		}
 		deadline := enrollment.CreatedAt.Add(90 * time.Minute)
@@ -208,11 +228,9 @@ func (h *Hub) Register(ctx context.Context, id string, request EnrollmentRequest
 		if err := tx.Get(ctx, "enrollments", id, &e); err != nil {
 			return domain.Forbidden("invalid enrollment")
 		}
-		hash := tokenHash(request.Token)
-		if subtle.ConstantTimeCompare([]byte(e.TokenHash), []byte(hash)) != 1 || time.Now().After(e.ExpiresAt) {
+		if !validEnrollmentToken(e, request.Token) {
 			return domain.Forbidden("enrollment expired or invalid")
 		}
-
 		if e.State != "waiting" {
 			return domain.Conflict("enrollment is no longer available")
 		}

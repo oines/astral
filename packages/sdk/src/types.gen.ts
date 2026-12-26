@@ -1790,6 +1790,27 @@ export type AstralInternalHttpapiEnrollmentInput = {
     ttl_seconds?: number;
 };
 
+export type AstralInternalHttpapiEnrollmentStatus = {
+    computer_api_disabled?: boolean;
+    computer_id?: string;
+    container: boolean;
+    created_at: string;
+    credential_id?: string;
+    error?: string;
+    expires_at: string;
+    id: string;
+    local: boolean;
+    owner_agent_id?: string;
+    owner_session_id?: string;
+    revision: number;
+    short_command_state?: 'waiting' | 'claimed' | 'expired';
+    state: string;
+    temporary?: boolean;
+    token_hash: string;
+    ttl_seconds?: number;
+    updated_at: string;
+};
+
 export type AstralInternalHttpapiEvent = {
     activity_status?: AstralInternalHarnessActivityStatus;
     core?: AstralCoreEvent;
@@ -1973,6 +1994,19 @@ export type AstralInternalHttpapiSessionPresentation = {
     pinned?: boolean;
     private?: boolean;
     title?: string;
+};
+
+export type AstralInternalHttpapiShortCommand = {
+    code: string;
+    command: string;
+    expires_at: string;
+    powershell_command: string;
+};
+
+export type AstralInternalHttpapiShortCommandInput = {
+    github_proxy?: string;
+    server_url: string;
+    token: string;
 };
 
 export type AstralInternalHttpapiSnapshot = {
@@ -4701,10 +4735,37 @@ export type GetEnrollmentResponses = {
     /**
      * OK
      */
-    200: AstralInternalDomainEnrollment;
+    200: AstralInternalHttpapiEnrollmentStatus;
 };
 
 export type GetEnrollmentResponse = GetEnrollmentResponses[keyof GetEnrollmentResponses];
+
+export type CreateEnrollmentShortCommandData = {
+    body: AstralInternalHttpapiShortCommandInput;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/computers/enrollments/{id}/short-command';
+};
+
+export type CreateEnrollmentShortCommandErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type CreateEnrollmentShortCommandError = CreateEnrollmentShortCommandErrors[keyof CreateEnrollmentShortCommandErrors];
+
+export type CreateEnrollmentShortCommandResponses = {
+    /**
+     * OK
+     */
+    200: AstralInternalHttpapiShortCommand;
+};
+
+export type CreateEnrollmentShortCommandResponse = CreateEnrollmentShortCommandResponses[keyof CreateEnrollmentShortCommandResponses];
 
 export type ComputerHostData = {
     body?: never;

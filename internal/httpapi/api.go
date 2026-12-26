@@ -51,16 +51,17 @@ type Config struct {
 	Storage             *storage.Service
 }
 type API struct {
-	Config       Config
-	Contract     *httpcontract.Contract
-	mux          *http.ServeMux
-	authMux      *http.ServeMux
-	authRequests publicAuthRequests
-	handler      http.Handler
-	botTokens    *botaccess.Service
-	botMux       *http.ServeMux
-	botHandler   http.Handler
-	botCursorKey [32]byte
+	Config        Config
+	Contract      *httpcontract.Contract
+	mux           *http.ServeMux
+	authMux       *http.ServeMux
+	authRequests  publicAuthRequests
+	shortCommands shortCommandStore
+	handler       http.Handler
+	botTokens     *botaccess.Service
+	botMux        *http.ServeMux
+	botHandler    http.Handler
+	botCursorKey  [32]byte
 }
 type Preferences struct {
 	domain.Meta
@@ -445,11 +446,17 @@ func (a *API) systemRoutes() {
 		disabled := input.ComputerAPIDisabled == nil || *input.ComputerAPIDisabled
 		return h.Hub.Enroll(r.Context(), server, computers.EnrollmentOptions{Container: input.Container, ComputerAPIDisabled: disabled})
 	})
-	route[httpcontract.Empty, domain.Enrollment](a, "GET", "/computers/enrollments/{id}", "getEnrollment", "Computers", func(r *http.Request, _ httpcontract.Empty) (domain.Enrollment, error) {
+	route[ShortCommandInput, ShortCommand](a, "POST", "/computers/enrollments/{id}/short-command", "createEnrollmentShortCommand", "Computers", a.createEnrollmentShortCommand)
+	route[httpcontract.Empty, EnrollmentStatus](a, "GET", "/computers/enrollments/{id}", "getEnrollment", "Computers", func(r *http.Request, _ httpcontract.Empty) (EnrollmentStatus, error) {
 		var e domain.Enrollment
-		err := h.Store.Get(r.Context(), "enrollments", r.PathValue("id"), &e)
+		if err := h.Store.Get(r.Context(), "enrollments", r.PathValue("id"), &e); err != nil {
+			return EnrollmentStatus{}, err
+		}
 		e.TokenHash, e.CredentialID = "", ""
-		return e, err
+		if e.State == "waiting" && !time.Now().Before(e.ExpiresAt) {
+			e.State = "expired"
+		}
+		return EnrollmentStatus{Enrollment: e, ShortCommandState: a.shortCommands.state(e.ID)}, nil
 	})
 	route[httpcontract.Empty, domain.OwnerComputerStatus](a, "POST", "/computers/local", "useLocalComputer", "Computers", func(r *http.Request, _ httpcontract.Empty) (domain.OwnerComputerStatus, error) {
 		if a.Config.UseLocal == nil {

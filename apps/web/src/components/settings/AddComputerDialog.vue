@@ -3,9 +3,9 @@ import { computed, ref, useId, watch } from 'vue'
 import { useQuery } from '@pinia/colada'
 import { useIntervalFn } from '@vueuse/core'
 import { listComputersQuery } from '@astral/sdk/colada'
-import { createLocalContainer, enrollComputer, getComputerOperation, getEnrollment, useLocalComputer, type AstralInternalDomainProvisioning, type AstralInternalDomainEnrollment, type AstralInternalComputersEnrollmentResult } from '@astral/sdk'
+import { createLocalContainer, enrollComputer, getComputerOperation, getEnrollment, useLocalComputer, type AstralInternalDomainProvisioning, type AstralInternalHttpapiEnrollmentStatus, type AstralInternalComputersEnrollmentResult } from '@astral/sdk'
 import { Button, Modal, SettingsRow, SettingsSection } from '@astral/ui'
-import { ArrowLeft, Check, ChevronRight, Copy, Monitor, Server, Terminal } from '@astral/icons'
+import { ArrowLeft, Check, ChevronRight, Monitor, Server, Terminal } from '@astral/icons'
 import { useI18n } from 'vue-i18n'
 import type { Computer } from '../../lib/types'
 import { errorText, request } from '../../lib/api'
@@ -17,18 +17,16 @@ import { useAppStore } from '../../stores/app'
 import ContainerRuntimeStatus from './ContainerRuntimeStatus.vue'
 import ComputerAPIAccessRow from './ComputerAPIAccessRow.vue'
 import DownloadSourceRow from './DownloadSourceRow.vue'
-import { useClipboard } from '../../composables/useClipboard'
+import EnrollmentCommand from '../EnrollmentCommand.vue'
 import { randomID } from '../../lib/browser'
 import { applyDownloadSource, useDownloadSource } from '../../lib/download-source'
-import { formatDateTime } from '../../lib/timezone'
 defineProps<{ confirmLabel?: string }>()
 const adding = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ connected: [computer: Computer] }>()
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const app = useAppStore()
 const containerRuntime = useContainerRuntimeCheck(() => app.data?.host)
 const action = useAction()
-const { copy, copied } = useClipboard()
 const list = useQuery(listComputersQuery())
 const mode = ref<'choose' | 'local' | 'container' | 'remote'>('choose')
 const localAPIEnabled = ref(true)
@@ -38,7 +36,7 @@ const localStarted = ref(false)
 const container = ref(false)
 const commandPlatform = ref<'shell' | 'powershell'>('shell')
 const operation = ref<AstralInternalDomainProvisioning>()
-const enrollment = ref<AstralInternalDomainEnrollment>()
+const enrollment = ref<AstralInternalHttpapiEnrollmentStatus>()
 const enrollmentResult = ref<AstralInternalComputersEnrollmentResult>()
 const computerID = ref('')
 const connected = computed(() => list.data.value?.find(c => c.id === computerID.value && c.online))
@@ -86,7 +84,6 @@ function add() {
   enrollment.value = undefined
   enrollmentResult.value = undefined
   computerID.value = ''
-  copied.value = false
   serverAddress.value = serverAddresses.value[0]?.url || app.data?.network.public_urls.value[0] || ''
   commandPlatform.value = app.data?.host.os === 'windows' ? 'powershell' : 'shell'
   action.error.value = ''
@@ -124,7 +121,6 @@ async function localContainer() {
 async function remote() {
   if (action.busy.value) return
   chooseMode('remote')
-  copied.value = false
   const generation = ++remoteGeneration
   const serverURL = serverAddress.value.trim()
   const useContainer = container.value
@@ -168,17 +164,11 @@ useIntervalFn(async () => {
   } catch (e) { if (adding.value && mode.value === currentMode) action.error.value = errorText(e) }
   finally { polling = false }
 }, 3000)
-async function copyCommand() {
-  if (!enrollmentResult.value) return
-  await copy(displayedCommand.value)
-}
-watch([commandPlatform, downloadSource.preset, downloadSource.customURL], () => { copied.value = false })
 function resetEnrollment() {
   remoteGeneration++
   enrollmentResult.value = undefined
   enrollment.value = undefined
   computerID.value = ''
-  copied.value = false
 }
 watch([serverAddress, container], resetEnrollment)
 watch(adding, open => {
@@ -309,41 +299,19 @@ function finish() {
             {{ t('generateCommand') }}
           </Button>
         </template>
-        <template v-else>
-          <pre class="connection-command">{{ displayedCommand }}</pre>
-          <div class="row">
-            <Button
-              :busy="action.busy.value"
-              :disabled="!displayedCommand"
-              @click="copyCommand"
-            >
-              <Check v-if="copied" /><Copy v-else />{{ t('copy') }}
-            </Button>
-            <Button
-              :disabled="action.busy.value"
-              @click="resetEnrollment"
-            >
-              {{ t('computerCommand.editConnection') }}
-            </Button>
-          </div>
-          <p
-            v-if="enrollment?.state === 'waiting'"
-            class="row muted"
-          >
-            <span class="spinner" />{{ t('waitingComputer') }}
-          </p><template v-else-if="enrollment?.state === 'expired'">
-            <p class="muted">
-              {{ t('enrollmentExpired') }}
-            </p><Button
-              :busy="action.busy.value"
-              @click="remote"
-            >
-              {{ t('generateCommand') }}
-            </Button>
-          </template><p class="muted small">
-            {{ t('expires') }}: {{ formatDateTime(enrollmentResult.enrollment.expires_at, locale, app.displayTimezone) }}
-          </p>
-        </template>
+        <EnrollmentCommand
+          v-else-if="enrollment"
+          :key="enrollment.id"
+          :active="adding"
+          :result="enrollmentResult"
+          :enrollment="enrollment"
+          :server-address="serverAddress"
+          :platform="commandPlatform"
+          :full="displayedCommand"
+          :busy="action.busy.value"
+          @edit="resetEnrollment"
+          @regenerate="remote"
+        />
       </div>
       <template v-else-if="mode === 'local' ? !localStarted : !containerIntent">
         <SettingsSection>

@@ -286,6 +286,8 @@ func NewContext(ctx context.Context, config Config) (server *Server, err error) 
 	mux.HandleFunc("/downloads/", http.NotFound)
 	mux.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, r *http.Request) { httpcontract.JSON(w, 200, httpapi.Contract().Document()) })
 	computerMux := http.NewServeMux()
+	computerMux.HandleFunc("GET /s/{code}", s.Owner.ServeShortCommand)
+	computerMux.HandleFunc("GET /w/{code}", s.Owner.ServeShortCommand)
 	computerMux.Handle("/acp", s.managementBoundary(s.Owner.ACPHandler()))
 	computerMux.Handle(httpapi.BotAPIPrefix+"/", s.managementBoundary(s.Owner.BotHandler()))
 	for _, routes := range []*http.ServeMux{mux, computerMux} {

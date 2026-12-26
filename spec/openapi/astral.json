@@ -5805,6 +5805,84 @@
         ],
         "type": "object"
       },
+      "astral_internal_httpapi_EnrollmentStatus": {
+        "properties": {
+          "computer_api_disabled": {
+            "type": "boolean"
+          },
+          "computer_id": {
+            "type": "string"
+          },
+          "container": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "credential_id": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "local": {
+            "type": "boolean"
+          },
+          "owner_agent_id": {
+            "type": "string"
+          },
+          "owner_session_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "short_command_state": {
+            "enum": [
+              "waiting",
+              "claimed",
+              "expired"
+            ],
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "temporary": {
+            "type": "boolean"
+          },
+          "token_hash": {
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "created_at",
+          "updated_at",
+          "token_hash",
+          "expires_at",
+          "container",
+          "local",
+          "state"
+        ],
+        "type": "object"
+      },
       "astral_internal_httpapi_Event": {
         "properties": {
           "activity_status": {
@@ -6445,6 +6523,48 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "astral_internal_httpapi_ShortCommand": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "powershell_command": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "command",
+          "powershell_command",
+          "expires_at"
+        ],
+        "type": "object"
+      },
+      "astral_internal_httpapi_ShortCommandInput": {
+        "properties": {
+          "github_proxy": {
+            "type": "string"
+          },
+          "server_url": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "server_url"
+        ],
         "type": "object"
       },
       "astral_internal_httpapi_Snapshot": {
@@ -12308,7 +12428,68 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/astral_internal_domain_Enrollment"
+                  "$ref": "#/components/schemas/astral_internal_httpapi_EnrollmentStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "desktop": []
+          },
+          {
+            "webSessionHTTP": []
+          },
+          {
+            "webSessionHTTPS": []
+          }
+        ],
+        "tags": [
+          "Computers"
+        ]
+      }
+    },
+    "/api/v1/computers/enrollments/{id}/short-command": {
+      "post": {
+        "operationId": "createEnrollmentShortCommand",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/astral_internal_httpapi_ShortCommandInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpapi_ShortCommand"
                 }
               }
             },

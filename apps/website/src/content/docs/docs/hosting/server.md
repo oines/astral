@@ -62,6 +62,8 @@ sudo systemctl reload caddy
 
 If the reverse proxy runs on a different machine, pass `--trusted-proxy <IP-or-CIDR>` (or `ASTRAL_TRUSTED_PROXIES`) to Astral and configure the proxy to preserve `Host`, support WebSockets, and stream SSE without buffering. If hostname restriction is enabled, [allow the domain](/docs/hosting/security/#hostname-restriction) first.
 
+To [pair a computer with a short command](/docs/computers/connect/#typing-the-command-on-another-computer), forward requests under `/s/` and `/w/` directly to Astral. Preserve the original `Host` and have the proxy set `X-Forwarded-Proto: https` for HTTPS requests. These paths contain one-time codes, so disable caching and exclude them from access logs. If your proxy requires a browser sign-in, use the full command instead.
+
 ## Common installer options
 
 Download `install-server.sh` first, then pass options as needed:
