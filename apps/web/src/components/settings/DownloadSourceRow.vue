@@ -2,11 +2,21 @@
 import { computed } from 'vue'
 import { SettingsRow } from '@astral/ui'
 import { useI18n } from 'vue-i18n'
-import { DOWNLOAD_SOURCE_PRESETS, useDownloadSource } from '../../lib/download-source'
+import { DOWNLOAD_SOURCE_PRESETS, type DownloadSourcePresetID, useDownloadSource } from '../../lib/download-source'
 
 defineProps<{ disabled?: boolean }>()
 const { t } = useI18n()
 const { preset, customURL, validation, isMirror } = useDownloadSource()
+
+const existing = defineModel<boolean | undefined>('existing', { default: undefined })
+const selection = computed<DownloadSourcePresetID | 'existing'>({
+  get: () => existing.value ? 'existing' : preset.value,
+  set(value) {
+    if (existing.value !== undefined) existing.value = value === 'existing'
+    if (value !== 'existing') preset.value = value
+  },
+})
+const label = computed(() => t(existing.value === undefined ? 'downloadSource.label' : 'temporaryComputer.source'))
 
 const errorMessage = computed(() => {
   if (validation.value.ok) return ''
@@ -17,12 +27,12 @@ const errorMessage = computed(() => {
 </script>
 <template>
   <SettingsRow
-    :label="t('downloadSource.label')"
-    :description="isMirror ? t('downloadSource.mirrorHint') : undefined"
+    :label="label"
+    :description="!existing && isMirror ? t('downloadSource.mirrorHint') : undefined"
   >
     <select
-      v-model="preset"
-      :aria-label="t('downloadSource.label')"
+      v-model="selection"
+      :aria-label="label"
       :disabled="disabled"
     >
       <option
@@ -35,10 +45,16 @@ const errorMessage = computed(() => {
       <option value="custom">
         {{ t('downloadSource.custom') }}
       </option>
+      <option
+        v-if="existing !== undefined"
+        value="existing"
+      >
+        {{ t('temporaryComputer.alreadyDownloaded') }}
+      </option>
     </select>
   </SettingsRow>
   <SettingsRow
-    v-if="preset === 'custom'"
+    v-if="selection === 'custom'"
     :label="t('downloadSource.customLabel')"
   >
     <input
@@ -52,7 +68,7 @@ const errorMessage = computed(() => {
     >
   </SettingsRow>
   <p
-    v-if="errorMessage"
+    v-if="!existing && errorMessage"
     class="error-box"
     role="status"
   >

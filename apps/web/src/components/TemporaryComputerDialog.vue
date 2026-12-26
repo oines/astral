@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
-import { enrollComputer, getEnrollment, type AstralInternalComputersEnrollmentResult, type AstralInternalDomainEnrollment } from '@astral/sdk'
+import { enrollComputer, getEnrollment, type AstralInternalComputersEnrollmentResult, type AstralInternalHttpapiEnrollmentStatus } from '@astral/sdk'
 import { Button, Modal, SettingsRow, SettingsSection } from '@astral/ui'
-import { Check, Copy } from '@astral/icons'
+import { Check } from '@astral/icons'
 import { useI18n } from 'vue-i18n'
 import type { Computer } from '../lib/types'
 import { errorText, request } from '../lib/api'
@@ -11,7 +11,7 @@ import { applyDownloadSource, useDownloadSource } from '../lib/download-source'
 import { computerServerAddresses } from '../lib/network-access'
 import { formatDateTime } from '../lib/timezone'
 import { useAction } from '../composables/useAction'
-import { useClipboard } from '../composables/useClipboard'
+import EnrollmentCommand from './EnrollmentCommand.vue'
 import { useAppStore } from '../stores/app'
 import DownloadSourceRow from './settings/DownloadSourceRow.vue'
 
@@ -25,7 +25,6 @@ const emit = defineEmits<{ connected: [computer: Computer] }>()
 const { t, locale } = useI18n()
 const app = useAppStore()
 const action = useAction()
-const { copy, copied } = useClipboard()
 const downloadSource = useDownloadSource()
 
 const TTL_OPTIONS = [2, 4, 8] as const
@@ -34,7 +33,7 @@ const commandPlatform = ref<'shell' | 'powershell'>('shell')
 const useDirectBinary = ref(false)
 const serverAddress = ref('')
 const addressListID = useId()
-const enrollment = ref<AstralInternalDomainEnrollment>()
+const enrollment = ref<AstralInternalHttpapiEnrollmentStatus>()
 const enrollmentResult = ref<AstralInternalComputersEnrollmentResult>()
 const computerID = ref('')
 
@@ -46,8 +45,6 @@ const serverAddresses = computed(() => computerServerAddresses(
 ))
 
 const connected = computed(() => app.computers.find(c => c.id === computerID.value && c.online && !c.revoked))
-
-const hasDirectCommand = computed(() => Boolean(enrollmentResult.value?.direct_command || enrollmentResult.value?.direct_powershell_command))
 
 const displayedCommand = computed(() => {
   if (!enrollmentResult.value) return ''
@@ -87,7 +84,6 @@ function reset() {
   enrollment.value = undefined
   enrollmentResult.value = undefined
   computerID.value = ''
-  copied.value = false
   action.error.value = ''
 }
 
@@ -96,14 +92,12 @@ function resetEnrollment() {
   enrollment.value = undefined
   enrollmentResult.value = undefined
   computerID.value = ''
-  copied.value = false
 }
 
 async function generate() {
   if (action.busy.value) return
   if (!serverAddress.value.trim()) return
   if (!useDirectBinary.value && !downloadSource.valid.value) return
-  copied.value = false
   const currentGeneration = ++generation
   const serverURL = serverAddress.value.trim()
   const ttlSeconds = ttlHours.value * 3600
@@ -156,20 +150,12 @@ useIntervalFn(async () => {
   }
 }, 2500)
 
-async function copyCommand() {
-  if (!displayedCommand.value) return
-  await copy(displayedCommand.value)
-}
-
 function finish() {
   const item = connected.value
   open.value = false
   if (item) emit('connected', item)
 }
 
-watch([commandPlatform, useDirectBinary, downloadSource.preset, downloadSource.customURL], () => {
-  copied.value = false
-})
 watch([serverAddress, ttlHours], () => {
   if (enrollmentResult.value) resetEnrollment()
 })
@@ -251,13 +237,14 @@ watch(open, isOpen => {
             </select>
           </SettingsRow>
           <DownloadSourceRow
-            v-if="!useDirectBinary"
+            v-model:existing="useDirectBinary"
             :disabled="action.busy.value"
           />
         </SettingsSection>
         <template v-if="!enrollmentResult">
           <Button
             variant="primary"
+            autofocus
             :busy="action.busy.value"
             :disabled="!serverAddress.trim() || (!useDirectBinary && !downloadSource.valid.value)"
             @click="generate"
@@ -265,55 +252,20 @@ watch(open, isOpen => {
             {{ t('generateCommand') }}
           </Button>
         </template>
-        <template v-else>
-          <label
-            v-if="hasDirectCommand"
-            class="row"
-          >
-            <input
-              v-model="useDirectBinary"
-              type="checkbox"
-              :disabled="action.busy.value"
-            >
-            <span>{{ t('temporaryComputer.alreadyDownloaded') }}</span>
-          </label>
-          <pre class="connection-command">{{ displayedCommand }}</pre>
-          <div class="row">
-            <Button
-              :busy="action.busy.value"
-              :disabled="!displayedCommand"
-              @click="copyCommand"
-            >
-              <Check v-if="copied" /><Copy v-else />{{ t('copy') }}
-            </Button>
-            <Button
-              :disabled="action.busy.value"
-              @click="resetEnrollment"
-            >
-              {{ t('computerCommand.editConnection') }}
-            </Button>
-          </div>
-          <p
-            v-if="enrollment?.state === 'waiting'"
-            class="row muted"
-          >
-            <span class="spinner" />{{ t('waitingComputer') }}
-          </p>
-          <template v-else-if="enrollment?.state === 'expired'">
-            <p class="muted">
-              {{ t('enrollmentExpired') }}
-            </p>
-            <Button
-              :busy="action.busy.value"
-              @click="generate"
-            >
-              {{ t('generateCommand') }}
-            </Button>
-          </template>
-          <p class="muted small">
-            {{ t('expires') }}: {{ formatDateTime(enrollmentResult.enrollment.expires_at, locale, app.displayTimezone) }}
-          </p>
-        </template>
+        <EnrollmentCommand
+          v-else-if="enrollment"
+          :key="enrollment.id"
+          :active="open"
+          :result="enrollmentResult"
+          :enrollment="enrollment"
+          :server-address="serverAddress"
+          :platform="commandPlatform"
+          :direct="useDirectBinary"
+          :full="displayedCommand"
+          :busy="action.busy.value"
+          @edit="resetEnrollment"
+          @regenerate="generate"
+        />
       </div>
     </template>
     <div

@@ -1,8 +1,8 @@
 # Astral 系统规格
 
-版本：1.29
+版本：1.30
 
-日期：2026-12-16，Asia/Singapore
+日期：2026-12-27，Asia/Singapore
 
 状态：V1 实现规范，尚非功能交付声明
 
@@ -323,7 +323,11 @@ Linux Server 的 Local Computer 是 Linux 服务所在机器。访问网页的�
 
 例如，用户已经接入一台远程 Mac mini，且该机器安装了 OrbStack。再次 Add Computer、选择“连接其他机器”、勾选“使用容器”、复制命令并在这台 Mac mini 执行后，列表中新增一台 Container Computer。如果这台 Mac mini 本身就是 Server 部署机器，也可以直接点击“使用本机容器”。原 Mac mini Computer 保留；两者拥有独立身份、执行目标和 Agent 关联。它们不自动共享 AgentHome 或工作文件，显式挂载的目录按实际配置解释。
 
-接入命令包含目标 Server URL、SPKI SHA-256 公钥指纹和临时注册 Token。脚本与程序从官方 GitHub HTTPS release 资产下载并校验，不通过用户可能使用 HTTP 的 Server 下载可执行代码。Daemon 先验证内层 TLS 的 Server 身份，再发送注册凭据；注册成功只下发一次独立电脑凭据并消费临时 Token。普通注册有效期 15 分钟，容器准备可延长到创建注册记录后的固定 90 分钟；不能通过重试不断延长。完整命令在使用或过期前仍是敏感信息，不能因传输加密而宣称泄漏无害。重复运行成功命令只能复用目标机器已保存的凭据，不能再次从已消费 Token 领取长期凭据。
+完整接入命令包含目标 Server URL、SPKI SHA-256 公钥指纹、配对 ID 和临时注册 Token。目标电脑从所选下载源获取官方安装脚本，脚本按发布清单校验程序的 SHA-256。Daemon 先验证内层 TLS 的 Server 身份，再发送注册凭据。注册成功只下发一次独立电脑凭据并消费临时 Token。普通注册有效期 15 分钟，容器准备可延长到创建注册记录后的固定 90 分钟，不能通过重试不断延长。重复运行成功命令只能复用目标机器已保存的凭据，不能再次从已消费 Token 领取长期凭据。
+
+远程电脑、远程容器及临时电脑选择 HTTPS Server 地址并需要下载程序时，优先展示短命令。Shell 通过 `GET /s/{code}`、PowerShell 通过 `GET /w/{code}` 从该 Server 取得并执行对应平台的完整接入命令。两条路径共用一个由小写字母和数字组成的 6 位随机码，合计只能成功领取一次。短码最多有效 10 分钟，最晚随配对到期。换下载源或重新生成短命令时替换旧码，沿用原配对及截止时间。领取命令不消费注册 Token，也不开始临时电脑的使用时长。配对仍有效时可改用完整命令。
+
+短命令额外信任自托管 HTTPS 入口及反向代理返回的脚本，须保留原始 Host 并核验 HTTPS，禁止缓存和记录含码路径。两种接入命令都属于敏感信息。HTTP 地址只提供完整命令。短命令不引入公共转发服务，不改变安装脚本及程序的下载源、注册协议或连接权限。
 
 ### 临时 Computer（会话级）
 
@@ -338,7 +342,7 @@ Linux Server 的 Local Computer 是 Linux 服务所在机器。访问网页的�
 
 macOS、Windows、Linux 发行统一可执行程序 `astral-*`（包含 Server、嵌入 Web UI、CLI 与 Daemon）以及通过 `-tags daemon` 裁剪构建的轻量独立 `astral-daemon-*`（去除 SQLite、Web UI、HTTP API、Harness 与 IM 渠道依赖，约 9.9 MB）。新接入的电脑优先下载并校验 `astral-daemon-*`，旧发行版回退到 `astral-*`。手动更新已安装的完整 CLI 时仍选择统一程序，保留管理命令。Server 按 Daemon 声明的更新能力选择兼容的发行物。Windows 的桌面、Server 与裸机 Daemon 原生运行，不要求 WSL。Windows 接入提供 PowerShell 命令，使用现代 Windows 内置 `curl.exe` 从官方 HTTPS 下载 bootstrap 并检查成功后才执行；macOS/Linux 提供 shell 命令，选择依据目标电脑的平台。
 
-远程接入、临时连接和 Daemon 维护界面均提供“下载源”选择（默认 GitHub 官方，可选验证过的第三方 HTTPS 镜像或自定义 HTTPS 前缀），切换下载源即时改写命令而无需重新生成配对凭据；永久 Daemon 的安装与在线更新会将规范化后的 `ASTRAL_GITHUB_PROXY` 持久化到用户服务配置（systemd / launchd / Windows 任务计划启动脚本），选择“GitHub 官方”显式传空值即恢复直连。镜像仅路由固定官方 GitHub release API 与资产，始终执行 SHA-256 校验，不路由电脑与 Server 的日常通信。
+远程接入、临时连接和 Daemon 维护界面均可选择下载源（默认 GitHub 官方，可选验证过的第三方 HTTPS 镜像或自定义 HTTPS 前缀）。临时连接将下载源与已有程序合并到“程序来源”。切换下载源时更新命令，无需重新生成配对凭据。永久 Daemon 的安装与在线更新会将规范化后的 `ASTRAL_GITHUB_PROXY` 持久化到用户服务配置（systemd / launchd / Windows 任务计划启动脚本），选择“GitHub 官方”显式传空值即恢复直连。镜像仅路由固定官方 GitHub release API 与资产，始终执行 SHA-256 校验，不路由短命令领取或电脑与 Server 的日常通信。
 
 Desktop 三个平台均隐藏独立系统标题栏，使用 44px 的应用顶部区域。macOS 保留左侧红绿灯和现有侧栏开关位置；Windows、Linux 使用右侧原生最小化、最大化／还原、关闭按钮，侧栏开关靠左，不保留红绿灯空位。顶部空白区域通过原生拖动区域支持移动窗口及双击最大化／还原，交互控件排除在拖动区域外；保留系统缩放、窗口贴靠及原有关闭后驻留行为。窗口按钮随应用实际浅色／深色主题变化，页面内容避让窗口按钮；普通浏览器不增加桌面标题栏。
 
@@ -412,7 +416,7 @@ Server/Daemon 通信的唯一网络入口是 `GET /internal/computer-tunnel`。D
 
 每个 Server 首次启动生成独立 Ed25519 私钥和 100 年自签证书，随数据持久化，不做自动续签。Daemon 固定信任配对命令提供的 SPKI SHA-256 公钥指纹；TLS 证明对应私钥持有者身份后才能发送临时或长期 Token。公钥不匹配则拒绝，不自动接受新身份；证书、域名或 IP 不作为静默改 pin 的理由。备份和搬迁必须保留此私钥；重新生成等同改变信任身份。
 
-首次注册成功后为每台 Computer 下发独立长期 Token，成功消费临时 Token，后续不可重领凭据。长期凭据与 Server pin 存入电脑私有数据目录；撤销拒绝后续认证并关闭当前连接。认证不替代 Agent 的允许电脑集合、Session 归属和执行 Boot/Grant 绑定校验。
+首次注册成功后为每台 Computer 下发独立连接凭据，成功消费临时注册 Token，后续不可重领凭据。常驻电脑将长期凭据与 Server pin 存入电脑私有数据目录，临时电脑仅在内存中使用。撤销拒绝后续认证并关闭当前连接。认证不替代 Agent 的允许电脑集合、Session 归属和执行 Boot/Grant 绑定校验。
 
 传输使用有界长度帧与增量流：认证消息 16 KiB、RPC 帧 128 KiB、数据块 32 KiB、每流窗口 8、连接并发调用 128；TLS 握手 10 秒、初始认证 15 秒，并限制待认证连接数量和来源频率。限额控制单帧和资源占用，不把大文件总量、聊天长度或长任务时长偷偷截断。WebSocket 到 net.Conn 的转换后仍限制外层消息大小，不能因关闭默认 read limit 形成无界内存入口。更新只使用已保存的 pin，不能从更新响应自动替换信任。
 

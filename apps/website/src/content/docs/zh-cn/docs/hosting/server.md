@@ -62,6 +62,8 @@ sudo systemctl reload caddy
 
 若反向代理和 Astral 不在同一台机器，需通过 `--trusted-proxy <代理IP或CIDR>`（或环境变量 `ASTRAL_TRUSTED_PROXIES`）声明可信代理，并确保代理保留 `Host`、支持 WebSocket 并及时转发 SSE。若开启了主机名限制，记得先[放行该域名](/zh-cn/docs/hosting/security/#主机名限制)。
 
+要用[短命令连接电脑](/zh-cn/docs/computers/connect/#在另一台电脑上手动输入命令)，请将 `/s/` 和 `/w/` 下的请求直接转发给 Astral，保留原始 `Host`，并由代理为 HTTPS 请求设置 `X-Forwarded-Proto: https`。这些路径包含一次性配对码，请关闭缓存并从访问日志中排除这些路径。若代理要求先网页登录，请改用完整命令。
+
 ## 常用安装选项
 
 先下载 `install-server.sh`，再按需附加参数：
