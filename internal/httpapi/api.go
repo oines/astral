@@ -207,8 +207,15 @@ func New(config Config) *API {
 	a.RegisterACP()
 	a.RegisterBotAPI()
 	a.RegisterSessions()
-	a.RegisterAutomation()
-	a.RegisterOverview()
+	a.RegisterBotTokens()
+	a.RegisterACPTokens()
+	if a.hasComputers() {
+		a.RegisterFiles()
+	}
+	a.RegisterDiagnostics()
+	a.RegisterSchedules()
+	a.RegisterWakeEndpoints()
+	a.RegisterOverview(true, true)
 	a.RegisterPreferences()
 	a.RegisterComputers()
 	a.RegisterComputerEnrollment()
@@ -233,31 +240,23 @@ func NewWorkspace(config Config) *API {
 	return a
 }
 
-func (a *API) RegisterACP() {
+func (a *API) ensureACP() {
 	if a.Config.ACP == nil && a.Config.Harness != nil {
 		a.Config.ACP = acp.New(a.Config.Harness)
 	}
-	a.acpRoutes()
 }
+
 func (a *API) RegisterBotAPI() {
-	a.botTokenRoutes()
 	a.botResourceRoutes()
 	a.botMux.HandleFunc("GET "+BotAPIPrefix+"/openapi.json", a.botOpenAPI)
 	a.botHandler = a.authenticateBot(a.botMux)
-
 }
+
 func (a *API) RegisterSessions() {
 	a.sessionRoutes()
-	a.attemptRoutes()
 	a.streamRoutes()
-	if a.hasComputers() {
-		a.fileRoutes()
-	}
 }
-func (a *API) RegisterAutomation() {
-	a.scheduleRoutes()
-	a.wakeRoutes()
-}
+
 func (a *API) SetOwnerAuthorization(authorize func(*http.Request) context.Context) {
 	a.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var lifetime context.Context
@@ -381,7 +380,7 @@ func (a *API) computers(ctx context.Context) ([]domain.OwnerComputerStatus, erro
 	return result, nil
 }
 
-func (a *API) RegisterOverview() {
+func (a *API) RegisterOverview(includeSchedules, includeComputers bool) {
 	h := a.Config.Harness
 	route[httpcontract.Empty, Bootstrap](a, "GET", "/bootstrap", "bootstrap", "System", func(r *http.Request, _ httpcontract.Empty) (Bootstrap, error) {
 		v := Bootstrap{Version: a.Config.Version, PublicURL: a.publicURL()}
@@ -421,11 +420,17 @@ func (a *API) RegisterOverview() {
 			}
 		}
 		v.Sessions = visibleSessions
-		if v.Schedules, err = h.Schedules.List(r.Context(), ""); err != nil {
-			return v, err
+		v.Schedules = []domain.Schedule{}
+		if includeSchedules && h.Schedules != nil {
+			if v.Schedules, err = h.Schedules.List(r.Context(), ""); err != nil {
+				return v, err
+			}
 		}
-		if v.Computers, err = a.computers(r.Context()); err != nil {
-			return v, err
+		v.Computers = []domain.OwnerComputerStatus{}
+		if includeComputers {
+			if v.Computers, err = a.computers(r.Context()); err != nil {
+				return v, err
+			}
 		}
 		v.Models, err = h.Models.ListProfiles(r.Context())
 		if err != nil {

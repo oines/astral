@@ -172,10 +172,10 @@ func (r *runtime) syncBusinessConfig(ctx context.Context) error {
 func (r *runtime) configuredTools(record domain.Session) []core.ToolDefinition {
 	definitions := []core.ToolDefinition{}
 	for _, tool := range r.hostTools() {
-		definition := tool.Definition()
-		if definition.Name != "send_message" || record.BindingID != "" {
-			definitions = append(definitions, definition)
+		if _, builtin := tool.(sendMessageTool); builtin && record.BindingID == "" {
+			continue
 		}
+		definitions = append(definitions, tool.Definition())
 	}
 	return definitions
 }

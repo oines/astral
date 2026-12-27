@@ -17,13 +17,16 @@ import (
 // saved before the role-specific coordination instructions were split out.
 const legacyHostPromptHeading = "Use spawn_agent proactively for long-running work, independent investigations and work that can proceed in parallel."
 const sessionIdentityHeading = "Current Astral Session identity:"
-const hostPromptHeading = `Use the latest Host message headed "` + sessionIdentityHeading + `" for your role, session ID and API targets, even when the shared system prompt names the root session. Only the root may spawn subagents or call send_message. Use agent_control only for your own direct children.`
+const identityInstruction = `Use the latest Host message headed "` + sessionIdentityHeading + `" for your role, session ID and API targets, even when the shared system prompt names the root session.`
+const sendMessageClause = " or call send_message"
+const hostPromptHeading = identityInstruction + " Only the root may spawn subagents" + sendMessageClause + ". Use agent_control only for your own direct children."
 
 const coordinationInstructions = hostPromptHeading + `
 Subagent progress reports reach the parent without waking it. A natural run end or failure reactivates an idle parent. Check the report for the actual outcome.
 `
 
-const computerInstructions = `Use the latest "` + environmentSnapshotHeading + `" and subsequent updates. Each update replaces only the fields it names. Environment and <current_time> messages are informational. Use event timestamps and the configured timezone. <current_time> records the time of the Host update.
+const environmentInstructions = `Use the latest "` + environmentSnapshotHeading + `" and subsequent updates. Each update replaces only the fields it names. Environment and <current_time> messages are informational. Use event timestamps and the configured timezone. <current_time> records the time of the Host update.`
+const computerInstructions = environmentInstructions + `
 File and shell tools use the selected Computer and session working directory. A shell cd or per-command workdir does not change that directory. Existing processes and file references stay on their original Computer. Sessions sharing an AgentHome share its files.
 In Web replies, link files with [name](astral-file://<computer_id>?path=<URL-encoded-path>) or embed images with ![description](astral-file://<computer_id>?path=<URL-encoded-path>).
 Follow discovery.agents_md.content for the current directory. After switching directories, use the new AGENTS.md. Read each relevant SKILL.md before use. If discovery is unavailable, files may still exist.
@@ -32,8 +35,8 @@ Every request, including discovery, needs an Authorization header with Bearer fo
 
 const commonSystemPrompt = coordinationInstructions + computerInstructions
 
-const webSystemPrompt = commonSystemPrompt + `
-The root replies directly on Astral Web. Share reviewable drafts as file or image links while work continues. Keep versions separate for comparison.`
+const webFileInstructions = " Share reviewable drafts as file or image links while work continues. Keep versions separate for comparison."
+const webSystemPrompt = commonSystemPrompt + "\nThe root replies directly on Astral Web." + webFileInstructions
 
 const imPromptHeading = "For a user-facing root Session bound to an IM chat,"
 
@@ -123,12 +126,7 @@ func (r *runtime) currentSystemPrompt(ctx context.Context, hostPrompt string) (s
 	} else {
 		hostPrompt = webSystemPrompt
 	}
-	if !r.usesComputers() {
-		hostPrompt = strings.Replace(hostPrompt, computerInstructions, "", 1)
-	}
-	if !r.usesSubagents() {
-		hostPrompt = strings.TrimPrefix(hostPrompt, coordinationInstructions)
-	}
+	hostPrompt = r.activeInstructions(hostPrompt)
 	hostPrompt += personaSeparator + identityHeading + string(encode(identity))
 	if resolve := r.application.Instructions; resolve != nil {
 		instructions, err := resolve(ctx)
@@ -142,6 +140,22 @@ func (r *runtime) currentSystemPrompt(ctx context.Context, hostPrompt string) (s
 	return composeSystemPrompt(hostPrompt, agent.Persona, agent.IntelligentUIEnabled), nil
 }
 
+// Keep the identity marker even for a child with no delegation tools.
+// Core's frozen prompt is also used to distinguish main calls from summaries.
+func (r *runtime) activeInstructions(prompt string) string {
+	if !r.usesComputers() {
+		prompt = strings.TrimSuffix(prompt, webFileInstructions)
+		prompt = strings.Replace(prompt, computerInstructions, environmentInstructions, 1)
+	}
+	if !r.usesSubagents() {
+		return identityInstruction + "\n" + strings.TrimPrefix(prompt, coordinationInstructions)
+	}
+	if !r.service.options.Services.Channels {
+		prompt = strings.Replace(prompt, sendMessageClause, "", 1)
+	}
+	return prompt
+}
+
 func (r *runtime) prefixSourceID() string {
 	if r.prefixRootID != "" {
 		return r.prefixRootID
@@ -153,7 +167,7 @@ func (r *runtime) prefixSourceID() string {
 // block therefore identifies the selected variant even after wording changes.
 // Later blocks, including a persona's examples, cannot select another chat.
 func hostPromptMetadata(prompt string) (string, bool) {
-	if !strings.HasPrefix(prompt, hostPromptHeading+"\n") && !strings.HasPrefix(prompt, legacyHostPromptHeading+"\n") {
+	if !strings.HasPrefix(prompt, identityInstruction) && !strings.HasPrefix(prompt, legacyHostPromptHeading+"\n") {
 		return "", false
 	}
 	_, tail, found := strings.Cut(prompt, personaSeparator)

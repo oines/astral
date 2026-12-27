@@ -70,12 +70,25 @@ type SendText struct {
 	ReplyTo        string                `json:"reply_to,omitempty"`
 }
 
+type SessionPresentation struct {
+	Title    *string `json:"title,omitempty"`
+	Archived *bool   `json:"archived,omitempty"`
+}
+
 func New(h *harness.Service, c *channels.Service) *Service {
 	s := &Service{Harness: h, Channels: c, Contract: httpcontract.New(), mux: http.NewServeMux()}
-	if h == nil || h.Services().Automation {
+	if h == nil || h.Schedules != nil {
 		s.scheduleRoutes()
+	}
+	if h == nil || h.WakeEndpoints != nil {
 		s.wakeRoutes()
 	}
+	register[SessionPresentation, httpcontract.OK](s, "PATCH", "/v1/sessions/{id}", "agentUpdateSession", func(r *http.Request, input SessionPresentation) (httpcontract.OK, error) {
+		if input.Title == nil && input.Archived == nil {
+			return httpcontract.OK{}, domain.Invalid("title or archived is required")
+		}
+		return httpcontract.OK{OK: true}, s.Harness.SaveAgentSessionPresentation(r.Context(), binding(r).AgentID, r.PathValue("id"), input.Title, input.Archived)
+	})
 	s.skillRoutes()
 	s.modelRoutes()
 	s.mcpRoutes()

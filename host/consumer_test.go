@@ -294,7 +294,7 @@ func TestOwnerRouteSelection(t *testing.T) {
 }
 
 func TestPrefixedWorkspaceEndpoints(t *testing.T) {
-	c := host.Config{Directory: t.TempDir(), HTTP: host.HTTP{PublicURL: "https://example.org/w/one", Authorize: authorized, Routes: host.Routes{BotAPI: true, ACP: true}}}
+	c := host.Config{Directory: t.TempDir(), HTTP: host.HTTP{PublicURL: "https://example.org/w/one", Authorize: authorized, Routes: host.Routes{BotAPI: true, BotTokens: true, ACP: true, ACPTokens: true}}}
 	w := open(t, c)
 	if _, err := w.CreateBot(t.Context(), host.Bot{Meta: host.Meta{ID: "bot"}, Name: "assistant"}); err != nil {
 		t.Fatal(err)
@@ -353,5 +353,64 @@ data: [DONE]
 		if got := request(t, server.URL, "GET", path, "", 200); strings.TrimSpace(got) != "[]" {
 			t.Fatalf("unexpected %s %s", path, got)
 		}
+	}
+}
+
+func TestIndependentSessionCapabilities(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		services   host.Services
+		omitSearch bool
+	}{
+		{"search without computers", host.Services{Search: true}, false},
+		{"computers without search", host.Services{Computers: true}, false},
+		{"omit workspace search", host.Services{Computers: true, Search: true}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requests := make(chan string, 2)
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				requests <- string(body)
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"id":"reply","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ready"}}]}`)
+			}))
+			defer provider.Close()
+			w := open(t, host.Config{Directory: t.TempDir(), Services: test.services, HTTP: host.HTTP{Authorize: authorized, Routes: host.Routes{Models: true, Sessions: true}},
+				ConfigureSession: func(context.Context, host.SessionScope) (host.SessionConfig, error) {
+					return host.SessionConfig{OmitSearch: test.omitSearch, Tools: func(context.Context) ([]core.Tool, error) {
+						// Third-party tools may reuse the name of a disabled integration.
+						return []core.Tool{core.ToolFunc{Spec: core.ToolDefinition{Name: "send_message", Version: "application-1", Description: "send a custom alert", Parameters: json.RawMessage(`{"type":"object"}`)}}}, nil
+					}}, nil
+				}})
+			server := httptest.NewServer(w)
+			defer server.Close()
+			setupModel(t, server.URL, provider.URL, "test")
+			bot, err := w.CreateBot(t.Context(), host.Bot{Name: "Bot", DefaultModelID: "model"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := w.CreateSession(t.Context(), bot.ID, "task")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = w.Submit(t.Context(), id, host.Input{ID: "test", Text: "check"}); err != nil {
+				t.Fatal(err)
+			}
+			waitReply(t, server.URL, id, "ready")
+			wire := <-requests
+			search := test.services.Search && !test.omitSearch
+			for fragment, want := range map[string]bool{
+				`"name":"web_search"`: search, `\"web_search\"`: search, "send a custom alert": true,
+				"switch_computer": test.services.Computers, "allowed_computers": test.services.Computers,
+				"Computer API": test.services.Computers && search,
+			} {
+				if strings.Contains(wire, fragment) != want {
+					t.Fatalf("unexpected %q in request (want %t): %.900s", fragment, want, wire)
+				}
+			}
+		})
 	}
 }

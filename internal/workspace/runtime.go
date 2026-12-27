@@ -83,7 +83,7 @@ func (w *Runtime) Prepare(ctx context.Context, opts Options) error {
 	if w.Hub != nil {
 		gw := gateway.New(w.Harness, w.Channels)
 		w.Hub.Gateway = gw.Handle
-		if opts.Harness.Services.Automation {
+		if w.Harness.WakeEndpoints != nil {
 			w.Hub.Wake = gw.HandleWake
 		}
 	}
@@ -91,12 +91,14 @@ func (w *Runtime) Prepare(ctx context.Context, opts Options) error {
 	return w.Harness.ResumeSessionDeletions(ctx)
 }
 
-// StartAutomation runs after channel recovery and any managed local connection.
-func (w *Runtime) StartAutomation(ctx context.Context) error {
-	if w.Harness.Services().Automation {
+// StartBackground runs after channel recovery and any managed local connection.
+func (w *Runtime) StartBackground(ctx context.Context) error {
+	if w.Harness.Schedules != nil {
 		if err := w.Harness.Schedules.Start(ctx); err != nil {
 			return err
 		}
+	}
+	if w.Harness.WakeEndpoints != nil {
 		if err := w.Harness.WakeEndpoints.Start(ctx); err != nil {
 			return err
 		}

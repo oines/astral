@@ -22,15 +22,19 @@ type HTTP struct {
 }
 
 // Routes selects endpoint groups. Enabling a route never starts a service.
-// Overview includes the aggregate bootstrap and usage views. Sessions includes
-// events and, when Computers is enabled, files. BotAPI and ACP each include
-// their authenticated owner token-management routes.
+// Overview includes Bot, session and model summaries, preferences and usage.
+// Bootstrap lists schedules and Computers only with their routes. Sessions includes
+// events and frozen images. Files controls live Computer files and uploads.
+// Diagnostics exposes model requests and rollout exports to authorized owners.
+// Protocol access and owner token management are separate choices.
 type Routes struct {
 	Overview, Preferences                                       bool
 	ListBots, CreateBots, UpdateBots, DeleteBots                bool
-	Models, Search, Sessions, Channels, Automation              bool
+	Models, Search, Sessions, Channels                          bool
+	Schedules, WakeEndpoints                                    bool
+	Files, Diagnostics                                          bool
 	Computers, EnrollComputers, ManageComputers, ComputerTunnel bool
-	BotAPI, ACP                                                 bool
+	BotAPI, BotTokens, ACP, ACPTokens                           bool
 }
 
 func (w *Workspace) register(c HTTP, version string) {
@@ -39,8 +43,10 @@ func (w *Workspace) register(c HTTP, version string) {
 	w.api = api
 	r, s := c.Routes, rt.Harness.Services()
 	api.RegisterBots(r.ListBots, r.CreateBots, r.UpdateBots, r.DeleteBots)
+	schedules := r.Schedules && s.Schedules
+	computersEnabled := r.Computers && s.Computers
 	if r.Overview {
-		api.RegisterOverview()
+		api.RegisterOverview(schedules, computersEnabled)
 	}
 	if r.Preferences {
 		api.RegisterPreferences()
@@ -54,11 +60,26 @@ func (w *Workspace) register(c HTTP, version string) {
 	if r.Channels && s.Channels {
 		api.RegisterChannels()
 	}
-	if r.Automation && s.Automation {
-		api.RegisterAutomation()
+	if schedules {
+		api.RegisterSchedules()
+	}
+	if r.WakeEndpoints && s.WakeEndpoints {
+		api.RegisterWakeEndpoints()
+	}
+	if r.Files && s.Computers {
+		api.RegisterFiles()
+	}
+	if r.Diagnostics {
+		api.RegisterDiagnostics()
 	}
 	if r.Sessions {
 		api.RegisterSessions()
+	}
+	if r.BotTokens {
+		api.RegisterBotTokens()
+	}
+	if r.ACPTokens {
+		api.RegisterACPTokens()
 	}
 	if r.BotAPI {
 		api.RegisterBotAPI()
@@ -66,7 +87,7 @@ func (w *Workspace) register(c HTTP, version string) {
 	if r.ACP {
 		api.RegisterACP()
 	}
-	if r.Computers && s.Computers {
+	if computersEnabled {
 		api.RegisterComputers()
 	}
 	if r.EnrollComputers && s.Computers {

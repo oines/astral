@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/oines/astral/internal/channels"
+	"github.com/oines/astral/internal/harness"
 	"github.com/oines/astral/internal/testkit"
 )
 
@@ -179,4 +180,25 @@ func TestComputerDiscoveryUsesCommandCredentialOnSharedListener(t *testing.T) {
 		check(client, second.APIURL+path, http.StatusOK)
 	}
 	check(testkit.ComputerAPI(t, p, second), second.APIURL+"/v1/context", http.StatusOK)
+}
+
+func TestDiscoveryWithoutOptionalServices(t *testing.T) {
+	api := New(&harness.Service{}, nil)
+	for _, id := range []string{"chats", "wake-endpoints", "schedules", "web-search", "history", "sessions"} {
+		response := httptest.NewRecorder()
+		api.mux.ServeHTTP(response, httptest.NewRequest("GET", "/v1/capabilities/"+id, nil))
+		want := http.StatusNotFound
+		if id == "history" || id == "sessions" {
+			want = http.StatusOK
+		}
+		if response.Code != want {
+			t.Fatalf("%s: got %d, want %d", id, response.Code, want)
+		}
+		if id == "history" {
+			body := response.Body.String()
+			if !strings.Contains(body, "/rollout") || strings.Contains(body, "/sessions/search") || strings.Contains(body, "/outline") {
+				t.Fatalf("history instructions without Recall: %.800s", body)
+			}
+		}
+	}
 }

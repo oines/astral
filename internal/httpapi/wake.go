@@ -14,7 +14,7 @@ import (
 	"github.com/oines/astral/internal/wake"
 )
 
-func (a *API) wakeRoutes() {
+func (a *API) RegisterWakeEndpoints() {
 	list := func(r *http.Request, _ httpcontract.Empty) ([]domain.WakeEndpoint, error) {
 		id, err := listedBotID(r)
 		if err != nil {

@@ -65,7 +65,7 @@ func (a *API) authenticateBot(next http.Handler) http.Handler {
 	})
 }
 
-func (a *API) botTokenRoutes() {
+func (a *API) RegisterBotTokens() {
 	route[httpcontract.Empty, BotAPITokens](a, http.MethodGet, "/agents/{id}/bot-api-tokens", "listBotAPITokens", "Agents", func(r *http.Request, _ httpcontract.Empty) (BotAPITokens, error) {
 		if a.botTokens == nil {
 			return BotAPITokens{}, domain.Offline("The Bot API is unavailable.")

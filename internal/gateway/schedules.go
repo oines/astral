@@ -14,11 +14,6 @@ type ScheduleUpdate struct {
 	schedule.Input
 }
 
-type SessionPresentation struct {
-	Title    *string `json:"title,omitempty"`
-	Archived *bool   `json:"archived,omitempty"`
-}
-
 func (s *Service) scheduleRoutes() {
 	register[httpcontract.Empty, []domain.Schedule](s, "GET", "/v1/schedules", "agentSchedules", func(r *http.Request, _ httpcontract.Empty) ([]domain.Schedule, error) {
 		return s.Harness.Schedules.List(r.Context(), binding(r).AgentID)
@@ -48,10 +43,4 @@ func (s *Service) scheduleRoutes() {
 			}
 			return httpcontract.OK{OK: true}, s.Harness.Schedules.Delete(r.Context(), binding(r).AgentID, r.PathValue("id"), revision)
 		})
-	register[SessionPresentation, httpcontract.OK](s, "PATCH", "/v1/sessions/{id}", "agentUpdateSession", func(r *http.Request, input SessionPresentation) (httpcontract.OK, error) {
-		if input.Title == nil && input.Archived == nil {
-			return httpcontract.OK{}, domain.Invalid("title or archived is required")
-		}
-		return httpcontract.OK{OK: true}, s.Harness.SaveAgentSessionPresentation(r.Context(), binding(r).AgentID, r.PathValue("id"), input.Title, input.Archived)
-	})
 }

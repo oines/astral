@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -12,7 +13,20 @@ import (
 	"github.com/oines/astral/internal/transport"
 )
 
-func (a *API) fileRoutes() {
+func (a *API) RegisterFiles() {
+	a.stream("/files/{id}/content", "fileContent", "application/octet-stream", a.fileContent, sessionQueryID)
+	const attachmentPath = "/sessions/{id}/attachments"
+	upload := httpcontract.Operation{Method: "POST", Path: "/api/v1" + attachmentPath, ID: "uploadAttachment", Tag: "Files", Auth: true, Response: reflect.TypeFor[UploadedAttachment](),
+		Query: []httpcontract.Parameter{{Name: "name", Required: true}, {Name: "computer_id"}}}
+	a.Contract.Describe(upload)
+	a.mux.HandleFunc("POST "+upload.Path, a.upload)
+	a.Contract.Describe(a.botRawRoute(upload, a.upload, sessionPathID))
+	for _, path := range []string{upload.Path, BotAPIPrefix + attachmentPath} {
+		a.Contract.Paths[path].(map[string]any)["post"].(map[string]any)["requestBody"] = map[string]any{
+			"required": true, "content": map[string]any{"application/octet-stream": map[string]any{"schema": map[string]any{"type": "string", "format": "binary"}}},
+		}
+	}
+
 	sessionParameter := httpcontract.Parameter{Name: "session_id", Required: true, Description: "Session whose Bot owns or is allowed to access this file."}
 	sharedBotRoute[httpcontract.Empty, domain.FileRef](a, "GET", "/files/{id}", "getFileReference", "Files", func(r *http.Request, _ httpcontract.Empty) (domain.FileRef, error) {
 		session, err := a.fileBrowserSession(r, r.URL.Query().Get("session_id"))

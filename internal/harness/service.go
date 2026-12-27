@@ -33,7 +33,7 @@ type Options struct {
 }
 
 func FullServices() schema.Services {
-	return schema.Services{Computers: true, Channels: true, Search: true, Subagents: true, Automation: true, Recall: true}
+	return schema.Services{Computers: true, Channels: true, Search: true, Subagents: true, Schedules: true, WakeEndpoints: true, Recall: true}
 }
 
 type Service struct {
@@ -153,10 +153,16 @@ func Assemble(store *persistence.Store, coreStore core.Store, models *modelbridg
 		modelFallbackProbes:  map[string]*modelFallbackProbe{},
 		modelFallbackUpdates: map[string]modelFallbackScheduleUpdate{}, modelFallbackWake: make(chan struct{}, 1)}
 	s.Timezone = timezone.New(store)
-	s.Schedules = schedule.New(store, s.deliverSchedule, s.scheduleAccepted, func() { s.notify("") }, s.Timezone)
-	s.WakeEndpoints = wake.New(store, s.deliverWake, func() { s.notify("") })
+	if opts.Services.Schedules {
+		s.Schedules = schedule.New(store, s.deliverSchedule, s.scheduleAccepted, func() { s.notify("") }, s.Timezone)
+	}
+	if opts.Services.WakeEndpoints {
+		s.WakeEndpoints = wake.New(store, s.deliverWake, func() { s.notify("") })
+		if hub != nil {
+			s.WakeEndpoints.SetComputerURLResolver(hub.ComputerEventURL)
+		}
+	}
 	if hub != nil {
-		s.WakeEndpoints.SetComputerURLResolver(hub.ComputerEventURL)
 		hub.OnTemporaryConnected = s.handleTemporaryComputerConnected
 		hub.CleanupTemporary = s.cleanupTemporaryComputerAsync
 	}

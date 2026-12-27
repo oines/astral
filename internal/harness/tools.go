@@ -64,8 +64,15 @@ func (r *runtime) hostTools() []core.Tool {
 				return resultJSON(result), nil
 			}})
 	}
-	if r.service.options.Services.Search && !r.application.OmitSearch {
-		tools = append(tools, core.ToolFunc{Spec: core.ToolDefinition{Name: "web_search", Version: "astral-3", Description: "Search the web with the Bot's configured provider. Results include titles, URLs and summaries of up to 2,000 characters each, plus dates and authors when available. Read the source page if needed. For bulk filtering or untruncated summaries, use POST /v1/web-search when the Computer API offers it. Unsupported filters return an error.",
+	if r.usesSearch() {
+		const summary = "Search the web with the Bot's configured provider. Results include titles, URLs and summaries of up to 2,000 characters each, plus dates and authors when available. Read the source page if needed."
+		const computerHint = " For bulk filtering or untruncated summaries, use POST /v1/web-search when the Computer API offers it."
+		const limits = " Unsupported filters return an error."
+		description := summary + limits
+		if r.usesComputers() {
+			description = summary + computerHint + limits
+		}
+		tools = append(tools, core.ToolFunc{Spec: core.ToolDefinition{Name: "web_search", Version: "astral-3", Description: description,
 			Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","minLength":1,"description":"Search terms. A query alone uses provider defaults."},"domains":{"type":"array","items":{"type":"string"},"description":"Domain names only, such as example.com. Omit schemes, paths, ports, wildcards and IP addresses."},"recency":{"type":"integer","minimum":1,"description":"Past N days. Some providers accept only specific day counts."},"limit":{"type":"integer","minimum":1,"description":"Requested number of results, where supported. Omit for the provider default."}},"required":["query"],"additionalProperties":false}`)},
 			Run: func(ctx context.Context, inv core.Invocation, _ func(core.ToolProgress)) (core.ToolExecution, error) {
 				var args search.Request
@@ -203,7 +210,7 @@ func (r *runtime) snapshotAfterInterruptedTools(ctx context.Context) (core.Sessi
 			result.Content = append(core.Text("The tool response was interrupted; its effects are unconfirmed."), result.Content...)
 			result.Outcome, result.IsError = core.OutcomeFailed, true
 		}
-		if record.Invocation.Call.Name == "send_message" {
+		if r.service.options.Services.Channels && record.Invocation.Call.Name == "send_message" {
 			result.Content = core.Text(`{"sent":null,"error":"message send attempt was interrupted"}`)
 		}
 		if err := session.ResolveTool(ctx, record.Invocation.ExecutionID, core.ToolExecution{Result: &result}); err != nil {

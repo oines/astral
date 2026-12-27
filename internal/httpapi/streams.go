@@ -53,39 +53,32 @@ type Resync struct {
 
 const sessionTimelineOperation = "sessionTimeline"
 
-func (a *API) streamRoutes() {
-	for _, spec := range []struct {
-		path, id, content string
-		handler           http.HandlerFunc
-		botSession        func(*http.Request) string
-	}{
-		{"/sessions/{id}/events", "sessionEvents", "text/event-stream", a.events, sessionPathID},
-		{"/sessions/{id}/processes/{execution}/output", "sessionProcessOutput", "text/event-stream", a.processOutput, sessionPathID},
-		{"/sessions/{id}/rollout", "exportRollout", "application/x-ndjson", a.exportRollout, nil},
-		{"/sessions/{id}/entries/{entry}/images/{index}", "historyImage", "application/octet-stream", a.historyImage, sessionPathID},
-		{"/files/{id}/content", "fileContent", "application/octet-stream", a.fileContent, sessionQueryID},
-	} {
-		if !a.hasComputers() && (spec.id == "fileContent" || spec.id == "sessionProcessOutput") {
-			continue
-		}
-		path := "/api/v1" + spec.path
-		op := httpcontract.Operation{Method: "GET", Path: path, ID: spec.id, Tag: "Streams", Auth: true, ContentType: spec.content, Query: []httpcontract.Parameter{{Name: "session_id"}, {Name: "download", Type: "boolean"}}}
-		switch spec.id {
-		case "sessionEvents":
-			op.Events = map[string]reflect.Type{"snapshot": reflect.TypeFor[Snapshot](), "state": reflect.TypeFor[Event](), "event": reflect.TypeFor[Event](), "resync": reflect.TypeFor[Resync]()}
-		case "sessionProcessOutput":
-			op.Events = map[string]reflect.Type{"snapshot": reflect.TypeFor[harness.ProcessOutputSnapshot](), "update": reflect.TypeFor[harness.ProcessOutputUpdate](), "done": reflect.TypeFor[harness.ProcessOutputUpdate]()}
-		}
-		describe := a.Contract.Describe
-		if spec.id == "fileContent" {
-			describe = a.Contract.DescribeContent
-		}
-		describe(op)
-		a.mux.HandleFunc("GET "+path, spec.handler)
-		if spec.botSession != nil {
-			describe(a.botRawRoute(op, spec.handler, spec.botSession))
-		}
+func (a *API) stream(suffix, id, content string, handler http.HandlerFunc, botSession func(*http.Request) string) {
+	path := "/api/v1" + suffix
+	op := httpcontract.Operation{Method: "GET", Path: path, ID: id, Tag: "Streams", Auth: true, ContentType: content, Query: []httpcontract.Parameter{{Name: "session_id"}, {Name: "download", Type: "boolean"}}}
+	switch id {
+	case "sessionEvents":
+		op.Events = map[string]reflect.Type{"snapshot": reflect.TypeFor[Snapshot](), "state": reflect.TypeFor[Event](), "event": reflect.TypeFor[Event](), "resync": reflect.TypeFor[Resync]()}
+	case "sessionProcessOutput":
+		op.Events = map[string]reflect.Type{"snapshot": reflect.TypeFor[harness.ProcessOutputSnapshot](), "update": reflect.TypeFor[harness.ProcessOutputUpdate](), "done": reflect.TypeFor[harness.ProcessOutputUpdate]()}
 	}
+	describe := a.Contract.Describe
+	if id == "fileContent" {
+		describe = a.Contract.DescribeContent
+	}
+	describe(op)
+	a.mux.HandleFunc("GET "+path, handler)
+	if botSession != nil {
+		describe(a.botRawRoute(op, handler, botSession))
+	}
+}
+
+func (a *API) streamRoutes() {
+	a.stream("/sessions/{id}/events", "sessionEvents", "text/event-stream", a.events, sessionPathID)
+	if a.hasComputers() {
+		a.stream("/sessions/{id}/processes/{execution}/output", "sessionProcessOutput", "text/event-stream", a.processOutput, sessionPathID)
+	}
+	a.stream("/sessions/{id}/entries/{entry}/images/{index}", "historyImage", "application/octet-stream", a.historyImage, sessionPathID)
 	sessionRoute[httpcontract.Empty, gateway.HistoryPage](a, "GET", "/sessions/{id}/timeline", sessionTimelineOperation, "Sessions", func(r *http.Request, _ httpcontract.Empty) (gateway.HistoryPage, error) {
 		query := r.URL.Query()
 		page := gateway.HistoryPage{Entries: []core.Entry{}}
@@ -111,19 +104,6 @@ func (a *API) streamRoutes() {
 		return page, nil
 	}, httpcontract.Parameter{Name: "cursor"}, httpcontract.Parameter{Name: "activity_cursor"}, httpcontract.Parameter{Name: "limit", Type: "integer"}, httpcontract.Parameter{Name: "trace", Type: "boolean"})
 
-	if a.hasComputers() {
-		const attachmentPath = "/sessions/{id}/attachments"
-		upload := httpcontract.Operation{Method: "POST", Path: "/api/v1" + attachmentPath, ID: "uploadAttachment", Tag: "Files", Auth: true, Response: reflect.TypeFor[UploadedAttachment](),
-			Query: []httpcontract.Parameter{{Name: "name", Required: true}, {Name: "computer_id"}}}
-		a.Contract.Describe(upload)
-		a.mux.HandleFunc("POST "+upload.Path, a.upload)
-		a.Contract.Describe(a.botRawRoute(upload, a.upload, sessionPathID))
-		for _, path := range []string{upload.Path, BotAPIPrefix + attachmentPath} {
-			a.Contract.Paths[path].(map[string]any)["post"].(map[string]any)["requestBody"] = map[string]any{
-				"required": true, "content": map[string]any{"application/octet-stream": map[string]any{"schema": map[string]any{"type": "string", "format": "binary"}}},
-			}
-		}
-	}
 	// Event schemas are part of the contract even though EventSource has its own
 	// lifecycle and must not be represented as a normal JSON mutation.
 	sessionRoute[httpcontract.Empty, Snapshot](a, "GET", "/sessions/{id}/snapshot", "sessionSnapshot", "Sessions", func(r *http.Request, _ httpcontract.Empty) (Snapshot, error) {

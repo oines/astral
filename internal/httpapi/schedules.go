@@ -23,7 +23,7 @@ type ScheduleUpdate struct {
 	schedule.Input
 }
 
-func (a *API) scheduleRoutes() {
+func (a *API) RegisterSchedules() {
 	h := a.Config.Harness
 	list := func(r *http.Request, _ httpcontract.Empty) ([]domain.Schedule, error) {
 		id, err := listedBotID(r)

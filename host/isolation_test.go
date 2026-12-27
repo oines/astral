@@ -88,7 +88,7 @@ func sharedServer(t *testing.T, pool *sql.DB) {
 		revoke[i] = expire
 		t.Cleanup(expire)
 		c := Config{Directory: filepath.Join(root, name), Services: Services{Computers: true}, HTTP: HTTP{
-			Routes: Routes{Overview: true, Sessions: true, ListBots: true, Models: true, Computers: true},
+			Routes: Routes{Overview: true, Sessions: true, Files: true, ListBots: true, Models: true, Computers: true},
 			Authorize: func(r *http.Request) context.Context {
 				if r.Header.Get("Authorization") != "Bearer "+name {
 					return nil

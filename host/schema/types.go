@@ -11,7 +11,10 @@ import (
 
 // Services is an opt-in set. The zero value is a model-only workspace.
 type Services struct {
-	Computers, Channels, Search, Subagents, Automation, Recall bool
+	Computers, Channels, Search, Subagents, Recall bool
+	// Schedules and WakeEndpoints have independent workers. Receiving a new
+	// event from a Daemon also requires Computers and a mounted tunnel.
+	Schedules, WakeEndpoints bool
 }
 
 // SessionScope is determined from stored ownership, including for forks and children.

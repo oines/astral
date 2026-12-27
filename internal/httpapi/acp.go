@@ -25,7 +25,8 @@ func (a *API) ACPHandler() http.Handler {
 	return a.Config.ACP
 }
 
-func (a *API) acpRoutes() {
+func (a *API) RegisterACP() {
+	a.ensureACP()
 	// JSON-RPC frames are exchanged after upgrade and are described by ACP.
 	a.Contract.Paths["/acp"] = map[string]any{"get": map[string]any{
 		"operationId": "connectACP", "tags": []string{"ACP"},
@@ -38,6 +39,10 @@ func (a *API) acpRoutes() {
 			"429": map[string]any{"description": "ACP connection limit reached"},
 		},
 	}}
+}
+
+func (a *API) RegisterACPTokens() {
+	a.ensureACP()
 	route[httpcontract.Empty, ACPTokens](a, "GET", "/agents/{id}/acp-tokens", "listACPTokens", "Agents", func(r *http.Request, _ httpcontract.Empty) (ACPTokens, error) {
 		if a.Config.ACP == nil {
 			return ACPTokens{}, domain.Offline("ACP is unavailable")

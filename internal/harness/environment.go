@@ -79,7 +79,7 @@ func (r *runtime) collectContext(ctx context.Context, boundary core.ContextBound
 		return nil, err
 	}
 	var environment []core.Message
-	if r.usesComputers() {
+	if r.usesComputers() || r.usesSearch() {
 		environment, err = r.collectEnvironmentContext(ctx, boundary, zone)
 	}
 	if err != nil {
@@ -129,22 +129,27 @@ func (r *runtime) collectEnvironmentContext(ctx context.Context, boundary core.C
 		metadata.ComputerID, _ = computer["id"].(string)
 		metadata.BootID, _ = computer["boot_id"].(string)
 	}
-	for _, computer := range snapshot["allowed_computers"].([]map[string]any) {
-		if temp, _ := computer["temporary"].(bool); temp {
-			id, _ := computer["id"].(string)
-			name, _ := computer["name"].(string)
-			if id != "" {
-				metadata.TemporaryComputers[id] = name
+	if r.usesComputers() {
+		for _, computer := range snapshot["allowed_computers"].([]map[string]any) {
+			if temp, _ := computer["temporary"].(bool); temp {
+				id, _ := computer["id"].(string)
+				name, _ := computer["name"].(string)
+				if id != "" {
+					metadata.TemporaryComputers[id] = name
+				}
 			}
 		}
-	}
-	for _, skill := range snapshot["discovery"].(computers.EnvironmentDiscovery).Skills {
-		metadata.SkillHashes[skill.Path] = skill.SHA256
+		for _, skill := range snapshot["discovery"].(computers.EnvironmentDiscovery).Skills {
+			metadata.SkillHashes[skill.Path] = skill.SHA256
+		}
 	}
 	if metadata.CompactionID == "" {
 		metadata.CompactionID = latest.CompactionID
 	}
-	visible := modelEnvironment(snapshot, latest, metadata, boundary.Reason == "after_compact")
+	visible := snapshot
+	if r.usesComputers() {
+		visible = modelEnvironment(snapshot, latest, metadata, boundary.Reason == "after_compact")
+	}
 	visible["current_model"] = model
 	message := core.Message{Role: core.RoleUser, ContextKind: environmentKind, Metadata: encode(metadata), Content: core.Text(environmentSnapshotHeading + "\n" + string(encode(visible)))}
 	return []core.Message{message}, nil
@@ -322,12 +327,34 @@ func (r *runtime) refreshEnvironment(ctx context.Context) error {
 
 func (r *runtime) collectEnvironment(ctx context.Context) (map[string]any, error) {
 	s := r.service
-	var record domain.Session
-	if err := s.Store.Get(ctx, "sessions", r.id, &record); err != nil {
+	var agent domain.Agent
+	if err := s.Store.Get(ctx, "agents", r.agentID, &agent); err != nil {
 		return nil, err
 	}
-	var agent domain.Agent
-	if err := s.Store.Get(ctx, "agents", record.AgentID, &agent); err != nil {
+	info := make(map[string]any)
+	if r.usesSearch() {
+		// Fingerprint just the model-visible search capabilities. Switching
+		// equivalent connections must not replay the whole workspace.
+		webSearch := struct {
+			Configured bool   `json:"configured"`
+			FilterHint string `json:"filter_hint,omitempty"`
+		}{Configured: agent.SearchProviderID != ""}
+		if webSearch.Configured {
+			var provider struct {
+				Adapter string `json:"adapter"`
+			}
+			if err := s.Store.Get(ctx, "search", agent.SearchProviderID, &provider); err == nil {
+				webSearch.FilterHint = search.FilterHint(provider.Adapter)
+			}
+		}
+
+		info["web_search"] = webSearch
+	}
+	if !r.usesComputers() {
+		return info, nil
+	}
+	var record domain.Session
+	if err := s.Store.Get(ctx, "sessions", r.id, &record); err != nil {
 		return nil, err
 	}
 	allowed := []map[string]any{}
@@ -419,23 +446,10 @@ func (r *runtime) collectEnvironment(ctx context.Context) (map[string]any, error
 		discovery = computers.UnavailableDiscovery("unavailable", "The selected Computer is unavailable or no longer authorized.")
 	}
 	sort.Slice(allowed, func(i, j int) bool { return allowed[i]["id"].(string) < allowed[j]["id"].(string) })
-	// Fingerprint just the model-visible search capabilities. Switching
-	// equivalent connections must not replay the whole workspace.
-	webSearch := struct {
-		Configured bool   `json:"configured"`
-		FilterHint string `json:"filter_hint,omitempty"`
-	}{Configured: agent.SearchProviderID != ""}
-	if webSearch.Configured {
-		var provider struct {
-			Adapter string `json:"adapter"`
-		}
-		if err := s.Store.Get(ctx, "search", agent.SearchProviderID, &provider); err == nil {
-			webSearch.FilterHint = search.FilterHint(provider.Adapter)
-		}
-	}
-	info := map[string]any{"current_computer": currentComputer, "allowed_computers": allowed, "web_search": webSearch,
-		"discovery": discovery,
-		"local_api": localAPI}
+	info["current_computer"] = currentComputer
+	info["allowed_computers"] = allowed
+	info["discovery"] = discovery
+	info["local_api"] = localAPI
 	return info, nil
 }
 

@@ -163,14 +163,19 @@ func TestSessionExecutionRetainsSubagentTreeGuardAndSummaryBypass(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer unlock()
-	execution, err := wrapped.PrepareExecution(context.Background(), core.Request{SystemPrompt: webSystemPrompt})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
-	defer cancel()
-	if _, err := execution.Stream(ctx, func(core.ModelEvent) {}); !errors.Is(err, context.DeadlineExceeded) || streams.Load() != 0 {
-		t.Fatalf("prepared child skipped tree guard: streams=%d %v", streams.Load(), err)
+	// A delegated session can omit its own delegation tools. It still
+	// needs the tree lock, unlike an auxiliary request.
+	r.application.OmitSubagents = true
+	for _, prompt := range []string{webSystemPrompt, r.activeInstructions(webSystemPrompt)} {
+		execution, err := wrapped.PrepareExecution(context.Background(), core.Request{SystemPrompt: prompt})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+		defer cancel()
+		if _, err := execution.Stream(ctx, func(core.ModelEvent) {}); !errors.Is(err, context.DeadlineExceeded) || streams.Load() != 0 {
+			t.Fatalf("prepared child skipped tree guard: streams=%d %v", streams.Load(), err)
+		}
 	}
 	summary, err := wrapped.PrepareExecution(context.Background(), core.Request{SystemPrompt: "summary-system"})
 	if err != nil {

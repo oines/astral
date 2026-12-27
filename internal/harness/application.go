@@ -11,6 +11,9 @@ import (
 
 func (s *Service) Services() schema.Services { return s.options.Services }
 func (r *runtime) usesComputers() bool       { return r.service.Hub != nil && !r.application.OmitComputers }
+func (r *runtime) usesSearch() bool {
+	return r.service.options.Services.Search && !r.application.OmitSearch
+}
 func (r *runtime) usesSubagents() bool {
 	return r.service.options.Services.Subagents && !r.application.OmitSubagents
 }

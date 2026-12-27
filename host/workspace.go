@@ -146,7 +146,7 @@ func Open(ctx context.Context, c Config) (_ *Workspace, err error) {
 			return nil, err
 		}
 	}
-	if err = rt.StartAutomation(w.life); err != nil {
+	if err = rt.StartBackground(w.life); err != nil {
 		return nil, err
 	}
 	return w, nil
