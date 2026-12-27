@@ -42,6 +42,9 @@ func PathURL(computerID, path string) string {
 // source resolves a command path on its original binding, or a URI on the
 // explicitly named Computer under the caller's current session permissions.
 func (s *Service) source(ctx context.Context, b domain.ExecutionBinding, path, uri string) (domain.ExecutionBinding, domain.FileRef, error) {
+	if s.Hub == nil {
+		return b, domain.FileRef{}, domain.Offline("Computers disabled")
+	}
 	ref := domain.FileRef{AgentID: b.AgentID, ComputerID: b.ComputerID, Path: path}
 	if uri == "" {
 		if b.GrantID == "" || path == "" {
