@@ -7,7 +7,7 @@ import Shell from './Shell.vue'
 
 const features: Record<string, AstralOptions['features']> = {
   red: { wakeEndpoints: false, acpTokens: false },
-  blue: { schedules: false, wakeEndpoints: false, computers: false, channels: false, search: false, botTokens: false, acpTokens: false },
+  blue: { schedules: false, wakeEndpoints: false, computers: false, diagnostics: false, channels: false, search: false, botTokens: false, acpTokens: false },
   green: { schedules: false, files: false },
 }
 

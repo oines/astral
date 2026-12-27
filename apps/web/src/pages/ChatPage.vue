@@ -279,6 +279,7 @@ watch(id, value => {
             </p>
             <div class="row">
               <a
+                v-if="features.diagnostics"
                 :href="connectionConfig.resource(`/api/v1/sessions/${encodeURIComponent(id)}/rollout`)"
                 class="button button-ghost button-small"
               ><Download />{{ t('export') }}</a>

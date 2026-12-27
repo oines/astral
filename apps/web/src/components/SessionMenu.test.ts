@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createSSRApp, defineComponent, getCurrentInstance, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
+import { hostKey, resolveHost } from '../host'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { Session } from '../lib/types'
 import type { SessionAutomation } from '../lib/sidebar-groups'
@@ -48,6 +49,13 @@ describe('bound IM conversation actions', () => {
     expect(html).toContain('pin')
     expect(html).toContain('export')
     expect(html).toContain('makeSessionPrivate')
+  })
+  it('omits the rollout link when the host disables diagnostics', async () => {
+    const app = createSSRApp(SessionMenu, { session, busy: false })
+    app.provide(hostKey, resolveHost({ features: { diagnostics: false } }))
+    const html = await renderToString(app)
+    expect(html).not.toContain('/rollout')
+    expect(html).toContain('archive')
   })
   it('offers rename and archive after an IM conversation is unbound', async () => {
     const html = await renderToString(createSSRApp(SessionMenu, { session: { ...session, source: 'im' }, busy: false }))

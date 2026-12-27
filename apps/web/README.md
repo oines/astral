@@ -20,7 +20,8 @@ createAstralApp().mount('#app')
 - 用 `createAstralApp({ root, router, paths })` 组装应用，或者在自己的 Vue 实例挂载前调用一次 `installAstral(app, options)`。安装函数创建独立的 Pinia、查询缓存和 i18n，安装指定的路由器。宿主传入的路由器由宿主管理。
 - `paths` 指定首页、会话、定时任务与设置路径。自定义路由可直接挂载 `ChatPage`，默认读取 `:id`，也可传入 `session-id`。`SettingsPage` 读取 `:section`。页面分别提供 `sidebar` 和 `navigation` 插槽。电脑管理面板可由 `computers` 组件替换。
 - 通过 `features` 选择内置视图和自动请求。各项默认开启。比如 `features: { wakeEndpoints: false }` 保留定时任务，关闭事件唤醒的入口和订阅。再关闭 `schedules` 会隐藏整个计划页。关闭 `computers` 会停止刷新电脑列表，隐藏电脑选择和管理，并跳过需要选择电脑的默认引导。自定义 `onboarding` 仍有效。
-- `files` 默认跟随 `computers`，也可以单独设置。关闭后无法通过内置界面上传或预览电脑文件，聊天记录中的历史图片仍可查看。Bot 设置可分别关闭 `channels`、`search`、`botTokens` 和 `acpTokens`。这些选项只控制前端，宿主仍需在服务端选择开放的接口并校验权限。
+- `files` 默认跟随 `computers`，也可以单独设置。关闭后无法通过内置界面上传或预览电脑文件，聊天记录中的历史图片仍可查看。Bot 设置可分别关闭 `channels`、`search`、`botTokens` 和 `acpTokens`。
+- 服务端未开启 `Routes.Diagnostics` 时，传入 `features: { diagnostics: false }` 隐藏会话菜单和归档页面中的导出入口。这些选项只控制前端，宿主仍需在服务端选择开放的接口并校验权限。
 - 已完成外部认证时传入 `identity: { user, workspace }`，并用 `onUnauthorized` 或 `AstralRoot` 的 `signed-out` 插槽处理会话失效。身份标识只用于区分前端状态。服务端应独立识别请求身份、授权工作区和开放的操作。
 - `onboarding(bootstrap)` 返回 true 时展示 `AstralRoot` 的 `onboarding` 插槽。`BotForm` 仅提交表单数据，宿主处理 `submit` 和 `cancel`。复用设置页时可提供 `createBot(input)` 与 `deleteBot(bot)`，由宿主决定怎样提交，未替换的操作沿用官方接口。
 - `connection.baseURL` 可填可信的同源路径前缀或绝对地址，省略末尾的 `/api/v1`。SDK 与认证使用 `connection.fetch`，订阅使用 `connection.eventSource`。默认同源凭据，`credentials: 'include'` 同时启用跨源 EventSource 凭据。原生图片、媒体、下载及 SSE 无法自动复用自定义 fetch 请求头，需要时分别提供 `resourceURL` 和 `eventSource`。避免将长期凭据放进 URL。

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralHost } from '../host'
 import { useAstralConnection } from '../connection'
 import { useAstralNavigation } from '../navigation'
 import { computed, ref } from 'vue'
@@ -9,6 +10,7 @@ import { Clock3, Download, Ellipsis, FolderOpen, GitBranch, Lock, Pencil, Pin, Z
 import type { Session } from '../lib/types'
 import { previewSessionAutomations, type SessionAutomations } from '../lib/sidebar-groups'
 import { automationLocation } from '../lib/automation-links'
+const { features } = useAstralHost()
 const connectionConfig = useAstralConnection()
 const nav = useAstralNavigation()
 
@@ -109,7 +111,10 @@ function closeAutoFocus(event: Event) {
     >
       <Pin />{{ t(session.pinned ? 'unpin' : 'pin') }}
     </MenuItem>
-    <MenuItem as-child>
+    <MenuItem
+      v-if="features.diagnostics"
+      as-child
+    >
       <a
         class="menu-item"
         :href="connectionConfig.resource(`/api/v1/sessions/${encodeURIComponent(session.id)}/rollout`)"

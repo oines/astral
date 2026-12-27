@@ -9,7 +9,7 @@ export interface HostIdentity {
 }
 
 const defaults = {
-  schedules: true, wakeEndpoints: true, computers: true, files: true,
+  schedules: true, wakeEndpoints: true, computers: true, files: true, diagnostics: true,
   channels: true, search: true, botTokens: true, acpTokens: true,
 }
 
