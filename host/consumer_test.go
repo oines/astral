@@ -293,6 +293,23 @@ func TestOwnerRouteSelection(t *testing.T) {
 	}
 }
 
+func TestPrefixedWorkspaceEndpoints(t *testing.T) {
+	c := host.Config{Directory: t.TempDir(), HTTP: host.HTTP{PublicURL: "https://example.org/w/one", Authorize: authorized, Routes: host.Routes{BotAPI: true, ACP: true}}}
+	w := open(t, c)
+	if _, err := w.CreateBot(t.Context(), host.Bot{Meta: host.Meta{ID: "bot"}, Name: "assistant"}); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(w)
+	defer server.Close()
+	for path, want := range map[string]string{"bot-api-tokens": "https://example.org/w/one/api/v1/bot", "acp-tokens": "wss://example.org/w/one/acp"} {
+		got := request(t, server.URL, "GET", "agents/bot/"+path, "", 200)
+		if !strings.Contains(got, want) {
+			t.Errorf("%s missing in %s", want, got)
+		}
+	}
+	request(t, server.URL, "GET", "bot/self", "", 401)
+}
+
 func TestStandaloneModelCall(t *testing.T) {
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)

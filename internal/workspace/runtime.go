@@ -49,7 +49,6 @@ type Options struct {
 // The local directory holds this workspace's identity, skills and indexes.
 func (w *Runtime) Prepare(ctx context.Context, opts Options) error {
 	directory := opts.Directory
-	var err error
 	if opts.Harness.Services.Computers {
 		identity, err := securetransport.Load(filepath.Join(directory, "computer-identity"))
 		if err != nil {
@@ -77,12 +76,9 @@ func (w *Runtime) Prepare(ctx context.Context, opts Options) error {
 		ModelCatalog:  modelbridge.NewModelCatalog(filepath.Join(directory, "cache", "models.dev.json"), opts.ModelClient),
 		UsageRecorder: modelusage.Recorder{Store: w.Store},
 	}
-	w.Harness = harness.NewWithIndex(w.Store, w.CoreStore, bridge, w.Hub, directory, opts.Harness)
+	w.Harness = harness.Assemble(w.Store, w.CoreStore, bridge, w.Hub, directory, opts.Harness)
 	if opts.Harness.Services.Channels {
 		w.Channels = channels.New(w.Store, w.Harness)
-	}
-	if err = w.Harness.ResumeSessionDeletions(ctx); err != nil {
-		return err
 	}
 	if w.Hub != nil {
 		gw := gateway.New(w.Harness, w.Channels)
@@ -91,7 +87,8 @@ func (w *Runtime) Prepare(ctx context.Context, opts Options) error {
 			w.Hub.Wake = gw.HandleWake
 		}
 	}
-	return nil
+	w.Harness.StartWorkers()
+	return w.Harness.ResumeSessionDeletions(ctx)
 }
 
 // StartAutomation runs after channel recovery and any managed local connection.

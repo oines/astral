@@ -278,8 +278,30 @@ func (a *API) SetOwnerAuthorization(authorize func(*http.Request) context.Contex
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		a.mux.ServeHTTP(w, r.WithContext(ctx))
+		serveAuthorized(w, r.WithContext(ctx), a.mux)
 	})
+}
+
+// Cancellation alone cannot unblock a socket read of an incomplete body or a
+// stalled download. Wait for any deadline update before the writer is reused.
+func serveAuthorized(w http.ResponseWriter, r *http.Request, next http.Handler) {
+	controller := http.NewResponseController(w)
+	hasBody := r.Body != nil && r.Body != http.NoBody
+	done := make(chan struct{})
+	stop := context.AfterFunc(r.Context(), func() {
+		defer close(done)
+		if hasBody {
+			_ = controller.SetReadDeadline(time.Now())
+		}
+		// Give a responsive SSE stream time to finish its final chunk.
+		_ = controller.SetWriteDeadline(time.Now().Add(time.Second))
+	})
+	defer func() {
+		if !stop() {
+			<-done
+		}
+	}()
+	next.ServeHTTP(w, r)
 }
 
 func (a *API) hasComputers() bool { return a.Config.Harness == nil || a.Config.Harness.Hub != nil }

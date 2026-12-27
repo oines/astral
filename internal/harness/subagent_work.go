@@ -124,8 +124,10 @@ func (r subagentSessionResult) retry() bool {
 	return r.err != nil && !errors.Is(r.err, core.ErrBusy) && !errors.Is(r.err, errSubagentReportsPending)
 }
 
-func subagentSessionTracked(record domain.Session) bool {
-	return record.Deletion == nil && !record.Archived && (record.SubagentParentID != "" || record.BindingID != "")
+// The worker also reconciles persisted model choices in a model-only workspace.
+// Route only work whose driver is enabled, including when reopening old data.
+func (s *Service) tracksSession(record domain.Session) bool {
+	return record.Deletion == nil && !record.Archived && (record.SubagentParentID != "" || record.BindingID != "") && s.driverEnabled(record)
 }
 
 func (s *Service) reconcileSubagentSession(ctx context.Context, id string) subagentSessionResult {
@@ -137,7 +139,7 @@ func (s *Service) reconcileSubagentSession(ctx context.Context, id string) subag
 		result.err = err
 		return result
 	}
-	if !subagentSessionTracked(record) {
+	if !s.tracksSession(record) {
 		return result
 	}
 	result.record = record
@@ -203,6 +205,9 @@ func (s *Service) runSubagentTask(ctx context.Context, key subagentTaskKey, task
 }
 
 func (s *Service) loadSubagentRoutes(ctx context.Context, work *subagentWork) ([]string, error) {
+	if !s.options.Services.Subagents && !s.options.Services.Channels {
+		return nil, nil
+	}
 	rows, err := s.Store.List(ctx, "sessions")
 	if err != nil {
 		return nil, err
@@ -214,7 +219,7 @@ func (s *Service) loadSubagentRoutes(ctx context.Context, work *subagentWork) ([
 		if err := json.Unmarshal(row.Data, &record); err != nil {
 			return nil, err
 		}
-		if subagentSessionTracked(record) {
+		if s.tracksSession(record) {
 			parents[record.ID] = record.SubagentParentID
 			if record.BindingID != "" {
 				bindings[record.ID] = record.BindingID

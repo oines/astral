@@ -137,12 +137,14 @@ type runtime struct {
 }
 
 func New(store *persistence.Store, coreStore core.Store, models *modelbridge.Bridge, hub *computers.Hub) *Service {
-	return NewWithIndex(store, coreStore, models, hub, store.Directory, Options{Services: FullServices()})
+	s := Assemble(store, coreStore, models, hub, store.Directory, Options{Services: FullServices()})
+	s.StartWorkers()
+	return s
 }
 
-// NewWithIndex starts the session workers. The rebuildable index has a
+// Assemble wires services without starting workers. The rebuildable index has a
 // workspace-local directory even when history lives in PostgreSQL.
-func NewWithIndex(store *persistence.Store, coreStore core.Store, models *modelbridge.Bridge, hub *computers.Hub, directory string, opts Options) *Service {
+func Assemble(store *persistence.Store, coreStore core.Store, models *modelbridge.Bridge, hub *computers.Hub, directory string, opts Options) *Service {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{options: opts, Store: store, CoreStore: coreStore, Models: models, Hub: hub,
 		Files: &filestream.Service{Store: store, Hub: hub}, Search: &search.Service{Store: store},
@@ -158,15 +160,20 @@ func NewWithIndex(store *persistence.Store, coreStore core.Store, models *modelb
 		hub.OnTemporaryConnected = s.handleTemporaryComputerConnected
 		hub.CleanupTemporary = s.cleanupTemporaryComputerAsync
 	}
+	return s
+}
+
+// StartWorkers must run once, after the channel and computer adapters have
+// been attached. Recovery may immediately access either adapter.
+func (s *Service) StartWorkers() {
 	s.subagentWorkers.Add(1)
 	go s.subagentWorker()
 	s.startModelFallbackWorker()
 	s.reaperDone = make(chan struct{})
 	go s.reapIdleRuntimes()
-	if hub != nil {
-		s.RecoverTemporaryComputers(ctx)
+	if s.Hub != nil {
+		s.RecoverTemporaryComputers(s.ctx)
 	}
-	return s
 }
 func (s *Service) Changes() <-chan string { return s.changes }
 func (s *Service) notify(id string) {
@@ -198,7 +205,7 @@ func (s *Service) openMode(ctx context.Context, id string, execution bool) (*run
 		return nil, domain.Missing("Session", id)
 	}
 	if execution {
-		if err := persistence.CheckSessionRunnable(ctx, record, s.Store); err != nil {
+		if err := s.checkRunnable(ctx, record); err != nil {
 			return nil, err
 		}
 	}

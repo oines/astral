@@ -581,7 +581,7 @@ func (s *Service) reconcileSubagentsObserved(ctx context.Context, observed func(
 		if err = json.Unmarshal(item.Data, &record); err != nil {
 			return err
 		}
-		if record.Deletion != nil || record.Archived || record.SubagentParentID == "" && record.BindingID == "" {
+		if !s.tracksSession(record) {
 			continue
 		}
 		if record.SubagentParentID == "" {

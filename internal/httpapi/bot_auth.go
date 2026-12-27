@@ -61,7 +61,7 @@ func (a *API) authenticateBot(next http.Handler) http.Handler {
 		}
 		ctx = persistence.WithSessionScope(ctx, id, "")
 		ctx = context.WithValue(ctx, botRequestKey{}, id)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		serveAuthorized(w, r.WithContext(ctx), next)
 	})
 }
 
@@ -100,5 +100,5 @@ func (a *API) botAPIEndpoint(r *http.Request) string {
 			target.Scheme = "https"
 		}
 	}
-	return (&url.URL{Scheme: target.Scheme, Host: target.Host, Path: BotAPIPrefix}).String()
+	return (&url.URL{Scheme: target.Scheme, Host: target.Host, Path: target.Path}).JoinPath(BotAPIPrefix).String()
 }

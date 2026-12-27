@@ -76,5 +76,5 @@ func (a *API) acpEndpoint(r *http.Request) string {
 	} else {
 		target.Scheme = "ws"
 	}
-	return (&url.URL{Scheme: target.Scheme, Host: target.Host, Path: "/acp"}).String()
+	return (&url.URL{Scheme: target.Scheme, Host: target.Host, Path: target.Path}).JoinPath("/acp").String()
 }

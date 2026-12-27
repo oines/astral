@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -259,4 +260,38 @@ func sharedServer(t *testing.T, pool *sql.DB) {
 	if _, err := workspaces[1].Receipt(ctx, "same", "event"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A client may stall inside JSON decoding and never send the rest of its body.
+// Closing the workspace must also drain this request before releasing the lock.
+func TestCloseWhileRequestBodyStalled(t *testing.T) {
+	entered := make(chan struct{})
+	c := Config{Directory: t.TempDir(), HTTP: HTTP{Routes: Routes{CreateBots: true}, Authorize: func(r *http.Request) context.Context { close(entered); return r.Context() }}}
+	w := openWorkspace(t, c)
+	server := httptest.NewServer(w)
+	defer server.Close()
+	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = io.WriteString(conn, "POST /api/v1/agents HTTP/1.1\r\nHost: localhost\r\nContent-Length: 800\r\nContent-Type: application/json\r\n\r\n{"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing authorization")
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- w.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("shutdown waits for the sender")
+	}
+	openWorkspace(t, c)
 }

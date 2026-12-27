@@ -209,7 +209,9 @@ func (f *fixture) newService(bridge *modelbridge.Bridge) *Service {
 	if f.store.PostgresSchema() == "" {
 		return New(f.store, f.coreStore, bridge, f.hub)
 	}
-	return NewWithIndex(f.store, f.coreStore, bridge, f.hub, f.directory, Options{Services: FullServices()})
+	s := Assemble(f.store, f.coreStore, bridge, f.hub, f.directory, Options{Services: FullServices()})
+	s.StartWorkers()
+	return s
 }
 
 func textReply(text string) any {
