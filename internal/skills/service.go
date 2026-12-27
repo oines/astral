@@ -72,17 +72,17 @@ var embeddedBundle = sync.OnceValues(func() (bundle struct {
 	return bundle, nil
 })
 
-func New(store *persistence.Store) (*Service, error) {
+func New(store *persistence.Store, directory string) (*Service, error) {
 	bundle, err := embeddedBundle()
 	if err != nil {
 		return nil, fmt.Errorf("build embedded skills: %w", err)
 	}
-	root := filepath.Join(store.Directory, "skills")
+	root := filepath.Join(directory, "skills")
 	snapshotDir := filepath.Join(root, "snapshots")
 	if err = os.MkdirAll(snapshotDir, 0700); err != nil {
 		return nil, err
 	}
-	for _, dir := range []string{snapshotDir, root, store.Directory} {
+	for _, dir := range []string{snapshotDir, root, directory} {
 		if err = syncDirectory(dir); err != nil {
 			return nil, err
 		}

@@ -97,7 +97,7 @@ func TestDeletedAgentCannotRebuildRecallAfterRestart(t *testing.T) {
 			if err := f.recall.Close(); err != nil {
 				t.Fatal(err)
 			}
-			f.recall = New(f.store, f.core)
+			f.recall = New(f.store, f.core, f.store.Directory)
 			// Retaining the source Session/Core here makes any accidental lazy
 			// rebuild observable even if a Host cleanup was interrupted.
 			if _, err := f.recall.Search(f.ctx, "agent", SearchRequest{Query: "needle"}); !domain.IsMissing(err) {

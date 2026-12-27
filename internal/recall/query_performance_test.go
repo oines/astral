@@ -39,7 +39,7 @@ func BenchmarkRecallIndexedQueries(b *testing.B) {
 	}
 	b.Cleanup(func() { _ = store.Close() })
 	history := indexedBenchmarkHistory{states: map[string]core.RuntimeState{}}
-	service := New(store, history)
+	service := New(store, history, store.Directory)
 	b.Cleanup(func() { _ = service.Close() })
 	const agentID, firstSession = "bench", "session-000"
 	const sessionCount, recordsPerSession = 200, 500
@@ -259,7 +259,7 @@ func BenchmarkRecallMixedCorpus(b *testing.B) {
 		}
 	}
 
-	service := New(store, history)
+	service := New(store, history, store.Directory)
 	b.Cleanup(func() { _ = service.Close() })
 
 	// Measure one-shot cold backfill + disk footprint
@@ -363,7 +363,7 @@ func BenchmarkRecallProductionTopology(b *testing.B) {
 	}
 	b.Cleanup(func() { _ = store.Close() })
 	history := indexedBenchmarkHistory{states: map[string]core.RuntimeState{}}
-	service := New(store, history)
+	service := New(store, history, store.Directory)
 	b.Cleanup(func() { _ = service.Close() })
 
 	const (

@@ -37,6 +37,7 @@ type headKey struct {
 }
 
 type Service struct {
+	directory   string
 	store       *persistence.Store
 	core        core.Store
 	mu          sync.RWMutex
@@ -58,11 +59,11 @@ type Service struct {
 	bgWake    chan struct{}
 }
 
-func New(store *persistence.Store, history core.Store) *Service {
+func New(store *persistence.Store, history core.Store, directory string) *Service {
 	// Each staging job leases one connection. Keep extra connections available
 	// for concurrent indexed reads, snapshot writes and deletion during backfill.
 	return &Service{
-		store:        store,
+		directory: directory, store: store,
 		core:         history,
 		indexSlots:   make(chan struct{}, 4),
 		publishLock:  make(chan struct{}, 1),
@@ -234,7 +235,7 @@ func (s *Service) database(ctx context.Context) (*sql.DB, error) {
 	if s.db != nil {
 		return s.db, nil
 	}
-	path := filepath.Join(s.store.Directory, "recall.db")
+	path := filepath.Join(s.directory, "recall.db")
 	db, err := openRecallSQLite(path)
 	if err != nil {
 		return nil, err

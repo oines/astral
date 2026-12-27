@@ -124,10 +124,16 @@ type runtime struct {
 }
 
 func New(store *persistence.Store, coreStore core.Store, models *modelbridge.Bridge, hub *computers.Hub) *Service {
+	return NewWithIndex(store, coreStore, models, hub, store.Directory)
+}
+
+// NewWithIndex starts the session workers. The rebuildable index has a
+// workspace-local directory even when history lives in PostgreSQL.
+func NewWithIndex(store *persistence.Store, coreStore core.Store, models *modelbridge.Bridge, hub *computers.Hub, directory string) *Service {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{Store: store, CoreStore: coreStore, Models: models, Hub: hub,
 		Files: &filestream.Service{Store: store, Hub: hub}, Search: &search.Service{Store: store},
-		Recall:    recall.New(store, coreStore),
+		Recall:    recall.New(store, coreStore, directory),
 		RuntimeID: domain.ID("server"), wakeStartedAt: time.Now(), ctx: ctx, cancel: cancel, runtimes: map[string]*runtime{}, changes: make(chan string, 256), subagentWake: make(chan struct{}, 1),
 		modelFallbackProbes:  map[string]*modelFallbackProbe{},
 		modelFallbackUpdates: map[string]modelFallbackScheduleUpdate{}, modelFallbackWake: make(chan struct{}, 1)}

@@ -4,9 +4,11 @@ package platform
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
+
 	"os"
 	"path/filepath"
+
+	"github.com/oines/astral/internal/localdata"
 )
 
 func DefaultRoot() (string, error) {
@@ -52,27 +54,9 @@ func ReadJSON(path string, target any) error {
 	}
 	return json.Unmarshal(raw, target)
 }
-func Lock(path string) (*os.File, error) {
-	if err := privateDirectory(filepath.Dir(path)); err != nil {
-		return nil, err
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err = lockFile(file); err != nil {
-		file.Close()
-		return nil, fmt.Errorf("another Astral process already owns %s", path)
-	}
-	if err = file.Truncate(0); err == nil {
-		_, err = fmt.Fprintln(file, os.Getpid())
-	}
-	if err != nil {
-		file.Close()
-		return nil, err
-	}
-	return file, nil
-}
+func Lock(path string) (*os.File, error) { return localdata.Lock(path) }
+
+func ProtectPrivate(path string) error { return localdata.ProtectPrivate(path) }
 
 func privateDirectory(path string) error {
 	if err := os.MkdirAll(path, 0700); err != nil {

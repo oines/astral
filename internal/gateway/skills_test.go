@@ -24,7 +24,7 @@ func TestManagedSkillsPublishAndSyncAcrossComputers(t *testing.T) {
 		return testkit.Text("unused")
 	}, func(p *testkit.Platform) {
 		var err error
-		p.Hub.Skills, err = skills.New(p.Store)
+		p.Hub.Skills, err = skills.New(p.Store, p.Store.Directory)
 		if err != nil {
 			t.Fatal(err)
 		}

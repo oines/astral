@@ -18,21 +18,15 @@ import (
 
 	"github.com/oines/astral-core/store/sqlite"
 	"github.com/oines/astral/internal/auth"
-	"github.com/oines/astral/internal/channels"
 	"github.com/oines/astral/internal/computers"
 	"github.com/oines/astral/internal/datamigrate"
 	"github.com/oines/astral/internal/domain"
-	"github.com/oines/astral/internal/gateway"
-	"github.com/oines/astral/internal/harness"
 	"github.com/oines/astral/internal/httpapi"
 	"github.com/oines/astral/internal/httpcontract"
-	"github.com/oines/astral/internal/modelbridge"
-	"github.com/oines/astral/internal/modelusage"
 	"github.com/oines/astral/internal/persistence"
-	"github.com/oines/astral/internal/securetransport"
 	"github.com/oines/astral/internal/serverupdate"
-	"github.com/oines/astral/internal/skills"
 	"github.com/oines/astral/internal/storage"
+	"github.com/oines/astral/internal/workspace"
 )
 
 // The release build copies the shared Vite output into web/. A source checkout
@@ -71,12 +65,8 @@ type Running struct {
 	StartedAt time.Time `json:"started_at"`
 }
 type Server struct {
-	Config           Config
-	Store            *persistence.Store
-	CoreStore        *sqlite.Store
-	Hub              *computers.Hub
-	Harness          *harness.Service
-	Channels         *channels.Service
+	Config Config
+	workspace.Runtime
 	Owner            *httpapi.API
 	Storage          *storage.Service
 	Listener         net.Listener
@@ -198,24 +188,6 @@ func NewContext(ctx context.Context, config Config) (server *Server, err error) 
 	s.Config.PublicURLs = s.network.snapshot().PublicURLs.Value
 
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	identity, identityErr := securetransport.Load(filepath.Join(config.DataDirectory, "computer-identity"))
-	if identityErr != nil {
-		return nil, identityErr
-	}
-	s.Hub = computers.NewHub(s.Store)
-	s.Hub.Skills, err = skills.New(s.Store)
-	if err != nil {
-		return nil, err
-	}
-	s.Hub.ResolveConnectionIP = s.computerConnectionIP
-	s.Hub.SetIdentity(identity)
-	s.Hub.ContainerURL = func(r *http.Request, hostname string) string {
-		local, _ := os.Hostname()
-		if hostname != "" && local == hostname && loopbackRequest(r.RemoteAddr) {
-			return s.ContainerURL()
-		}
-		return ""
-	}
 	s.Auth, err = auth.New(s.Store, &auth.Config{DesktopToken: config.DesktopToken, OriginAllowed: s.ManagementOriginAllowed, RequestOrigin: s.RequestOrigin, SessionLifetime: config.SessionLifetime})
 	if err != nil {
 		return nil, err
@@ -233,25 +205,20 @@ func NewContext(ctx context.Context, config Config) (server *Server, err error) 
 	}
 	s.Config.InitialAdminPassword = ""
 
-	modelTransport := http.DefaultTransport.(*http.Transport).Clone()
-	modelTransport.MaxIdleConnsPerHost = 32
-	bridge := &modelbridge.Bridge{
-		Store: s.Store, Version: config.Version, HTTPClient: &http.Client{Transport: modelTransport},
-		ModelCatalog:  modelbridge.NewModelCatalog(filepath.Join(s.Store.Directory, "cache", "models.dev.json"), nil),
-		UsageRecorder: modelusage.Recorder{Store: s.Store},
-	}
-	s.Harness = harness.New(s.Store, s.CoreStore, bridge, s.Hub)
-	// Deletion recovery can remove IM accounts before any channel worker starts.
-	s.Channels = channels.New(s.Store, s.Harness)
-	if err = s.Harness.ResumeSessionDeletions(s.ctx); err != nil {
+	if err = s.Runtime.Prepare(ctx, config.DataDirectory, config.Version); err != nil {
 		return nil, err
+	}
+	s.Hub.ResolveConnectionIP = s.computerConnectionIP
+	s.Hub.ContainerURL = func(r *http.Request, hostname string) string {
+		local, _ := os.Hostname()
+		if hostname != "" && local == hostname && loopbackRequest(r.RemoteAddr) {
+			return s.ContainerURL()
+		}
+		return ""
 	}
 	if err = s.Harness.InitializeOnboarding(s.ctx); err != nil {
 		return nil, err
 	}
-	agentGateway := gateway.New(s.Harness, s.Channels)
-	s.Hub.Gateway = agentGateway.Handle
-	s.Hub.Wake = agentGateway.HandleWake
 	if config.DesktopUpdateURL != "" || config.DesktopUpdateToken != "" {
 		s.updates, err = serverupdate.NewDesktop(config.DesktopUpdateURL, config.DesktopUpdateToken)
 		if err != nil {
@@ -338,13 +305,9 @@ func (s *Server) Start() error {
 			s.mu.Unlock()
 		}
 	}
-	if err := s.Harness.Schedules.Start(s.ctx); err != nil {
+	if err := s.Runtime.StartAutomation(s.ctx); err != nil {
 		return err
 	}
-	if err := s.Harness.WakeEndpoints.Start(s.ctx); err != nil {
-		return err
-	}
-	s.Harness.Recall.StartBackground(s.ctx)
 	s.startUpdateChecks()
 	return nil
 }
@@ -378,15 +341,7 @@ func (s *Server) Close(ctx context.Context) error {
 	if s.control != nil {
 		all = append(all, s.control.Close(ctx))
 	}
-	if s.Channels != nil {
-		all = append(all, s.Channels.Close(ctx))
-	}
-	if s.Harness != nil {
-		all = append(all, s.Harness.Close(ctx))
-		if s.Harness.Models != nil && s.Harness.Models.HTTPClient != nil {
-			s.Harness.Models.HTTPClient.CloseIdleConnections()
-		}
-	}
+	all = append(all, s.Runtime.Stop(ctx))
 	s.mu.Lock()
 	local := s.local
 	s.mu.Unlock()
@@ -414,12 +369,7 @@ func (s *Server) Close(ctx context.Context) error {
 	case <-ctx.Done():
 		all = append(all, ctx.Err())
 	}
-	if s.CoreStore != nil {
-		all = append(all, s.CoreStore.Close())
-	}
-	if s.Store != nil {
-		all = append(all, s.Store.Close())
-	}
+	all = append(all, s.Runtime.CloseStores())
 	if s.upgrade != nil {
 		if errors.Join(all...) == nil {
 			all = append(all, s.upgrade.Rollback(ctx))
