@@ -11,17 +11,13 @@ import (
 	"time"
 
 	core "github.com/oines/astral-core"
+	"github.com/oines/astral/host/schema"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/messages"
 	"github.com/oines/astral/internal/persistence"
 )
 
-type InputRequest struct {
-	ID    string   `json:"id"`
-	Text  string   `json:"text"`
-	Files []string `json:"files,omitempty"`
-	Mode  string   `json:"mode,omitempty"`
-}
+type InputRequest schema.Input
 
 type PendingEdit struct {
 	Text *string `json:"text,omitempty"`
@@ -153,16 +149,7 @@ func (s *Service) MovePending(ctx context.Context, id, inputID, beforeID string)
 
 // InputReceipt is a presentation of Core's authoritative receipt. There is no
 // Host admission journal or history scan to reconstruct input state.
-type InputReceipt struct {
-	InputID    string    `json:"input_id"`
-	SessionID  string    `json:"session_id"`
-	Digest     string    `json:"digest"`
-	AcceptedAt time.Time `json:"accepted_at"`
-	EntryID    string    `json:"entry_id,omitempty"`
-	State      string    `json:"state"`
-	Error      string    `json:"error,omitempty"`
-	RunID      string    `json:"-"`
-}
+type InputReceipt schema.Receipt
 
 func digest(value any) string { sum := sha256.Sum256(encode(value)); return hex.EncodeToString(sum[:]) }
 func (r *runtime) receiptView(receipt core.InputReceipt) InputReceipt {

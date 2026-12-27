@@ -21,6 +21,7 @@ import (
 	"github.com/oines/astral/internal/computers"
 	"github.com/oines/astral/internal/datamigrate"
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/harness"
 	"github.com/oines/astral/internal/httpapi"
 	"github.com/oines/astral/internal/httpcontract"
 	"github.com/oines/astral/internal/persistence"
@@ -205,7 +206,7 @@ func NewContext(ctx context.Context, config Config) (server *Server, err error) 
 	}
 	s.Config.InitialAdminPassword = ""
 
-	if err = s.Runtime.Prepare(ctx, config.DataDirectory, config.Version); err != nil {
+	if err = s.Prepare(ctx, workspace.Options{Directory: config.DataDirectory, Version: config.Version, Harness: harness.Options{Services: harness.FullServices()}}); err != nil {
 		return nil, err
 	}
 	s.Hub.ResolveConnectionIP = s.computerConnectionIP
@@ -305,7 +306,7 @@ func (s *Server) Start() error {
 			s.mu.Unlock()
 		}
 	}
-	if err := s.Runtime.StartAutomation(s.ctx); err != nil {
+	if err := s.StartAutomation(s.ctx); err != nil {
 		return err
 	}
 	s.startUpdateChecks()
@@ -341,7 +342,7 @@ func (s *Server) Close(ctx context.Context) error {
 	if s.control != nil {
 		all = append(all, s.control.Close(ctx))
 	}
-	all = append(all, s.Runtime.Stop(ctx))
+	all = append(all, s.Stop(ctx))
 	s.mu.Lock()
 	local := s.local
 	s.mu.Unlock()
@@ -369,7 +370,7 @@ func (s *Server) Close(ctx context.Context) error {
 	case <-ctx.Done():
 		all = append(all, ctx.Err())
 	}
-	all = append(all, s.Runtime.CloseStores())
+	all = append(all, s.CloseStores())
 	if s.upgrade != nil {
 		if errors.Join(all...) == nil {
 			all = append(all, s.upgrade.Rollback(ctx))

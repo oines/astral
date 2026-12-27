@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"time"
 
-	core "github.com/oines/astral-core"
 	models "github.com/oines/astral-core/models"
 	"github.com/oines/astral-core/models/integration"
+	"github.com/oines/astral/host/schema"
 )
 
 func ID(prefix string) string {
@@ -21,34 +21,9 @@ func ID(prefix string) string {
 	return prefix + "_" + hex.EncodeToString(b[:])
 }
 
-type Meta struct {
-	ID        string    `json:"id"`
-	Revision  int64     `json:"revision"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
+type Meta = schema.Meta
 
-type Agent struct {
-	Meta
-	Name                     string                 `json:"name"`
-	Avatar                   string                 `json:"avatar,omitempty"`
-	Persona                  string                 `json:"persona,omitempty"`
-	DefaultModelID           string                 `json:"default_model_id,omitempty"`
-	DefaultReasoning         *core.ReasoningOptions `json:"default_reasoning,omitempty"`
-	ModelPriority            []core.ModelSelection  `json:"model_priority,omitempty"`
-	ModelAutoRestore         bool                   `json:"model_auto_restore"`
-	HandoffEnabled           bool                   `json:"handoff_enabled"`
-	IntelligentUIEnabled     bool                   `json:"intelligent_ui_enabled"`
-	ProbeModelID             string                 `json:"probe_model_id,omitempty"`
-	ProbeReasoning           *core.ReasoningOptions `json:"probe_reasoning,omitempty"`
-	ActivitySummaryMode      string                 `json:"activity_summary_mode,omitempty"`
-	ActivitySummaryModelID   string                 `json:"activity_summary_model_id,omitempty"`
-	ActivitySummaryReasoning *core.ReasoningOptions `json:"activity_summary_reasoning,omitempty"`
-	SearchProviderID         string                 `json:"search_provider_id,omitempty"`
-	AllowedComputers         []string               `json:"allowed_computers"`
-	DefaultComputerID        string                 `json:"default_computer_id,omitempty"`
-	Deletion                 bool                   `json:"deletion,omitempty"`
-}
+type Agent schema.Bot
 
 type Session struct {
 	Meta

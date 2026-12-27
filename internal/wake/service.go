@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -289,7 +288,7 @@ func (s *Service) Create(ctx context.Context, agentID string, input CreateInput)
 		if err := tx.Get(ctx, "agents", agentID, &a); err != nil {
 			return err
 		}
-		if !slices.Contains(a.AllowedComputers, computerID) {
+		if !a.AllowsComputer(computerID) {
 			return domain.Forbidden("the endpoint Computer is not allowed for this Bot")
 		}
 		var c domain.Computer
@@ -641,7 +640,7 @@ func (s *Service) Accept(ctx context.Context, computerID, id string, event Event
 		if err := persistence.CheckSessionAccess(ctx, session); err != nil {
 			return err
 		}
-		if !slices.Contains(a.AllowedComputers, computerID) {
+		if !a.AllowsComputer(computerID) {
 			return domain.Forbidden("Computer is no longer allowed for this Bot")
 		}
 		var c domain.Computer

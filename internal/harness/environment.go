@@ -55,7 +55,7 @@ func (s *Service) InitializeSession(ctx context.Context, id string) error {
 	if err = s.Store.Get(ctx, "sessions", id, &record); err != nil {
 		return err
 	}
-	if record.ComputerID != "" && record.CWD == "" {
+	if r.usesComputers() && record.ComputerID != "" && record.CWD == "" {
 		var computer domain.Computer
 		if err = s.Store.Get(ctx, "computers", record.ComputerID, &computer); err == nil && s.Hub.Status(computer).Online && !computer.Revoked {
 			if _, err = r.currentBinding(ctx); err != nil {
@@ -78,7 +78,10 @@ func (r *runtime) collectContext(ctx context.Context, boundary core.ContextBound
 	if err != nil {
 		return nil, err
 	}
-	environment, err := r.collectEnvironmentContext(ctx, boundary, zone)
+	var environment []core.Message
+	if r.usesComputers() {
+		environment, err = r.collectEnvironmentContext(ctx, boundary, zone)
+	}
 	if err != nil {
 		return nil, err
 	}

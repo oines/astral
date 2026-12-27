@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 
@@ -181,7 +180,7 @@ func checkSyncComputer(ctx context.Context, tx reader, computerID string) error 
 }
 
 func botMayUseComputer(agent domain.Agent, computerID string) bool {
-	return !agent.Deletion && slices.Contains(agent.AllowedComputers, computerID)
+	return !agent.Deletion && agent.AllowsComputer(computerID)
 }
 
 func (s *Service) Download(ctx context.Context, computerID string, sel Selector) (Version, io.ReadCloser, error) {

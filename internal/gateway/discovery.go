@@ -152,6 +152,13 @@ func (s capabilitySpec) summary() Capability {
 }
 
 func (s *Service) discoveryRoutes() {
+	enabled := make(map[string]bool)
+	for path, raw := range s.Contract.Paths {
+		for method := range raw.(map[string]any) {
+			enabled[capabilityFor(method, path)] = true
+		}
+	}
+
 	register[httpcontract.Empty, Capabilities](s, "GET", "/v1/capabilities", "agentCapabilities", func(_ *http.Request, _ httpcontract.Empty) (Capabilities, error) {
 		index := Capabilities{
 			Usage:          "Choose a capability and GET its read_url for instructions, examples and the matching OpenAPI schemas. Resolve relative URLs against local_api.base_url. Use JSON when the operation defines a body and replace example placeholders with actual discovered IDs.",
@@ -160,12 +167,18 @@ func (s *Service) discoveryRoutes() {
 			OpenAPIURL:     "/v1/openapi.json", Capabilities: []Capability{},
 		}
 		for _, capability := range capabilitySpecs {
+			if !enabled[capability.id] {
+				continue
+			}
 			index.Capabilities = append(index.Capabilities, capability.summary())
 		}
 		return index, nil
 	})
 	register[httpcontract.Empty, CapabilityDocument](s, "GET", "/v1/capabilities/{id}", "agentCapability", func(r *http.Request, _ httpcontract.Empty) (CapabilityDocument, error) {
 		for _, capability := range capabilitySpecs {
+			if !enabled[capability.id] {
+				continue
+			}
 			if capability.id == r.PathValue("id") {
 				notes := append([]string{commandAuthentication}, capability.notes...)
 				return CapabilityDocument{Capability: capability.summary(), Notes: notes, Examples: capability.examples, OpenAPI: s.capabilityOpenAPI(capability)}, nil

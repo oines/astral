@@ -2,7 +2,6 @@ package harness
 
 import (
 	"context"
-	"slices"
 
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/persistence"
@@ -98,7 +97,10 @@ func (s *Service) CompleteOnboarding(ctx context.Context, input OnboardingInput)
 		if err := tx.Get(ctx, "computers", input.ComputerID, &computer); err != nil {
 			return err
 		}
-		if computer.Revoked || !s.Hub.Status(computer).Online {
+		if err := computer.CheckAssignment(); err != nil {
+			return err
+		}
+		if !s.Hub.Status(computer).Online {
 			return domain.Conflict("the selected Computer must be connected to finish setup")
 		}
 		previous := agent
@@ -107,7 +109,7 @@ func (s *Service) CompleteOnboarding(ctx context.Context, input OnboardingInput)
 		if err := normalizeAgentModelPriority(&agent, previous); err != nil {
 			return err
 		}
-		if !slices.Contains(agent.AllowedComputers, computer.ID) {
+		if !agent.AllowsComputer(computer.ID) {
 			agent.AllowedComputers = append(agent.AllowedComputers, computer.ID)
 		}
 		if err := tx.Save(ctx, "agents", &agent.Meta, &agent); err != nil {

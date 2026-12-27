@@ -65,6 +65,9 @@ func (a *API) streamRoutes() {
 		{"/sessions/{id}/entries/{entry}/images/{index}", "historyImage", "application/octet-stream", a.historyImage, sessionPathID},
 		{"/files/{id}/content", "fileContent", "application/octet-stream", a.fileContent, sessionQueryID},
 	} {
+		if !a.hasComputers() && (spec.id == "fileContent" || spec.id == "sessionProcessOutput") {
+			continue
+		}
 		path := "/api/v1" + spec.path
 		op := httpcontract.Operation{Method: "GET", Path: path, ID: spec.id, Tag: "Streams", Auth: true, ContentType: spec.content, Query: []httpcontract.Parameter{{Name: "session_id"}, {Name: "download", Type: "boolean"}}}
 		switch spec.id {
@@ -108,15 +111,17 @@ func (a *API) streamRoutes() {
 		return page, nil
 	}, httpcontract.Parameter{Name: "cursor"}, httpcontract.Parameter{Name: "activity_cursor"}, httpcontract.Parameter{Name: "limit", Type: "integer"}, httpcontract.Parameter{Name: "trace", Type: "boolean"})
 
-	const attachmentPath = "/sessions/{id}/attachments"
-	upload := httpcontract.Operation{Method: "POST", Path: "/api/v1" + attachmentPath, ID: "uploadAttachment", Tag: "Files", Auth: true, Response: reflect.TypeFor[UploadedAttachment](),
-		Query: []httpcontract.Parameter{{Name: "name", Required: true}, {Name: "computer_id"}}}
-	a.Contract.Describe(upload)
-	a.mux.HandleFunc("POST "+upload.Path, a.upload)
-	a.Contract.Describe(a.botRawRoute(upload, a.upload, sessionPathID))
-	for _, path := range []string{upload.Path, BotAPIPrefix + attachmentPath} {
-		a.Contract.Paths[path].(map[string]any)["post"].(map[string]any)["requestBody"] = map[string]any{
-			"required": true, "content": map[string]any{"application/octet-stream": map[string]any{"schema": map[string]any{"type": "string", "format": "binary"}}},
+	if a.hasComputers() {
+		const attachmentPath = "/sessions/{id}/attachments"
+		upload := httpcontract.Operation{Method: "POST", Path: "/api/v1" + attachmentPath, ID: "uploadAttachment", Tag: "Files", Auth: true, Response: reflect.TypeFor[UploadedAttachment](),
+			Query: []httpcontract.Parameter{{Name: "name", Required: true}, {Name: "computer_id"}}}
+		a.Contract.Describe(upload)
+		a.mux.HandleFunc("POST "+upload.Path, a.upload)
+		a.Contract.Describe(a.botRawRoute(upload, a.upload, sessionPathID))
+		for _, path := range []string{upload.Path, BotAPIPrefix + attachmentPath} {
+			a.Contract.Paths[path].(map[string]any)["post"].(map[string]any)["requestBody"] = map[string]any{
+				"required": true, "content": map[string]any{"application/octet-stream": map[string]any{"schema": map[string]any{"type": "string", "format": "binary"}}},
+			}
 		}
 	}
 	// Event schemas are part of the contract even though EventSource has its own

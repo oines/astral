@@ -13,7 +13,7 @@ import (
 type Recorder struct{ Store *persistence.Store }
 
 func (r Recorder) Record(_ context.Context, u modelbridge.AuxiliaryUsage) error {
-	system := u.Purpose == modelbridge.PurposeModelVerification
+	system := u.Purpose == modelbridge.PurposeModelVerification || u.Purpose == modelbridge.PurposeDirect
 	if u.StartedAt.IsZero() || u.ProfileID == "" || u.ModelID == "" || u.ProviderID == "" || u.Purpose == "" ||
 		(u.SessionID == "") != system || (u.AgentID == "") != system {
 		return domain.Invalid("invalid auxiliary usage metadata")

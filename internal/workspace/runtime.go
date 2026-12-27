@@ -26,6 +26,7 @@ import (
 // Runtime owns its two store handles, never a caller's pool or HTTP server.
 // The owner serializes initialization and shutdown, including failed opens.
 type Runtime struct {
+	transport *http.Transport
 	Store     *persistence.Store
 	CoreStore interface {
 		core.Store
@@ -36,46 +37,76 @@ type Runtime struct {
 	Channels *channels.Service
 }
 
+type Options struct {
+	Directory     string
+	Version       string
+	Harness       harness.Options
+	ModelClient   *http.Client
+	SessionPrefix string
+}
+
 // Prepare restores durable operations before any channel can receive messages.
 // The local directory holds this workspace's identity, skills and indexes.
-func (w *Runtime) Prepare(ctx context.Context, directory, version string) error {
-	identity, err := securetransport.Load(filepath.Join(directory, "computer-identity"))
-	if err != nil {
-		return err
+func (w *Runtime) Prepare(ctx context.Context, opts Options) error {
+	directory := opts.Directory
+	var err error
+	if opts.Harness.Services.Computers {
+		identity, err := securetransport.Load(filepath.Join(directory, "computer-identity"))
+		if err != nil {
+			return err
+		}
+		w.Hub = computers.NewHub(w.Store)
+		w.Hub.SetIdentity(identity)
+		w.Hub.Skills, err = skills.New(w.Store, directory)
+		if err != nil {
+			return err
+		}
 	}
-	w.Hub = computers.NewHub(w.Store)
-	w.Hub.SetIdentity(identity)
-	w.Hub.Skills, err = skills.New(w.Store, directory)
-	if err != nil {
-		return err
+	client := opts.ModelClient
+	if client == nil {
+		if transport, ok := http.DefaultTransport.(*http.Transport); ok {
+			w.transport = transport.Clone()
+			w.transport.MaxIdleConnsPerHost = 32
+			client = &http.Client{Transport: w.transport}
+		} else {
+			client = &http.Client{}
+		}
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.MaxIdleConnsPerHost = 32
 	bridge := &modelbridge.Bridge{
-		Store: w.Store, Version: version, HTTPClient: &http.Client{Transport: transport},
-		ModelCatalog:  modelbridge.NewModelCatalog(filepath.Join(directory, "cache", "models.dev.json"), nil),
+		Store: w.Store, Version: opts.Version, HTTPClient: client, SessionPrefix: opts.SessionPrefix,
+		ModelCatalog:  modelbridge.NewModelCatalog(filepath.Join(directory, "cache", "models.dev.json"), opts.ModelClient),
 		UsageRecorder: modelusage.Recorder{Store: w.Store},
 	}
-	w.Harness = harness.NewWithIndex(w.Store, w.CoreStore, bridge, w.Hub, directory)
-	w.Channels = channels.New(w.Store, w.Harness)
+	w.Harness = harness.NewWithIndex(w.Store, w.CoreStore, bridge, w.Hub, directory, opts.Harness)
+	if opts.Harness.Services.Channels {
+		w.Channels = channels.New(w.Store, w.Harness)
+	}
 	if err = w.Harness.ResumeSessionDeletions(ctx); err != nil {
 		return err
 	}
-	gw := gateway.New(w.Harness, w.Channels)
-	w.Hub.Gateway = gw.Handle
-	w.Hub.Wake = gw.HandleWake
+	if w.Hub != nil {
+		gw := gateway.New(w.Harness, w.Channels)
+		w.Hub.Gateway = gw.Handle
+		if opts.Harness.Services.Automation {
+			w.Hub.Wake = gw.HandleWake
+		}
+	}
 	return nil
 }
 
 // StartAutomation runs after channel recovery and any managed local connection.
 func (w *Runtime) StartAutomation(ctx context.Context) error {
-	if err := w.Harness.Schedules.Start(ctx); err != nil {
-		return err
+	if w.Harness.Services().Automation {
+		if err := w.Harness.Schedules.Start(ctx); err != nil {
+			return err
+		}
+		if err := w.Harness.WakeEndpoints.Start(ctx); err != nil {
+			return err
+		}
 	}
-	if err := w.Harness.WakeEndpoints.Start(ctx); err != nil {
-		return err
+	if w.Harness.Services().Recall {
+		w.Harness.Recall.StartBackground(ctx)
 	}
-	w.Harness.Recall.StartBackground(ctx)
 	return nil
 }
 
@@ -87,7 +118,9 @@ func (w *Runtime) Stop(ctx context.Context) error {
 	}
 	if w.Harness != nil {
 		err = errors.Join(err, w.Harness.Close(ctx))
-		w.Harness.Models.HTTPClient.CloseIdleConnections()
+		if w.transport != nil {
+			w.transport.CloseIdleConnections()
+		}
 	}
 	return err
 }

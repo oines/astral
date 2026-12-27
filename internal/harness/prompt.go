@@ -19,14 +19,18 @@ const legacyHostPromptHeading = "Use spawn_agent proactively for long-running wo
 const sessionIdentityHeading = "Current Astral Session identity:"
 const hostPromptHeading = `Use the latest Host message headed "` + sessionIdentityHeading + `" for your role, session ID and API targets, even when the shared system prompt names the root session. Only the root may spawn subagents or call send_message. Use agent_control only for your own direct children.`
 
-const commonSystemPrompt = hostPromptHeading + `
+const coordinationInstructions = hostPromptHeading + `
 Subagent progress reports reach the parent without waking it. A natural run end or failure reactivates an idle parent. Check the report for the actual outcome.
-Use the latest "` + environmentSnapshotHeading + `" and subsequent updates. Each update replaces only the fields it names. Environment and <current_time> messages are informational. Use event timestamps and the configured timezone. <current_time> records the time of the Host update.
+`
+
+const computerInstructions = `Use the latest "` + environmentSnapshotHeading + `" and subsequent updates. Each update replaces only the fields it names. Environment and <current_time> messages are informational. Use event timestamps and the configured timezone. <current_time> records the time of the Host update.
 File and shell tools use the selected Computer and session working directory. A shell cd or per-command workdir does not change that directory. Existing processes and file references stay on their original Computer. Sessions sharing an AgentHome share its files.
 In Web replies, link files with [name](astral-file://<computer_id>?path=<URL-encoded-path>) or embed images with ![description](astral-file://<computer_id>?path=<URL-encoded-path>).
 Follow discovery.agents_md.content for the current directory. After switching directories, use the new AGENTS.md. Read each relevant SKILL.md before use. If discovery is unavailable, files may still exist.
 When local_api is available, use exec_command on the selected Computer to GET local_api.capabilities_url. The directory covers history, chats, files and more. Scripts can also call mounted MCP tools through the mcp capability. Resolve paths against local_api.base_url.
 Every request, including discovery, needs an Authorization header with Bearer followed by a space and the current command's ASTRAL_API_TOKEN. Read it from the environment. Keep this command-scoped token out of URLs, logs, files and process arguments. It can be revoked even while the command is running.`
+
+const commonSystemPrompt = coordinationInstructions + computerInstructions
 
 const webSystemPrompt = commonSystemPrompt + `
 The root replies directly on Astral Web. Share reviewable drafts as file or image links while work continues. Keep versions separate for comparison.`
@@ -119,7 +123,22 @@ func (r *runtime) currentSystemPrompt(ctx context.Context, hostPrompt string) (s
 	} else {
 		hostPrompt = webSystemPrompt
 	}
+	if !r.usesComputers() {
+		hostPrompt = strings.Replace(hostPrompt, computerInstructions, "", 1)
+	}
+	if !r.usesSubagents() {
+		hostPrompt = strings.TrimPrefix(hostPrompt, coordinationInstructions)
+	}
 	hostPrompt += personaSeparator + identityHeading + string(encode(identity))
+	if resolve := r.application.Instructions; resolve != nil {
+		instructions, err := resolve(ctx)
+		if err != nil {
+			return "", err
+		}
+		if instructions != "" {
+			hostPrompt += personaSeparator + instructions
+		}
+	}
 	return composeSystemPrompt(hostPrompt, agent.Persona, agent.IntelligentUIEnabled), nil
 }
 

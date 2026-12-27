@@ -38,7 +38,9 @@ func (a *API) botResourceRoutes() {
 	botRoute[httpcontract.Empty, []modelbridge.AvailableModel](a, "GET", "/models", "listModels", "Models", func(r *http.Request, _ httpcontract.Empty) ([]modelbridge.AvailableModel, error) {
 		return a.Config.Harness.Models.AvailableProfiles(r.Context())
 	})
-	botRoute[httpcontract.Empty, []domain.ComputerStatus](a, "GET", "/computers", "listComputers", "Computers", a.botComputers)
+	if a.hasComputers() {
+		botRoute[httpcontract.Empty, []domain.ComputerStatus](a, "GET", "/computers", "listComputers", "Computers", a.botComputers)
+	}
 }
 
 func (a *API) currentBot(r *http.Request) (domain.Agent, error) {
@@ -97,7 +99,7 @@ func (a *API) updateBotSelf(r *http.Request, input BotSelfPatch) (BotSelf, error
 	if input.DefaultComputerID != nil {
 		bot.DefaultComputerID = *input.DefaultComputerID
 	}
-	if err := a.Config.Harness.SaveAgent(r.Context(), &bot); err != nil {
+	if err := a.Config.Harness.UpdateAgent(r.Context(), &bot); err != nil {
 		return BotSelf{}, err
 	}
 	return botSelfView(bot), nil

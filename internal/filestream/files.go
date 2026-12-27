@@ -118,6 +118,9 @@ func (s *Service) Upload(ctx context.Context, b domain.ExecutionBinding, name st
 	return ref, err
 }
 func (s *Service) Get(ctx context.Context, agentID, raw string) (domain.FileRef, error) {
+	if s.Hub == nil {
+		return domain.FileRef{}, domain.Offline("Computers disabled")
+	}
 	computerID, id, err := Parse(raw)
 	if err != nil {
 		return domain.FileRef{}, err

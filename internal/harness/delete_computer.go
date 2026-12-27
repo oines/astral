@@ -87,7 +87,7 @@ func (s *Service) DeleteComputer(ctx context.Context, id string, revision int64)
 			if err := json.Unmarshal(item.Data, &agent); err != nil {
 				return err
 			}
-			if !slices.Contains(agent.AllowedComputers, id) && agent.DefaultComputerID != id {
+			if !agent.AllowsComputer(id) && agent.DefaultComputerID != id {
 				continue
 			}
 			agent.AllowedComputers = slices.DeleteFunc(agent.AllowedComputers, func(value string) bool { return value == id })

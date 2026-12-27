@@ -13,6 +13,7 @@ import (
 	core "github.com/oines/astral-core"
 
 	"github.com/oines/astral-core/standardtools"
+	"github.com/oines/astral/host/schema"
 	"github.com/oines/astral/internal/computers"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/filestream"
@@ -26,7 +27,17 @@ import (
 	"github.com/oines/astral/internal/wake"
 )
 
+type Options struct {
+	Services         schema.Services
+	ConfigureSession schema.ConfigureSession
+}
+
+func FullServices() schema.Services {
+	return schema.Services{Computers: true, Channels: true, Search: true, Subagents: true, Automation: true, Recall: true}
+}
+
 type Service struct {
+	options                 Options
 	Store                   *persistence.Store
 	CoreStore               core.Store
 	Models                  *modelbridge.Bridge
@@ -79,6 +90,8 @@ type Service struct {
 }
 
 type runtime struct {
+	application              schema.SessionConfig
+	applicationTools         []core.Tool
 	service                  *Service
 	id                       string
 	agentID                  string
@@ -124,14 +137,14 @@ type runtime struct {
 }
 
 func New(store *persistence.Store, coreStore core.Store, models *modelbridge.Bridge, hub *computers.Hub) *Service {
-	return NewWithIndex(store, coreStore, models, hub, store.Directory)
+	return NewWithIndex(store, coreStore, models, hub, store.Directory, Options{Services: FullServices()})
 }
 
 // NewWithIndex starts the session workers. The rebuildable index has a
 // workspace-local directory even when history lives in PostgreSQL.
-func NewWithIndex(store *persistence.Store, coreStore core.Store, models *modelbridge.Bridge, hub *computers.Hub, directory string) *Service {
+func NewWithIndex(store *persistence.Store, coreStore core.Store, models *modelbridge.Bridge, hub *computers.Hub, directory string, opts Options) *Service {
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{Store: store, CoreStore: coreStore, Models: models, Hub: hub,
+	s := &Service{options: opts, Store: store, CoreStore: coreStore, Models: models, Hub: hub,
 		Files: &filestream.Service{Store: store, Hub: hub}, Search: &search.Service{Store: store},
 		Recall:    recall.New(store, coreStore, directory),
 		RuntimeID: domain.ID("server"), wakeStartedAt: time.Now(), ctx: ctx, cancel: cancel, runtimes: map[string]*runtime{}, changes: make(chan string, 256), subagentWake: make(chan struct{}, 1),
@@ -140,8 +153,8 @@ func NewWithIndex(store *persistence.Store, coreStore core.Store, models *modelb
 	s.Timezone = timezone.New(store)
 	s.Schedules = schedule.New(store, s.deliverSchedule, s.scheduleAccepted, func() { s.notify("") }, s.Timezone)
 	s.WakeEndpoints = wake.New(store, s.deliverWake, func() { s.notify("") })
-	s.WakeEndpoints.SetComputerURLResolver(hub.ComputerEventURL)
 	if hub != nil {
+		s.WakeEndpoints.SetComputerURLResolver(hub.ComputerEventURL)
 		hub.OnTemporaryConnected = s.handleTemporaryComputerConnected
 		hub.CleanupTemporary = s.cleanupTemporaryComputerAsync
 	}
@@ -150,7 +163,9 @@ func NewWithIndex(store *persistence.Store, coreStore core.Store, models *modelb
 	s.startModelFallbackWorker()
 	s.reaperDone = make(chan struct{})
 	go s.reapIdleRuntimes()
-	s.RecoverTemporaryComputers(ctx)
+	if hub != nil {
+		s.RecoverTemporaryComputers(ctx)
+	}
 	return s
 }
 func (s *Service) Changes() <-chan string { return s.changes }
@@ -278,9 +293,23 @@ func (r *runtime) initialize(ctx context.Context) (err error) {
 	if agent.Deletion {
 		return domain.Missing("Bot", agent.ID)
 	}
-	r.tools, err = standardtools.New(&trackedBackend{runtime: r, backend: &computers.Backend{Hub: s.Hub}})
-	if err != nil {
-		return err
+	if configure := s.options.ConfigureSession; configure != nil {
+		r.application, err = configure(ctx, schema.SessionScope{BotID: agent.ID, SessionID: r.id, RootSessionID: r.prefixRootID})
+		if err != nil {
+			return err
+		}
+		if r.application.CollectContext != nil && r.application.CollectContextReadOnly != nil {
+			return domain.Invalid("configure only one context collector")
+		}
+		if r.applicationTools, err = r.resolveTools(ctx); err != nil {
+			return err
+		}
+	}
+	if r.usesComputers() {
+		r.tools, err = standardtools.New(&trackedBackend{runtime: r, backend: &computers.Backend{Hub: s.Hub}})
+		if err != nil {
+			return err
+		}
 	}
 	defer func() {
 		if err != nil {
@@ -289,7 +318,9 @@ func (r *runtime) initialize(ctx context.Context) (err error) {
 			if r.core.Load() != nil {
 				_ = r.closeCore(cleanup)
 			}
-			_ = r.tools.Close(cleanup)
+			if r.tools != nil {
+				_ = r.tools.Close(cleanup)
+			}
 		}
 	}()
 	config := r.coreConfig(prefix)
@@ -388,9 +419,14 @@ func (r *runtime) coreConfig(record domain.Session) core.Config {
 	config := core.Config{
 		Store: r.sessionCoreStore(), ResolveModel: r.resolveModel, RestoreModel: r.restoreModel, EstimateTokensReadOnly: modelbridge.EstimateTokens,
 		SystemPrompt: systemPromptFor(record), Tools: r.hostTools(), ToolSession: r.bindToolSession,
-		Compaction: core.CompactionPolicy{SystemPrompt: r.compactionPrompt, ResolveHandoff: r.resolveHandoff, ToolBatchOverflowNotice: toolBatchOverflowNotice}, CollectContextReadOnly: r.collectContext,
+		Compaction: core.CompactionPolicy{SystemPrompt: r.compactionPrompt, ResolveHandoff: r.resolveHandoff, ToolBatchOverflowNotice: toolBatchOverflowNotice}, BeforeToolCall: r.application.BeforeToolCall, AfterToolCall: r.application.AfterToolCall,
 		MaxContextBytes: 64 << 20, MaxParallelTools: 114514,
 		Retry: core.RetryPolicy{MaxAttempts: 5},
+	}
+	if r.application.CollectContext != nil {
+		config.CollectContext = r.collectRequestContext
+	} else {
+		config.CollectContextReadOnly = r.collectRequestContext
 	}
 	if r.subagent != nil {
 		config.Selection = r.subagent.Configuration.Selection
@@ -432,6 +468,9 @@ func (r *runtime) currentBinding(ctx context.Context) (domain.ExecutionBinding, 
 	}
 	if record.ComputerID == "" {
 		return domain.ExecutionBinding{}, domain.Conflict("select a Computer before using execution tools")
+	}
+	if !r.usesComputers() {
+		return domain.ExecutionBinding{}, domain.Offline("Computers disabled")
 	}
 	b, err := r.service.Hub.Bind(ctx, r.agentID, r.id, record.ComputerID, record.CWD)
 	if err == nil {
@@ -492,6 +531,9 @@ func (s *Service) createSession(ctx context.Context, agentID, title, id, source 
 	}
 	record := domain.Session{Meta: domain.Meta{ID: id}, AgentID: agentID, Title: strings.TrimSpace(title), TitleSource: domain.TitleManual, Source: source,
 		ComputerID: agent.DefaultComputerID, Private: private}
+	if s.Hub == nil {
+		record.ComputerID = ""
+	}
 	if cwd != "" && record.ComputerID != "" {
 		var computer domain.Computer
 		if err := s.Store.Get(ctx, "computers", record.ComputerID, &computer); err != nil {

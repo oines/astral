@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +14,27 @@ import (
 )
 
 func (s *Service) SaveAgent(ctx context.Context, agent *domain.Agent) error {
+	if agent.Revision == 0 {
+		return s.CreateAgent(ctx, agent)
+	}
+	return s.UpdateAgent(ctx, agent)
+}
+
+func (s *Service) CreateAgent(ctx context.Context, agent *domain.Agent) error {
+	if agent.Revision != 0 {
+		return domain.Invalid("a new Bot cannot have a revision")
+	}
+	return s.saveAgent(ctx, agent)
+}
+
+func (s *Service) UpdateAgent(ctx context.Context, agent *domain.Agent) error {
+	if agent.ID == "" || agent.Revision <= 0 {
+		return domain.Invalid("updating a Bot requires its ID and positive revision")
+	}
+	return s.saveAgent(ctx, agent)
+}
+
+func (s *Service) saveAgent(ctx context.Context, agent *domain.Agent) error {
 	if agent.Deletion {
 		return domain.Invalid("Bot deletion is managed by the delete operation")
 	}
@@ -29,7 +49,7 @@ func (s *Service) SaveAgent(ctx context.Context, agent *domain.Agent) error {
 	if strings.TrimSpace(agent.Name) == "" {
 		return domain.Invalid("Agent name is required")
 	}
-	if agent.DefaultComputerID != "" && !slices.Contains(agent.AllowedComputers, agent.DefaultComputerID) {
+	if agent.DefaultComputerID != "" && !agent.AllowsComputer(agent.DefaultComputerID) {
 		return domain.Invalid("default Computer must be allowed for this Agent")
 	}
 	var previous domain.Agent
@@ -50,16 +70,7 @@ func (s *Service) SaveAgent(ctx context.Context, agent *domain.Agent) error {
 			return domain.Invalid("duplicate allowed Computer")
 		}
 		seen[id] = true
-		var c domain.Computer
-		if err := s.Store.Get(ctx, "computers", id, &c); err != nil {
-			return err
-		}
-		if c.Revoked {
-			return domain.Invalid("a revoked Computer cannot be assigned")
-		}
-		if c.Temporary {
-			return domain.Invalid("a temporary Computer belongs only to its Session")
-		}
+
 	}
 	if agent.ID == "" {
 		agent.ID = domain.ID("agent")
@@ -90,11 +101,8 @@ func (s *Service) SaveAgent(ctx context.Context, agent *domain.Agent) error {
 			if err := tx.Get(ctx, "computers", id, &computer); err != nil {
 				return err
 			}
-			if computer.Revoked {
-				return domain.Invalid("a revoked Computer cannot be assigned")
-			}
-			if computer.Temporary {
-				return domain.Invalid("a temporary Computer belongs only to its Session")
+			if err := computer.CheckAssignment(); err != nil {
+				return err
 			}
 		}
 		return tx.Save(ctx, "agents", &agent.Meta, agent)
@@ -131,6 +139,9 @@ func (r *runtime) syncBusinessConfig(ctx context.Context) error {
 		}
 	}
 	if err := r.syncBindingConfig(ctx, record); err != nil {
+		return err
+	}
+	if err := r.syncApplicationTools(ctx, record); err != nil {
 		return err
 	}
 	if err := r.syncMCPConfig(ctx, record); err != nil {
@@ -227,6 +238,9 @@ func (s *Service) SelectComputer(ctx context.Context, id, computerID, cwd string
 func (r *runtime) selectComputer(ctx context.Context, id, cwd string) (domain.ExecutionBinding, error) {
 	if err := r.requireRunnable(ctx); err != nil {
 		return domain.ExecutionBinding{}, err
+	}
+	if !r.usesComputers() {
+		return domain.ExecutionBinding{}, domain.Offline("Computers disabled")
 	}
 	r.environmentMu.Lock()
 	defer r.environmentMu.Unlock()

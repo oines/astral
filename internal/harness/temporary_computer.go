@@ -163,6 +163,9 @@ func (s *Service) CleanupSessionTemporaryComputers(ctx context.Context, rootSess
 }
 
 func (s *Service) cleanupTemporaryComputers(ctx context.Context, owned func(domain.Computer) bool) error {
+	if s.Hub == nil {
+		return nil
+	}
 	items, err := s.Store.List(ctx, "computers")
 	if err != nil {
 		return err
