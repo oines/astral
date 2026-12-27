@@ -33,7 +33,7 @@ vi.mock('@astral/sdk', async importOriginal => ({
   useLocalComputer: fixture.useLocalComputer,
 }))
 vi.mock('@astral/sdk/colada', () => ({ listComputersQuery: () => ({}) }))
-vi.mock('@pinia/colada', () => ({ useQuery: () => ({ data: ref(fixture.computers), refetch: async () => {} }) }))
+vi.mock('@pinia/colada', () => ({ useQueryCache: () => ({}), useQuery: () => ({ data: ref(fixture.computers), refetch: async () => {} }) }))
 vi.mock('../../stores/app', () => ({ useAppStore: () => ({ refresh: async () => {} }) }))
 vi.mock('../../composables/useClipboard', () => ({ useClipboard: () => ({ copied: ref(false) }) }))
 vi.mock('../../composables/useContainerRuntimeCheck', () => ({ useContainerRuntimeCheck: () => ({ check: async () => {} }) }))

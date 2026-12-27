@@ -29,7 +29,7 @@ const { sdk } = connectionConfig
 const nav = useAstralNavigation()
 const storageKeyFor = useStorageKey()
 const route = useRoute()
-const { features } = useAstralHost()
+const { features, settings } = useAstralHost()
 const showSchedules = computed(() => (features.schedules || features.wakeEndpoints) && route.path === nav.schedules)
 const router = useRouter()
 const app = useAppStore()
@@ -221,20 +221,20 @@ watch(id, value => {
                 {{ activeAgent ? t('setupMissingModel', { name: activeAgent.name }) : t('setupNoBots') }}
               </p><div class="row wrap">
                 <RouterLink
-                  v-if="!app.availableModels.length"
+                  v-if="!app.availableModels.length && settings.includes('models')"
                   :to="nav.settings('models')"
                   class="button button-primary"
                 >
                   {{ t('setupModels') }}<ArrowRight />
                 </RouterLink><RouterLink
-                  v-if="activeAgent"
+                  v-if="activeAgent && settings.includes('agents')"
                   :to="{ path: nav.settings('agents'), query: { agent: activeAgent.id } }"
                   class="button"
                   :class="app.availableModels.length ? 'button-primary' : 'button-secondary'"
                 >
                   {{ t('setupBotSettings') }}
                 </RouterLink><RouterLink
-                  v-else
+                  v-else-if="settings.includes('agents')"
                   :to="nav.settings('agents')"
                   class="button button-secondary"
                 >

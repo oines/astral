@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralHost } from '../host'
 import { useAstralConnection } from '../connection'
 import { computed, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -8,6 +9,7 @@ import { fileToolTarget, imageDimensions, toolResultImages } from '../lib/tool-p
 import { quoteTarget } from '../lib/file-quote'
 import { useImagePreviewStore } from '../stores/image-preview'
 const connectionConfig = useAstralConnection()
+const { features } = useAstralHost()
 
 const props = defineProps<{ entry: Entry; sessionID: string }>()
 const { t } = useI18n()
@@ -19,7 +21,7 @@ function open(index: number) {
   const tool = props.entry.tool?.invocation.call.name
   const source = tool === 'read' || tool === 'read_file' ? fileToolTarget(props.entry) : undefined
   // The viewer keeps its frozen image. Only the draft gets the bound path.
-  const quote = source && target?.canQuote(props.sessionID)
+  const quote = features.files && source && target?.canQuote(props.sessionID)
     ? { target, sessionID: props.sessionID, file: { computer_id: source.computerID, path: source.path } }
     : undefined
   preview.show(images.value.map(image => ({ src: image.src, downloadUrl: image.src, name: name.value, quote })), index)

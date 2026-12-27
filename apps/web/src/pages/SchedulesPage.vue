@@ -12,7 +12,7 @@ import { repeatCron, repeatFields, scheduleInput, type RepeatKind, type Schedule
 import { formatDateTime, wallDateTime, wallTimeInstant } from '../lib/timezone'
 import WakeEndpointsPanel from '../components/WakeEndpointsPanel.vue'
 import { useAutomationEditorLink } from '../composables/useAutomationEditorLink'
-const { features } = useAstralHost()
+const { features, settings } = useAstralHost()
 const nav = useAstralNavigation()
 
 const app = useAppStore()
@@ -242,7 +242,7 @@ async function remove(task: Schedule) {
                 required
               >
               <RouterLink
-                v-if="!app.timezoneCompatible"
+                v-if="!app.timezoneCompatible && settings.includes('general')"
                 :to="nav.settings('general')"
                 class="settings-inline-link"
               >

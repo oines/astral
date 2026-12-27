@@ -49,10 +49,6 @@ async function build() {
       await cp(path.join(root, 'spec/openapi/astral.json'), path.join(directory, 'openapi.json'))
     } else {
       await cp(path.join(types, 'apps/web/src'), path.join(directory, 'types'), { recursive: true })
-      // The viewer is bundled, so its public structural type travels with it.
-      await cp(path.join(types, 'packages/ui/src/image-viewer-types.d.ts'), path.join(directory, 'types/image-viewer-types.d.ts'))
-      const preview = path.join(directory, 'types/stores/image-preview.d.ts')
-      await writeFile(preview, (await readFile(preview, 'utf8')).replace("'@astral/ui'", "'../image-viewer-types'"))
       await buildNotices(root, path.join(directory, 'THIRD_PARTY_NOTICES.txt'))
     }
     run('npm', ['pack', '--silent', '--ignore-scripts', '--pack-destination', output], { cwd: directory })

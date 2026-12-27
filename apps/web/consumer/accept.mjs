@@ -12,6 +12,7 @@ function fixture() {
   const bots = new Map()
   const writes = []
   const reads = []
+  const unchanged = []
   const streams = new Map()
   const official = { enabled: false, authenticated: true }
   const unexpected = []
@@ -21,7 +22,7 @@ function fixture() {
   bots.set('green', { ...agent, name: 'Green Bot' })
   bots.set('official', { ...agent, name: 'Official Bot' })
   function middleware(req, res, next) {
-    const { pathname } = new URL(req.url, 'http://localhost')
+    const { pathname, searchParams } = new URL(req.url, 'http://localhost')
     const match = official.enabled && /^\/(api|auth)\//.test(pathname) ? [pathname, 'official', pathname]
       : /^\/workspace\/(red|blue|green)(\/.*)/.exec(pathname)
     if (!match) {
@@ -55,12 +56,23 @@ function fixture() {
         bots.delete(workspace)
         return json({ ok: true })
       }
+      if (path === '/api/v1/computers/enrollments' && workspace === 'green') {
+        let raw = ''
+        req.on('data', chunk => { raw += chunk })
+        req.on('end', () => {
+          const { server_url: address } = JSON.parse(raw)
+          if (address !== 'https://desktop.example/workspace/green') unexpected.push(address)
+          json({ token: 'test', command: 'connect green', enrollment: { id: 'one', state: 'waiting', expires_at: '2030-12-01T00:00:00Z' } })
+        })
+        return
+      }
       unexpected.push(pathname)
       res.writeHead(405).end()
       return
     }
     reads.push(pathname)
-    if (path.endsWith('/files/directory')) unexpected.push(pathname)
+    if (path.endsWith('/files/directory') || path === '/api/v1/computers/host' || path.startsWith('/api/v1/storage')) unexpected.push(pathname)
+    if (path === '/api/v1/bootstrap' && searchParams.get('compact') !== 'true') unexpected.push(req.url)
     if (path.startsWith('/api/v1/files/')) {
       if (workspace !== 'red') unexpected.push(pathname)
       res.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>')
@@ -82,11 +94,22 @@ function fixture() {
     const agents = bots.has(workspace) ? [bots.get(workspace)] : []
     const sessions = agents.length ? [view] : []
     if (path === '/api/v1/bootstrap') return json({
-      agents, sessions, models: [model], computers: [], preferences: { language: 'en' },
-      timezone: { name: 'UTC', browser_compatible: true }, onboarding: { completed: true },
+      agents, sessions: [], models: [model], computers: [], preferences: { language: 'en', theme: 'light', running_input: 'follow_up' },
+      public_url: 'https://desktop.example/workspace/' + workspace,
+      timezone: { name: 'UTC', browser_compatible: true }, onboarding: { completed: workspace !== 'green' },
     })
     if (path === '/api/v1/agents') return json(agents)
-    if (path === '/api/v1/sessions') return json(sessions)
+    if (path === '/api/v1/sessions' || path === '/api/v1/computers') {
+      const tag = '"' + workspace + ':' + path + ':' + sessions.length + '"'
+      res.setHeader('ETag', tag)
+      const previous = req.headers['if-none-match']
+      if (previous && !previous.startsWith('"' + workspace + ':')) unexpected.push(previous)
+      if (previous === tag) {
+        unchanged.push(pathname)
+        return res.writeHead(304).end()
+      }
+      return json(path === '/api/v1/sessions' ? sessions : [])
+    }
     if (path === '/api/v1/schedules/events') return stream('schedules', [])
     if (path === '/api/v1/wake-endpoints/events') return stream('wake-endpoints', [])
     if (path === '/api/v1/sessions/shared/events') {
@@ -107,7 +130,7 @@ function fixture() {
     if (path.startsWith('/api/v1/auth') || path.startsWith('/auth')) unexpected.push(pathname)
     return json([])
   }
-  return { middleware, unexpected, writes, reads, streams, official }
+  return { middleware, unexpected, writes, reads, streams, official, unchanged }
 }
 
 async function waitFor(check) {
@@ -150,6 +173,10 @@ export async function verifyBrowser(cwd) {
     await waitFor(() => host.reads.includes('/workspace/red/api/v1/files/report/content'))
     await page.keyboard.press('Escape')
     await composer.fill('private draft')
+    await page.clock.fastForward(5100)
+    await waitFor(() => host.unchanged.includes('/workspace/red/api/v1/computers') && host.unchanged.includes('/workspace/red/api/v1/sessions'))
+    assert.equal(await composer.inputValue(), 'private draft')
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark')
     await page.selectOption('#workspace', 'blue')
     await page.getByText('blue transcript', { exact: true }).first().waitFor()
     const chart = page.getByRole('button', { name: 'Chart', exact: true }).first()
@@ -164,7 +191,9 @@ export async function verifyBrowser(cwd) {
     await waitFor(() => blueReads() > 0)
     const before = blueReads()
     await page.clock.fastForward(5100)
-    await waitFor(() => blueReads() > before)
+    await waitFor(() => blueReads() > before && host.unchanged.includes('/workspace/blue/api/v1/sessions'))
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'light')
+    await page.locator('.session-link').first().waitFor()
     await page.selectOption('#workspace', 'green')
     await page.getByText('green transcript', { exact: true }).first().waitFor()
     await waitFor(() => host.streams.has('/workspace/green/api/v1/wake-endpoints/events'))
@@ -190,8 +219,21 @@ export async function verifyBrowser(cwd) {
     await dialog.locator('input[required]').fill('Another Bot')
     await dialog.getByRole('button', { name: 'Create Bot' }).click()
     await page.waitForURL(base + '/manage/agents?agent=bot')
+    await page.goto(base + '/manage/models')
+    const modes = page.locator('input[name="running-input"]')
+    await modes.first().waitFor()
+    assert.equal(await modes.last().isChecked(), true)
+    await modes.first().check()
+    assert.equal(await page.locator('a[href="/manage/models"], a[href="/manage/usage"], a[href="/manage/storage"], a[href="/manage/security"]').count(), 0)
     await page.goto(base + '/manage/computers')
     await page.getByRole('heading', { name: 'Managed computers' }).waitFor()
+    await page.selectOption('#workspace', 'green')
+    await page.getByRole('button', { name: 'Add Computer' }).first().click()
+    const address = page.locator('[role=dialog] input[type=url]').first()
+    assert.equal(await address.inputValue(), 'https://desktop.example/workspace/green')
+    assert.equal(await page.locator('.computer-option').count(), 0)
+    await page.getByRole('button', { name: 'Generate connection command' }).click()
+    await page.locator('pre.connection-command').filter({ hasText: 'connect green' }).waitFor()
     host.official.enabled = true
     await page.goto(base + '/sessions/shared?standalone')
     await page.getByText('official transcript', { exact: true }).first().waitFor()
@@ -206,6 +248,7 @@ export async function verifyBrowser(cwd) {
       ['POST', '/workspace/red/product/bots'],
       ['DELETE', '/workspace/red/product/bots/bot'],
       ['POST', '/workspace/red/product/bots'],
+      ['POST', '/workspace/green/api/v1/computers/enrollments'],
     ])
     assert.deepEqual(host.unexpected, [])
     console.log('Verified optional features, session, host onboarding, Bot operations, computer panel, SSE recovery, workspace replacement and standalone auth.')

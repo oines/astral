@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { useAstralConnection } from '../../connection'
+import { useAstralHost } from '../../host'
 import { useAstralNavigation } from '../../navigation'
 import { computed, ref } from 'vue'
-import { useQuery, useQueryCache } from '@pinia/colada'
-import { listComputersQuery, listComputersQueryKey } from '@astral/sdk/colada'
+import { useQueryCache } from '@pinia/colada'
+import { useComputerDirectory } from '../../composables/useDirectory'
+import { listComputersQueryKey } from '@astral/sdk/colada'
 import { deleteComputer, disconnectTemporaryComputer, revokeComputer, listComputers, updateComputer, type AstralInternalDomainOwnerComputerStatus as OwnerComputerStatus } from '@astral/sdk'
 import { Button, Modal, SettingsSection, SettingsRow } from '@astral/ui'
 import { ArrowLeft, ChevronRight, Monitor, Plus, Server, Search, Terminal } from '@astral/icons'
@@ -25,12 +27,13 @@ import ComputerMaintenance from './ComputerMaintenance.vue'
 import ComputerAPIAccessRow from './ComputerAPIAccessRow.vue'
 const { sdk } = useAstralConnection()
 const nav = useAstralNavigation()
+const { settings } = useAstralHost()
 const { t, locale } = useI18n()
 const app = useAppStore()
 const wakeEndpoints = useWakeEndpointStore()
 const action = useAction()
 const saves = useSettingsSave()
-const list = useQuery(listComputersQuery(sdk))
+const list = useComputerDirectory()
 const cache = useQueryCache()
 const search = ref('')
 const permanentComputers = computed(() => (list.data.value || []).filter(c => !c.temporary))
@@ -109,7 +112,7 @@ async function remove() {
     await app.refresh().catch(() => undefined)
   })
 }
-function openAssignment() { assign.value = true }
+function openAssignment() { assign.value = settings.includes('agents') }
 const assigned = computed(() => app.agents.filter(a => a.allowed_computers.includes(selectedID.value)))
 </script>
 <template>
@@ -298,7 +301,10 @@ const assigned = computed(() => app.agents.filter(a => a.allowed_computers.inclu
         v-if="!selected.revoked"
         :computer="selected"
       />
-      <SettingsSection :title="t('computerAccess')">
+      <SettingsSection
+        v-if="settings.includes('agents')"
+        :title="t('computerAccess')"
+      >
         <template #actions>
           <Button
             size="small"

@@ -15,7 +15,7 @@ import SessionAutomations from './SessionAutomations.vue'
 import { useSessionTitles } from '../composables/useSessionTitles'
 import { indexSessionAutomations, sidebarGroups, visibleSidebarSessions } from '../lib/sidebar-groups'
 import { activeSessionTreeIDs } from '../lib/session-tree-activity'
-const { features } = useAstralHost()
+const { features, settings } = useAstralHost()
 const nav = useAstralNavigation()
 const app = useAppStore()
 const { titles, typing } = useSessionTitles(() => app.data ? app.sessions : undefined)
@@ -115,8 +115,14 @@ async function presentation(session: Session, patch: { title?: string; pinned?: 
             </MenuItemIndicator>
           </MenuRadioItem>
         </MenuRadioGroup>
-        <hr class="separator sidebar-agent-separator">
-        <MenuItem as-child>
+        <hr
+          v-if="settings.includes('agents')"
+          class="separator sidebar-agent-separator"
+        >
+        <MenuItem
+          v-if="settings.includes('agents')"
+          as-child
+        >
           <RouterLink
             class="menu-item"
             :to="{ path: nav.settings('agents'), query: { agent: app.activeAgentID } }"
@@ -226,7 +232,8 @@ async function presentation(session: Session, patch: { title?: string; pinned?: 
       {{ actionError }}
     </p>
     <RouterLink
-      :to="nav.settings('general')"
+      v-if="settings[0]"
+      :to="nav.settings(settings[0])"
       class="sidebar-settings"
     >
       <Settings2 />{{ t('settings') }}<span class="version">v{{ app.data?.version }}</span>

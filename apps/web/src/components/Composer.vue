@@ -30,7 +30,7 @@ const nav = useAstralNavigation()
 const props = defineProps<{ view: SessionView; live: boolean; allowModelReselect?: boolean }>()
 const showConnection = useDelayedPending(() => !props.live)
 const emit = defineEmits<{ compact: []; started: [id: string] }>()
-const { features } = useAstralHost()
+const { features, settings } = useAstralHost()
 const app = useAppStore()
 const images = useImagePreviewStore()
 const surface = useSurfaceStore()
@@ -51,7 +51,7 @@ const textarea = ref<HTMLTextAreaElement>()
 const mode = ref(app.data?.preferences.running_input || 'follow_up')
 type Pending = SessionView['pending'][number]
 function fileName(file: FileRef) { return file.display_name.trim() || filePathName(file.path).trim() || t('workspaceFile') }
-function inlineImage(file: FileRef) { return features.files && features.inlineFileImages && file.media_type.startsWith('image/') }
+function inlineImage(file: FileRef) { return features.attachments && features.inlineFileImages && file.media_type.startsWith('image/') }
 const pendingRows = computed(() => view.value.pending?.map(pending => {
   const { display_text, files } = pending.metadata
   const label = display_text.trim() || files?.map(fileName).join(locale.value === 'zh' ? '、' : ', ')
@@ -102,12 +102,12 @@ const temporaryDialogOpen = ref(false)
 const disconnectingID = ref('')
 
 function canQuote(sessionID: string) {
-  return features.files && !!sessionID && sessionID === draftKey && props.view.id === sessionID && isRootSession.value &&
+  return (features.attachments || features.files) && !!sessionID && sessionID === draftKey && props.view.id === sessionID && isRootSession.value &&
     !view.value.archived && !busy.value && !uploading.value && !queueBusy.value && !editing.value
 }
 function quoteFile(sessionID: string, file: PreviewFile) {
   if (!canQuote(sessionID)) return
-  if (file.id && file.agent_id !== view.value.agent_id) return
+  if (file.id ? !features.attachments || file.agent_id !== view.value.agent_id : !features.files) return
   if (file.id && (file.version || !file.media_type.startsWith('image/'))) {
     const uri = `astral-file://${file.computer_id}/${file.id}`
     if (!files.value.some(item => item.uri === uri)) files.value.push({ file, uri })
@@ -273,19 +273,19 @@ async function uploadFiles(selected: globalThis.File[]) {
 }
 function paste(event: ClipboardEvent) {
   const selected = Array.from(event.clipboardData?.files ?? [])
-  if (!features.files || !selected.length || editing.value) return
+  if (!features.attachments || !selected.length || editing.value) return
   event.preventDefault()
   void uploadFiles(selected)
 }
 function dragFiles(event: DragEvent) {
-  if (!features.files || !event.dataTransfer?.types.includes('Files') || editing.value) return
+  if (!features.attachments || !event.dataTransfer?.types.includes('Files') || editing.value) return
   event.preventDefault()
   event.dataTransfer.dropEffect = 'copy'
   fileDrag.value = true
 }
 function dropFiles(event: DragEvent) {
   fileDrag.value = false
-  if (!features.files || !event.dataTransfer?.files.length || editing.value) return
+  if (!features.attachments || !event.dataTransfer?.files.length || editing.value) return
   event.preventDefault()
   void uploadFiles(Array.from(event.dataTransfer.files))
 }
@@ -554,7 +554,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                 v-else
                 type="button"
                 class="attachment-preview-file"
-                :disabled="!features.files"
+                :disabled="!features.attachments"
                 @click="previewAttachment(file)"
               ><File /><span>{{ fileName(file) }}</span></button>
               <button
@@ -572,7 +572,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
           </div>
           <div class="composer-input-row">
             <input
-              v-if="features.files"
+              v-if="features.attachments"
               ref="pick"
               type="file"
               hidden
@@ -588,8 +588,8 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                 <button
                   type="button"
                   class="composer-add"
-                  :aria-label="t(features.files ? 'attach' : 'common.more')"
-                  :title="t(features.files ? 'attach' : 'common.more')"
+                  :aria-label="t(features.attachments ? 'attach' : 'common.more')"
+                  :title="t(features.attachments ? 'attach' : 'common.more')"
                 >
                   <Plus />
                 </button>
@@ -605,7 +605,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                 />
                 <template v-else>
                   <button
-                    v-if="features.files"
+                    v-if="features.attachments"
                     type="button"
                     class="menu-item"
                     :disabled="!view.computer_id || uploading || busy || Boolean(editing)"
@@ -769,7 +769,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                   <Terminal />{{ t('temporaryComputer.action') }}
                 </button>
                 <RouterLink
-                  v-if="features.computers"
+                  v-if="features.computers && settings.includes('agents')"
                   class="menu-item"
                   :to="{ path: nav.settings('agents'), query: { agent: view.agent_id, tab: 'computers' } }"
                   @click="close()"

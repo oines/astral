@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n'
 import { File } from '@astral/icons'
 import { quoteTarget } from '../lib/file-quote'
 import { markdownSource } from '../lib/markdown'
+import { canOpenFile } from '../lib/computer-file'
 import { liveImage } from '../lib/reply-image'
 import { useImagePreviewStore } from '../stores/image-preview'
 const connectionConfig = useAstralConnection()
@@ -20,10 +21,11 @@ const { t } = useI18n()
 const media = useTemplateRef<HTMLImageElement | SVGImageElement>('media')
 const failed = shallowRef<ReturnType<typeof liveImage>>()
 const isFile = computed(() => props.src.startsWith('astral-file:'))
-const resolved = computed(() => context?.value.assistantReply && (features.files || !isFile.value)
+const allowed = computed(() => !isFile.value || canOpenFile(props.src, features))
+const resolved = computed(() => context?.value.assistantReply && allowed.value
   ? liveImage(props.src, context.value.sessionID, window.location.origin, connectionConfig.resource, connectionConfig.url('/')) : undefined)
 const image = computed(() => failed.value === resolved.value ? undefined : resolved.value)
-const fileChip = computed(() => isFile.value && (!features.files || !features.inlineFileImages))
+const fileChip = computed(() => isFile.value && (!allowed.value || !features.inlineFileImages))
 const label = computed(() => image.value || fileChip.value ? props.alt || t('imagePreviewTitle') : [props.alt, t('imageLoadFailed')].filter(Boolean).join(' · '))
 const geometry = computed(() => {
   const attrs: Record<string, string | number> = {}

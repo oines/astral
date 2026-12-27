@@ -28,7 +28,12 @@ const router = useRouter()
 const unsubscribeSettings = window.astralDesktop?.onSettings?.(() => { void router.push(nav.settings('general')) })
 onBeforeUnmount(() => unsubscribeSettings?.())
 const inSettings = computed(() => nav.inSettings(route.path))
-const showInitialLoading = useDelayedPending(() => app.authorized && !app.data && !app.query.error)
+const showOnboarding = computed(() => {
+  if (!app.data || inSettings.value) return false
+  if (host.onboarding) return host.onboarding({ ...app.data, sessions: app.sessions, computers: app.computers })
+  return !host.identity && host.features.computers && app.data.onboarding?.completed === false
+})
+const showInitialLoading = useDelayedPending(() => app.authorized && (!app.data || app.initialPending) && !app.initialError)
 watch(() => route.path, path => {
   if (!nav.inSettings(path)) app.lastChatPath = path
 }, { immediate: true })
@@ -62,12 +67,12 @@ watch(() => app.data?.preferences.language, language => {
   >
     <LoginPage v-if="!host.identity" />
   </slot>
-  <template v-else-if="app.data">
+  <template v-else-if="app.data && !app.initialPending">
     <slot
-      v-if="!inSettings && (host.onboarding ? host.onboarding(app.data) : host.features.computers && app.data.onboarding?.completed === false)"
+      v-if="showOnboarding && (!host.identity || $slots.onboarding)"
       name="onboarding"
     >
-      <OnboardingPage />
+      <OnboardingPage v-if="!host.identity" />
     </slot>
     <slot v-else>
       <RouterView v-slot="{ Component }">
@@ -78,21 +83,21 @@ watch(() => app.data?.preferences.language, language => {
     </slot>
   </template>
   <ChatPageSkeleton
-    v-else-if="showInitialLoading && !inSettings && !app.query.error"
+    v-else-if="showInitialLoading && !inSettings && !app.initialError"
     :sidebar="app.sidebar"
     :welcome="!route.params.id"
   />
   <div
-    v-else-if="app.query.error || showInitialLoading"
+    v-else-if="app.initialError || showInitialLoading"
     class="login-screen"
   >
     <div class="stack">
       <AstralLogo lockup />
       <p
-        v-if="app.query.error"
+        v-if="app.initialError"
         class="error-box"
       >
-        {{ errorText(app.query.error) }}
+        {{ errorText(app.initialError) }}
       </p>
       <p
         v-else
@@ -101,7 +106,7 @@ watch(() => app.data?.preferences.language, language => {
         {{ t('connecting') }}
       </p>
       <Button
-        v-if="app.query.error"
+        v-if="app.initialError"
         @click="app.refresh"
       >
         {{ t('retry') }}

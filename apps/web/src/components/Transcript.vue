@@ -107,10 +107,10 @@ function openFile(file: FileRef) {
 function openImage(entry: Entry, index: number) {
   imagePreview.show(attachments(entry).images.map(image => ({
     src: connectionConfig.resource(imageURL(props.sessionID, entry.id, image.index)),
-    originalSrc: features.files && image.file ? connectionConfig.resource(fileURL(image.file.id, props.sessionID)) : undefined,
-    downloadUrl: features.files && image.file ? connectionConfig.resource(fileURL(image.file.id, props.sessionID, true)) : connectionConfig.resource(imageURL(props.sessionID, entry.id, image.index)),
+    originalSrc: features.attachments && image.file ? connectionConfig.resource(fileURL(image.file.id, props.sessionID)) : undefined,
+    downloadUrl: features.attachments && image.file ? connectionConfig.resource(fileURL(image.file.id, props.sessionID, true)) : connectionConfig.resource(imageURL(props.sessionID, entry.id, image.index)),
     name: image.file?.display_name || t('imagePreviewTitle'),
-    quote: features.files && target && !props.readonly && image.file ? { target, sessionID: props.sessionID, file: image.file } : undefined,
+    quote: features.attachments && target && !props.readonly && image.file ? { target, sessionID: props.sessionID, file: image.file } : undefined,
   })), index)
 }
 function senderInfo(entry: Entry) {
@@ -287,7 +287,7 @@ function externalTime(entry: Entry) { return formatTimestamp.value(externalMessa
                 :key="file.id"
                 type="button"
                 class="file-chip"
-                :disabled="!features.files"
+                :disabled="!features.attachments"
                 :title="file.display_name"
                 @click="openFile(file)"
               >

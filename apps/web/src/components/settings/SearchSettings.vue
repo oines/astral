@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useAstralConnection } from '../../connection'
+import { useAstralHost } from '../../host'
 import { useAstralNavigation } from '../../navigation'
 import { computed, ref, watch } from 'vue'
 import { useQuery } from '@pinia/colada'
@@ -16,6 +17,7 @@ import { useAppStore } from '../../stores/app'
 import ResourceDelete from './ResourceDelete.vue'
 const { sdk } = useAstralConnection()
 const nav = useAstralNavigation()
+const { settings } = useAstralHost()
 
 type Provider = AstralInternalDomainSearchProvider & { config: Record<string, string> }
 type Draft = { provider: Provider; credentials: Record<string, string>; baseline: string }
@@ -341,7 +343,10 @@ async function remove() {
             ><strong>{{ item.title }}</strong><p class="muted">{{ item.summary }}</p></a>
           </div>
         </SettingsSection>
-        <SettingsSection :title="t('searchInAgents')">
+        <SettingsSection
+          v-if="settings.includes('agents')"
+          :title="t('searchInAgents')"
+        >
           <RouterLink
             v-for="agent in assigned"
             :key="agent.id"

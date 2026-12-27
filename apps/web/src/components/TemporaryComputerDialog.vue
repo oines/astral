@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralHost } from '../host'
 import { useAstralConnection } from '../connection'
 import { computed, ref, useId, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
@@ -15,7 +16,8 @@ import { useAction } from '../composables/useAction'
 import EnrollmentCommand from './EnrollmentCommand.vue'
 import { useAppStore } from '../stores/app'
 import DownloadSourceRow from './settings/DownloadSourceRow.vue'
-const { sdk } = useAstralConnection()
+const { sdk, url } = useAstralConnection()
+const { identity } = useAstralHost()
 
 const props = defineProps<{
   sessionId: string
@@ -40,10 +42,10 @@ const enrollmentResult = ref<AstralInternalComputersEnrollmentResult>()
 const computerID = ref('')
 
 const serverAddresses = computed(() => computerServerAddresses(
-  app.data?.network.addresses || [],
+  app.data?.network?.addresses || [],
   window.location.origin,
   Boolean(window.astralDesktop),
-  t('networkBrowserAddress'),
+  t('networkBrowserAddress'), identity ? app.data?.public_url || url('/') : undefined,
 ))
 
 const connected = computed(() => app.computers.find(c => c.id === computerID.value && c.online && !c.revoked))
@@ -72,7 +74,7 @@ const expiresLabel = computed(() => {
 
 function defaultPlatform(): 'shell' | 'powershell' {
   if (typeof navigator !== 'undefined' && /windows/i.test(navigator.userAgent)) return 'powershell'
-  return app.data?.host.os === 'windows' ? 'powershell' : 'shell'
+  return app.data?.host?.os === 'windows' ? 'powershell' : 'shell'
 }
 
 let generation = 0
@@ -82,7 +84,7 @@ function reset() {
   ttlHours.value = 4
   commandPlatform.value = defaultPlatform()
   useDirectBinary.value = false
-  serverAddress.value = serverAddresses.value[0]?.url || app.data?.network.public_urls.value[0] || ''
+  serverAddress.value = serverAddresses.value[0]?.url || app.data?.network?.public_urls?.value?.[0] || ''
   enrollment.value = undefined
   enrollmentResult.value = undefined
   computerID.value = ''

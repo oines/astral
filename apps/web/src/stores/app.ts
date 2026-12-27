@@ -1,10 +1,11 @@
 import { useAstralConnection } from '../connection'
 import { useAstralNavigation } from '../navigation'
-import { useAstralHost, useStorageKey } from '../host'
+import { useAstralHost, useStorageKey, type PersonalPreferences } from '../host'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import { useQuery, useQueryCache } from '@pinia/colada'
-import { bootstrapQuery, bootstrapQueryKey, listComputersQuery, listSessionsQuery, listSessionsQueryKey } from '@astral/sdk/colada'
+import { useComputerDirectory, useSessionDirectory } from '../composables/useDirectory'
+import { bootstrapQuery, bootstrapQueryKey, listSessionsQueryKey } from '@astral/sdk/colada'
 import { getNetworkSettings, getPreferences, saveNetworkSettings, savePreferences, updateSession } from '@astral/sdk'
 import { useIntervalFn, usePreferredDark } from '@vueuse/core'
 import { forgetSettings } from '../composables/useSettingsSave'
@@ -21,12 +22,16 @@ import { sessionWithMetadata } from '../lib/session-presentation'
 import { timezoneSupported } from '../lib/timezone'
 import { createSessionCatalog } from '../lib/session-removal'
 
+function personalFields({ theme, language, running_input }: PersonalPreferences): PersonalPreferences {
+  return { theme, language, running_input }
+}
+
 export const useAppStore = defineStore('app', () => {
   const connectionConfig = useAstralConnection()
   const { sdk } = connectionConfig
   const nav = useAstralNavigation()
   const storageKeyFor = useStorageKey()
-  const { features } = useAstralHost()
+  const { features, personalPreferences } = useAstralHost()
   const scheduleAPI = useScheduleAPI()
   const auth = useAuthStore()
   const manualCopyText = useManualCopyText()
@@ -39,11 +44,25 @@ export const useAppStore = defineStore('app', () => {
   const lastChatPath = ref(nav.home)
   const drafts = ref<Record<string, { text: string; files: Array<{ uri: string; file: FileRef }>; attempt?: AstralInternalHarnessInputRequest; session?: SessionView; selection?: Partial<SessionView> }>>({})
   const selectingModelIDs = ref(new Set<string>())
-  const query = useQuery({ ...bootstrapQuery(sdk), enabled: () => authorized.value, staleTime: 15_000 })
-  const sessionQuery = useQuery({ ...listSessionsQuery(sdk), enabled: () => authorized.value, staleTime: 5000 })
-  const computerQuery = features.computers || features.selectComputer ? useQuery({ ...listComputersQuery(sdk), enabled: () => authorized.value, staleTime: 5000 }) : undefined
+  const overview = bootstrapQuery({ ...sdk, query: { compact: true } })
+  const query = useQuery({
+    ...overview, key: bootstrapQueryKey(sdk), enabled: () => authorized.value, staleTime: 15_000,
+    async query(context) {
+      if (!personalPreferences) return overview.query(context)
+      const [value, personal] = await Promise.all([overview.query(context), personalPreferences.read()])
+      return { ...value, preferences: { ...value.preferences, ...personalFields(personal) } }
+    },
+  })
+  const sessionQuery = useSessionDirectory(() => authorized.value)
+  const computerQuery = features.computers || features.selectComputer ? useComputerDirectory(() => authorized.value) : undefined
   const cache = useQueryCache()
   const data = computed(() => query.data.value)
+  // A compact bootstrap has no directory fallback. Do not flash an empty
+  // workspace before its first complete lists arrive.
+  const initialPending = computed(() => (!sessionQuery.data.value && !data.value?.sessions.length) ||
+    (!!computerQuery && !computerQuery.data.value && !data.value?.computers.length))
+  const initialError = computed(() => query.error.value || (!sessionQuery.data.value && sessionQuery.error.value) ||
+    (computerQuery && !computerQuery.data.value && computerQuery.error.value))
   const timezone = computed(() => data.value?.timezone.name || 'UTC')
   const timezoneCompatible = computed(() => !!data.value?.timezone.browser_compatible && timezoneSupported(timezone.value))
   const displayTimezone = computed(() => data.value?.timezone.browser_compatible === false ? '__astral_unknown_server_timezone__' : timezone.value)
@@ -198,11 +217,27 @@ export const useAppStore = defineStore('app', () => {
     await query.refetch()
     await refreshSchedules().catch(() => undefined)
   }
+  async function readPreferences() {
+    const value = await query.refetch(true)
+    if (!value.data) throw value.error
+    return value.data.preferences
+  }
   async function preferences(patch: Partial<NonNullable<typeof data.value>['preferences']>) {
     if (!data.value) return
+    if (personalPreferences && ('theme' in patch || 'language' in patch || 'running_input' in patch)) {
+      if (Object.keys(patch).some(key => !['theme', 'language', 'running_input'].includes(key))) {
+        throw new Error('Save personal and workspace preferences separately.')
+      }
+      const saved = await personalPreferences.update(patch)
+      if (data.value) cache.setQueryData(bootstrapQueryKey(sdk), { ...data.value, preferences: { ...data.value.preferences, ...personalFields(saved) } })
+      return
+    }
     const current = await request(getPreferences(sdk))
     const saved = await request(savePreferences({ ...sdk, body: { ...current, ...patch } }))
-    if (data.value) cache.setQueryData(bootstrapQueryKey(sdk), { ...data.value, preferences: saved })
+    if (data.value) {
+      const preferences = personalPreferences ? { ...saved, ...personalFields(data.value.preferences) } : saved
+      cache.setQueryData(bootstrapQueryKey(sdk), { ...data.value, preferences })
+    }
     if (window.astralDesktop) {
       try { await window.astralDesktop.preferences({ keepRunning: saved.keep_running, loginStart: saved.login_start }) }
       catch (error) {
@@ -255,7 +290,7 @@ export const useAppStore = defineStore('app', () => {
   }
   async function refreshSessions() { await sessionQuery.refetch() }
   const statuses = computed(() => Object.fromEntries((sessionQuery.data.value ?? []).filter(session => !deletedSessions.value.has(session.id)).map(s => [s.id, sessionWithMetadata(s, sessionViews.value[s.id])])))
-  return { authorized, lastChatPath, drafts, selectingModelIDs, data, timezone, timezoneCompatible, displayTimezone, agents, activeAgentID, computers, models, availableModels, sessions, sessionViews, deletedSessions, statuses, sidebar, dark, query, refresh, refreshSessions, preferences, refreshNetwork, networkSettings, presentation, forgetSession, forgetAgent, schedules, schedulesReady, schedulesError, refreshSchedules, saveSchedule, deleteSchedule, wakeEndpoints }
+  return { authorized, initialPending, initialError, readPreferences, lastChatPath, drafts, selectingModelIDs, data, timezone, timezoneCompatible, displayTimezone, agents, activeAgentID, computers, models, availableModels, sessions, sessionViews, deletedSessions, statuses, sidebar, dark, query, refresh, refreshSessions, preferences, refreshNetwork, networkSettings, presentation, forgetSession, forgetAgent, schedules, schedulesReady, schedulesError, refreshSchedules, saveSchedule, deleteSchedule, wakeEndpoints }
 })
 
 if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useAppStore, import.meta.hot))

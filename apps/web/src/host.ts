@@ -10,13 +10,24 @@ export interface HostIdentity {
 
 const defaults = {
   schedules: true, wakeEndpoints: true, computers: true, selectComputer: true,
-  files: true, inlineFileImages: true, diagnostics: true,
+  files: true, attachments: true, inlineFileImages: true, diagnostics: true,
   channels: true, search: true, botTokens: true, acpTokens: true,
 }
 
+const sections = ['general', 'appearance', 'models', 'usage', 'search', 'computers', 'agents', 'storage', 'security', 'advanced'] as const
+export type SettingsSectionID = typeof sections[number]
+export type PersonalPreferences = Pick<BootstrapResponse['preferences'], 'theme' | 'language' | 'running_input'>
+
 export interface AstralHost {
-  /** Built-in views and their subscriptions. Files and session selection follow computers unless explicitly set. */
+  /** Files and selection default to computers. Stored attachments default to files. */
   features?: Partial<typeof defaults>
+  /** Limit settings navigation and deep links without affecting runtime functionality. */
+  settings?: readonly SettingsSectionID[]
+  /** Scoped to the current identity. Timezone is always a workspace setting. */
+  personalPreferences?: {
+    read(): Promise<PersonalPreferences>
+    update(patch: Partial<PersonalPreferences>): Promise<PersonalPreferences>
+  }
   identity?: HostIdentity
   onUnauthorized?: () => void
   onboarding?: (workspace: BootstrapResponse) => boolean
@@ -30,7 +41,14 @@ export function resolveHost(host: AstralHost) {
   const features = { ...defaults, ...host.features }
   features.selectComputer = host.features?.selectComputer ?? features.computers
   features.files = host.features?.files ?? features.computers
-  return { ...host, features }
+  features.attachments = host.features?.attachments ?? features.files
+  const settings = sections.filter(section => {
+    if (host.settings && !host.settings.includes(section)) return false
+    if (section === 'storage' || section === 'security') return !host.identity
+    if (section === 'computers' || section === 'search') return features[section]
+    return true
+  })
+  return { ...host, features, settings }
 }
 
 export const hostKey: InjectionKey<ReturnType<typeof resolveHost>> = Symbol('Astral host')

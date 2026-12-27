@@ -289,6 +289,7 @@ function preventDeleteDismiss(event: Event) { if (action.busy.value) event.preve
           </SettingsRow>
           <div class="settings-group-footer">
             <RouterLink
+              v-if="host.settings.includes('models')"
               :to="nav.settings('models')"
               class="settings-inline-link"
             >
@@ -312,6 +313,7 @@ function preventDeleteDismiss(event: Event) { if (action.busy.value) event.preve
           </SettingsRow>
           <div class="settings-group-footer">
             <RouterLink
+              v-if="host.settings.includes('search')"
               :to="nav.settings('search')"
               class="settings-inline-link"
             >
@@ -386,7 +388,7 @@ function preventDeleteDismiss(event: Event) { if (action.busy.value) event.preve
             :saving="t('grantingAccess')"
           />
         </SettingsSection>
-        <SettingsSection>
+        <SettingsSection v-if="host.settings.includes('computers')">
           <SettingsRow
             :label="t('manageComputerConnections')"
           >

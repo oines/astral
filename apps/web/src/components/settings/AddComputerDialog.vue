@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { useAstralConnection } from '../../connection'
-import { useStorageKey } from '../../host'
+import { useAstralHost, useStorageKey } from '../../host'
 import { computed, ref, useId, watch } from 'vue'
-import { useQuery } from '@pinia/colada'
+import { useComputerDirectory } from '../../composables/useDirectory'
 import { useIntervalFn } from '@vueuse/core'
-import { listComputersQuery } from '@astral/sdk/colada'
 import { createLocalContainer, enrollComputer, getComputerOperation, getEnrollment, useLocalComputer, type AstralInternalDomainProvisioning, type AstralInternalHttpapiEnrollmentStatus, type AstralInternalComputersEnrollmentResult } from '@astral/sdk'
 import { Button, Modal, SettingsRow, SettingsSection } from '@astral/ui'
 import { ArrowLeft, Check, ChevronRight, Monitor, Server, Terminal } from '@astral/icons'
@@ -22,7 +21,8 @@ import DownloadSourceRow from './DownloadSourceRow.vue'
 import EnrollmentCommand from '../EnrollmentCommand.vue'
 import { randomID } from '../../lib/browser'
 import { applyDownloadSource, useDownloadSource } from '../../lib/download-source'
-const { sdk } = useAstralConnection()
+const { sdk, url } = useAstralConnection()
+const { identity, settings } = useAstralHost()
 const storageKeyFor = useStorageKey()
 defineProps<{ confirmLabel?: string }>()
 const adding = defineModel<boolean>('open', { default: false })
@@ -31,7 +31,7 @@ const { t } = useI18n()
 const app = useAppStore()
 const containerRuntime = useContainerRuntimeCheck(() => app.data?.host)
 const action = useAction()
-const list = useQuery(listComputersQuery(sdk))
+const list = useComputerDirectory()
 const mode = ref<'choose' | 'local' | 'container' | 'remote'>('choose')
 const localAPIEnabled = ref(true)
 const containerAPIEnabled = ref(true)
@@ -50,7 +50,10 @@ const containerIntent = ref<{ id: string; computer_api_disabled: boolean }>()
 const serverAddress = ref('')
 const addressListID = useId()
 const downloadSource = useDownloadSource()
-const serverAddresses = computed(() => computerServerAddresses(app.data?.network.addresses || [], window.location.origin, Boolean(window.astralDesktop), t('networkBrowserAddress')))
+const serverAddresses = computed(() => computerServerAddresses(
+  app.data?.network?.addresses || [], window.location.origin, Boolean(window.astralDesktop),
+  t('networkBrowserAddress'), identity ? app.data?.public_url || url('/') : undefined,
+))
 const displayedCommand = computed(() => {
   if (!downloadSource.valid.value) return ''
   const raw = commandPlatform.value === 'powershell' ? enrollmentResult.value?.powershell_command || '' : enrollmentResult.value?.command || ''
@@ -60,7 +63,7 @@ const activeOperationKey = storageKeyFor('astral:pending-container')
 let restoring = false
 let interacted = false
 let remoteGeneration = 0
-const pending = localStorage.getItem(activeOperationKey)
+const pending = !identity && localStorage.getItem(activeOperationKey)
 if (pending) {
   try {
     const saved = JSON.parse(pending) as { id: string; intent: string }
@@ -78,7 +81,7 @@ if (pending) {
 function add() {
   remoteGeneration++
   interacted = true
-  mode.value = 'choose'
+  mode.value = identity ? 'remote' : 'choose'
   localAPIEnabled.value = true
   containerAPIEnabled.value = true
   remoteAPIEnabled.value = false
@@ -88,8 +91,8 @@ function add() {
   enrollment.value = undefined
   enrollmentResult.value = undefined
   computerID.value = ''
-  serverAddress.value = serverAddresses.value[0]?.url || app.data?.network.public_urls.value[0] || ''
-  commandPlatform.value = app.data?.host.os === 'windows' ? 'powershell' : 'shell'
+  serverAddress.value = serverAddresses.value[0]?.url || app.data?.network?.public_urls?.value?.[0] || ''
+  commandPlatform.value = app.data?.host?.os === 'windows' ? 'powershell' : 'shell'
   action.error.value = ''
 }
 function chooseMode(value: typeof mode.value) {
@@ -177,7 +180,7 @@ function resetEnrollment() {
 watch([serverAddress, container], resetEnrollment)
 watch(adding, open => {
   if (!open) remoteGeneration++
-  if (open) void containerRuntime.check()
+  if (open && !identity) void containerRuntime.check()
   if (restoring) { restoring = false; return }
   const provisioning = operation.value && !['connected', 'failed'].includes(operation.value.state)
   if (open && !action.busy.value && !provisioning && enrollment.value?.state !== 'waiting') add()
@@ -232,6 +235,7 @@ function finish() {
     </template>
     <template v-else-if="!connected">
       <button
+        v-if="!identity"
         type="button"
         class="provider-back"
         :disabled="action.busy.value"
@@ -403,7 +407,7 @@ function finish() {
         variant="primary"
         @click="finish"
       >
-        {{ confirmLabel || t('chooseBotAccess') }}
+        {{ confirmLabel || t(settings.includes('agents') ? 'chooseBotAccess' : 'temporaryComputer.done') }}
       </Button>
     </div>
   </Modal>

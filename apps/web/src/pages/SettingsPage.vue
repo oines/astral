@@ -6,14 +6,12 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onDeactivate
 import { usePreferredReducedMotion } from '@vueuse/core'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { getPreferences } from '@astral/sdk'
 import { ArrowLeft, Settings2, Sun, SlidersHorizontal, Github, Globe, Monitor, Bot, HardDrive, Shield, Terminal, AstralLogo, Copy, ChartNoAxesColumn } from '@astral/icons'
 import { Button, Select, Switch, SettingsSection, SettingsRow } from '@astral/ui'
 import { useAppStore } from '../stores/app'
 import { useAction } from '../composables/useAction'
 import { useClipboard } from '../composables/useClipboard'
 import { useSettingsSave } from '../composables/useSettingsSave'
-import { request } from '../lib/api'
 import ModelsSettings from '../components/settings/ModelsSettings.vue'
 import ComputersSettings from '../components/settings/ComputersSettings.vue'
 import AgentsSettings from '../components/settings/AgentsSettings.vue'
@@ -26,25 +24,16 @@ import DesktopUpdates from '../components/settings/DesktopUpdates.vue'
 import TimezonePicker from '../components/settings/TimezonePicker.vue'
 import StorageSettings from '../components/settings/StorageSettings.vue'
 const connectionConfig = useAstralConnection()
-const { sdk } = connectionConfig
 const nav = useAstralNavigation()
 const host = useAstralHost()
-const { features } = host
 const app = useAppStore()
 const route = useRoute()
 const { t } = useI18n()
 const action = useAction()
 const { copy } = useClipboard()
 const saves = useSettingsSave()
-function hasSection(page: string) {
-  if (page === 'computers') return features.computers
-  if (page === 'search') return features.search
-  if (page === 'security') return !host.identity
-  return true
-}
 function activeSection() {
-  const page = route.params.section
-  return typeof page === 'string' && hasSection(page) ? page : 'general'
+  return host.settings.find(section => section === route.params.section) ?? host.settings[0] ?? ''
 }
 const section = ref(activeSection())
 watch(() => route.path, path => { if (nav.inSettings(path)) section.value = activeSection() })
@@ -80,7 +69,7 @@ watch(() => route.fullPath, async (next, previous) => {
 async function copyDiagnostics() { if (await copy(JSON.stringify({ version: app.data?.version, host: app.data?.host, computers: app.computers.map(c => ({ name: c.name, online: c.online, error: c.last_error })) }, null, 2))) action.success.value = t('copied') }
 const links = ([
   ['general', 'general', Settings2], ['appearance', 'appearance', Sun], ['models', 'models', SlidersHorizontal], ['usage', 'modelUsage', ChartNoAxesColumn], ['search', 'webSearch', Globe], ['computers', 'computers', Monitor], ['agents', 'agents', Bot], ['storage', 'storage', HardDrive], ['security', 'security', Shield], ['advanced', 'advanced', Terminal],
-] as const).filter(([path]) => hasSection(path))
+] as const).filter(([path]) => host.settings.includes(path))
 watch(section, () => { action.success.value = ''; action.error.value = '' })
 const title = computed(() => links.find(l => l[0] === section.value)?.[1] || 'general')
 const desktop = Boolean(window.astralDesktop)
@@ -89,8 +78,7 @@ async function setPreference(patch: Parameters<typeof app.preferences>[0]) {
   await saves.run('preferences', field, {
     write: () => app.preferences(patch),
     reconcile: async () => {
-      const current = await request(getPreferences(sdk))
-      await app.refresh().catch(() => undefined)
+      const current = await app.readPreferences()
       return Object.entries(patch).every(([key, value]) => (key === 'timezone' ? current.timezone || '' : current[key as keyof typeof current]) === value) ? 'applied' : 'not-applied'
     },
   }, Object.values(patch)[0])
@@ -148,7 +136,7 @@ async function setPreference(patch: Parameters<typeof app.preferences>[0]) {
         class="settings-content"
       >
         <div
-          v-if="section !== 'models' && section !== 'storage' && section !== 'usage' && !currentBot"
+          v-if="section && section !== 'models' && section !== 'storage' && section !== 'usage' && !currentBot"
           class="settings-title"
         >
           <h1>{{ t(title) }}</h1><span
@@ -314,19 +302,22 @@ async function setPreference(patch: Parameters<typeof app.preferences>[0]) {
             </SettingsRow>
           </SettingsSection>
           <p
-            v-if="features.computers && (app.data?.host.local_error || app.data?.host.container_error)"
+            v-if="host.settings.includes('computers') && (app.data?.host.local_error || app.data?.host.container_error)"
             class="error-box"
           >
             {{ app.data.host.local_error || app.data.host.container_error }}
           </p>
           <RouterLink
-            v-if="features.computers && (app.data?.host.local_error || app.data?.host.container_error)"
+            v-if="host.settings.includes('computers') && (app.data?.host.local_error || app.data?.host.container_error)"
             :to="nav.settings('computers')"
             class="small"
           >
             {{ t('manageComputers') }}
           </RouterLink>
-          <SettingsSection :title="t('developerResources')">
+          <SettingsSection
+            v-if="!host.identity"
+            :title="t('developerResources')"
+          >
             <SettingsRow
               :label="t('apiReference')"
             >
