@@ -1,3 +1,4 @@
+import { useAstralConnection, type AstralConnection } from '../connection'
 import type {
   AstralInternalAuthCeremony,
   AstralInternalAuthLoginResult,
@@ -19,42 +20,45 @@ export class AuthError extends Error {
   constructor(public code: string, message: string, public status: number) { super(message); this.name = 'AuthError' }
 }
 
-export async function authRequest<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
-  const response = await fetch(path, {
+export async function authRequest<T>(path: string, method = 'GET', body?: unknown, connection = useAstralConnection()): Promise<T> {
+  const response = await connection.request(connection.url(path), {
     method, credentials: 'same-origin', headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const data = await response.json().catch(() => undefined)
   if (!response.ok) {
     const code = typeof data?.code === 'string' ? data.code : 'request_failed'
-    if (response.status === 401 && code !== 'invalid_credentials' && path.startsWith('/api/')) window.dispatchEvent(new Event('astral:unauthorized'))
+    if (response.status === 401 && code !== 'invalid_credentials' && path.startsWith('/api/')) connection.unauthorized()
     throw new AuthError(code, typeof data?.message === 'string' ? data.message : `Request failed (${response.status}).`, response.status)
   }
   return data as T
 }
 
-export const authAPI = {
-  status: () => authRequest<AuthStatus>('/auth/status'),
-  settings: () => authRequest<AuthSettings>('/api/v1/auth'),
-  login: (username: string, password: string) => authRequest<LoginResult>('/auth/login', 'POST', { username, password }),
-  reauthenticatePasskey: () => authRequest<LoginResult>('/api/v1/auth/reauth', 'POST', { method: 'passkey' }),
-  reauthenticate: (password: string) => authRequest<LoginResult>('/api/v1/auth/reauth', 'POST', { password }),
-  totp: (challenge_id: string, code: string) => authRequest<LoginResult>('/auth/login/totp', 'POST', { challenge_id, code }),
-  recovery: (challenge_id: string, code: string) => authRequest<LoginResult>('/auth/login/recovery', 'POST', { challenge_id, code }),
-  passkeyLoginBegin: (challenge_id?: string) => authRequest<Ceremony>('/auth/login/passkey/begin', 'POST', { challenge_id }),
-  passkeyLoginFinish: (challenge_id: string, credential: unknown) => authRequest<LoginResult>('/auth/login/passkey/finish', 'POST', { challenge_id, credential }),
-  logout: () => authRequest<{ ok: boolean }>('/auth/session', 'DELETE'),
-  account: (username: string, password = '') => authRequest<{ ok: boolean }>('/api/v1/auth/account', 'POST', { username, password }),
-  totpBegin: () => authRequest<TOTPSetup>('/api/v1/auth/totp/begin', 'POST', {}),
-  totpConfirm: (setup_id: string, code: string) => authRequest<{ codes: string[] }>('/api/v1/auth/totp/confirm', 'POST', { setup_id, code }),
-  totpRemove: () => authRequest<{ ok: boolean }>('/api/v1/auth/totp', 'DELETE'),
-  passkeyBegin: (name: string) => authRequest<Ceremony>('/api/v1/auth/passkeys/begin', 'POST', { name }),
-  passkeyFinish: (challenge_id: string, credential: unknown) => authRequest<PasskeyView>('/api/v1/auth/passkeys/finish', 'POST', { challenge_id, credential }),
-  passkeyRemove: (id: string) => authRequest<{ ok: boolean }>(`/api/v1/auth/passkeys/${encodeURIComponent(id)}`, 'DELETE'),
-  passwordless: (enabled: boolean) => authRequest<AuthSettings>('/api/v1/auth/passwordless', 'PATCH', { enabled }),
-  recoveryCodes: () => authRequest<{ codes: string[] }>('/api/v1/auth/recovery-codes', 'POST', {}),
-  revokeSession: (id: string) => authRequest<{ ok: boolean }>(`/api/v1/auth/sessions/${encodeURIComponent(id)}`, 'DELETE'),
-  revokeSessions: () => authRequest<{ ok: boolean }>('/api/v1/auth/sessions', 'DELETE'),
+export function useAuthAPI(connection: AstralConnection = useAstralConnection()) {
+  const call = <T>(path: string, method?: string, body?: unknown) => authRequest<T>(path, method, body, connection)
+  return {
+    status: () => call<AuthStatus>('/auth/status'),
+    settings: () => call<AuthSettings>('/api/v1/auth'),
+    login: (username: string, password: string) => call<LoginResult>('/auth/login', 'POST', { username, password }),
+    reauthenticatePasskey: () => call<LoginResult>('/api/v1/auth/reauth', 'POST', { method: 'passkey' }),
+    reauthenticate: (password: string) => call<LoginResult>('/api/v1/auth/reauth', 'POST', { password }),
+    totp: (challenge_id: string, code: string) => call<LoginResult>('/auth/login/totp', 'POST', { challenge_id, code }),
+    recovery: (challenge_id: string, code: string) => call<LoginResult>('/auth/login/recovery', 'POST', { challenge_id, code }),
+    passkeyLoginBegin: (challenge_id?: string) => call<Ceremony>('/auth/login/passkey/begin', 'POST', { challenge_id }),
+    passkeyLoginFinish: (challenge_id: string, credential: unknown) => call<LoginResult>('/auth/login/passkey/finish', 'POST', { challenge_id, credential }),
+    logout: () => call<{ ok: boolean }>('/auth/session', 'DELETE'),
+    account: (username: string, password = '') => call<{ ok: boolean }>('/api/v1/auth/account', 'POST', { username, password }),
+    totpBegin: () => call<TOTPSetup>('/api/v1/auth/totp/begin', 'POST', {}),
+    totpConfirm: (setup_id: string, code: string) => call<{ codes: string[] }>('/api/v1/auth/totp/confirm', 'POST', { setup_id, code }),
+    totpRemove: () => call<{ ok: boolean }>('/api/v1/auth/totp', 'DELETE'),
+    passkeyBegin: (name: string) => call<Ceremony>('/api/v1/auth/passkeys/begin', 'POST', { name }),
+    passkeyFinish: (challenge_id: string, credential: unknown) => call<PasskeyView>('/api/v1/auth/passkeys/finish', 'POST', { challenge_id, credential }),
+    passkeyRemove: (id: string) => call<{ ok: boolean }>(`/api/v1/auth/passkeys/${encodeURIComponent(id)}`, 'DELETE'),
+    passwordless: (enabled: boolean) => call<AuthSettings>('/api/v1/auth/passwordless', 'PATCH', { enabled }),
+    recoveryCodes: () => call<{ codes: string[] }>('/api/v1/auth/recovery-codes', 'POST', {}),
+    revokeSession: (id: string) => call<{ ok: boolean }>(`/api/v1/auth/sessions/${encodeURIComponent(id)}`, 'DELETE'),
+    revokeSessions: () => call<{ ok: boolean }>('/api/v1/auth/sessions', 'DELETE'),
+  }
 }
 
 export function passkeySupported(location: Pick<Location, 'protocol'> = window.location, credentialType: unknown = typeof window === 'undefined' ? undefined : window.PublicKeyCredential) {

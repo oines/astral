@@ -1,11 +1,20 @@
-import { computed, ref } from 'vue'
+import { useAstralConnection } from '../connection'
+import { computed, onScopeDispose, ref } from 'vue'
+import { useAstralHost } from '../host'
 import { defineStore } from 'pinia'
-import { authAPI, type AuthStatus } from '../lib/auth'
+import { useAuthAPI, type AuthStatus } from '../lib/auth'
 import { errorText } from '../lib/api'
 
 export const useAuthStore = defineStore('auth', () => {
-  const status = ref<AuthStatus>()
-  const ready = ref(false)
+  const authAPI = useAuthAPI()
+  const connectionConfig = useAstralConnection()
+  const { identity, onUnauthorized } = useAstralHost()
+  const status = ref<AuthStatus | undefined>(identity ? {
+    authenticated: true, configured: true, username: identity.user,
+    desktop: false, methods: [], passkey_available: false, passwordless: false,
+  } : undefined)
+  const ready = ref(Boolean(identity))
+  let disposed = false
   const error = ref('')
   const authenticated = computed(() => status.value?.authenticated === true)
   let checking: Promise<void> | undefined
@@ -15,7 +24,7 @@ export const useAuthStore = defineStore('auth', () => {
   function listen() {
     closeEvents()
     if (!authenticated.value || status.value?.desktop) return
-    const stream = new EventSource('/api/v1/auth/events')
+    const stream = connectionConfig.events('/api/v1/auth/events')
     events = stream
     stream.addEventListener('revoked', () => {
       if (events !== stream) return
@@ -24,14 +33,16 @@ export const useAuthStore = defineStore('auth', () => {
     stream.onerror = () => {
       if (events !== stream) return
       closeEvents()
-      void refresh().then(() => { if (authenticated.value) eventTimer = setTimeout(listen, 3000) })
+      void refresh().then(() => { if (!disposed && authenticated.value) eventTimer = setTimeout(listen, 3000) })
     }
   }
   async function refresh() {
+    if (disposed || identity) return
     if (checking) return checking
     checking = (async () => {
       try {
         const next = await authAPI.status()
+        if (disposed) return
         const startEvents = next.authenticated && !next.desktop && (!status.value?.authenticated || status.value?.desktop)
         status.value = next
         error.value = ''
@@ -44,12 +55,18 @@ export const useAuthStore = defineStore('auth', () => {
     return checking
   }
   function invalidate() {
+    if (disposed || status.value?.authenticated === false) return
     if (status.value) status.value = { ...status.value, authenticated: false }
     closeEvents()
-    window.dispatchEvent(new Event('astral:authentication-changed'))
-    void refresh()
+    onUnauthorized?.()
+    if (!identity) void refresh()
   }
-  window.addEventListener('astral:unauthorized', invalidate)
-  window.addEventListener('focus', () => { if (ready.value) void refresh() })
+  function focus() { if (ready.value) void refresh() }
+  if (!identity) window.addEventListener('focus', focus)
+  onScopeDispose(() => {
+    disposed = true
+    closeEvents()
+    window.removeEventListener('focus', focus)
+  })
   return { status, ready, error, authenticated, refresh, invalidate }
 })

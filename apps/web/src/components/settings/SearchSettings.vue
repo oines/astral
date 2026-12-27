@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
+import { useAstralNavigation } from '../../navigation'
 import { computed, ref, watch } from 'vue'
 import { useQuery } from '@pinia/colada'
 import { listSearchAdaptersQuery, listSearchProvidersQuery, listSearchProvidersQueryKey } from '@astral/sdk/colada'
@@ -12,6 +14,8 @@ import { useSettingsSave } from '../../composables/useSettingsSave'
 import SettingsFeedback from './SettingsFeedback.vue'
 import { useAppStore } from '../../stores/app'
 import ResourceDelete from './ResourceDelete.vue'
+const { sdk } = useAstralConnection()
+const nav = useAstralNavigation()
 
 type Provider = AstralInternalDomainSearchProvider & { config: Record<string, string> }
 type Draft = { provider: Provider; credentials: Record<string, string>; baseline: string }
@@ -21,8 +25,8 @@ const action = useAction()
 const saves = useSettingsSave()
 const editorKey = ref('')
 const drafts = new Map<string, Draft>()
-const list = useQuery(listSearchProvidersQuery())
-const catalog = useQuery(listSearchAdaptersQuery())
+const list = useQuery(listSearchProvidersQuery(sdk))
+const catalog = useQuery(listSearchAdaptersQuery(sdk))
 const services = computed(() => catalog.data.value || [])
 const selected = ref<Provider>()
 const activeService = computed(() => services.value.find(item => item.id === selected.value?.adapter))
@@ -101,20 +105,20 @@ async function save() {
       credentials.value = remaining
       saved.value = baseline
     }
-    saves.confirm(listSearchProvidersQueryKey(), value)
+    saves.confirm(listSearchProvidersQueryKey(sdk), value)
     await app.refresh().catch(() => undefined)
   }
   await saves.run(`search:${resource}`, 'config', {
     write: async () => {
-      const current = snapshot.id ? (await request(listSearchProviders())).find(p => p.id === snapshot.id) : undefined
+      const current = snapshot.id ? (await request(listSearchProviders(sdk))).find(p => p.id === snapshot.id) : undefined
       if (snapshot.id && !current) throw { code: 'not_found', message: t('noResults') }
       beforeCredential = current?.credential_id
-      const value = await request(saveSearchProvider({ body: { ...(current || newMeta()), ...desired, ...(Object.keys(updates).length ? { credentials: updates } : {}) } }))
+      const value = await request(saveSearchProvider({ ...sdk, body: { ...(current || newMeta()), ...desired, ...(Object.keys(updates).length ? { credentials: updates } : {}) } }))
       await accept(value)
     },
     reconcile: async () => {
       if (!snapshot.id) return 'unknown'
-      const current = (await request(listSearchProviders())).find(p => p.id === snapshot.id)
+      const current = (await request(listSearchProviders(sdk))).find(p => p.id === snapshot.id)
       const matches = current && configuration(current) === configuration({ ...snapshot, ...desired })
       if (matches && (!Object.keys(updates).length || current.credential_id !== beforeCredential)) { await accept(current); return 'applied' }
       return Object.keys(updates).length && matches ? 'unknown' : 'not-applied'
@@ -127,14 +131,14 @@ async function test() {
   const submittedQuery = query.value.trim()
   const testedRevision = editing.revision
   await action.run(async () => {
-    const value = await request(testSearchProvider({ path: { id: editing.id }, body: { query: submittedQuery } }))
+    const value = await request(testSearchProvider({ ...sdk, path: { id: editing.id }, body: { query: submittedQuery } }))
     if (selected.value === editing && editing.revision === testedRevision && !dirty.value && query.value.trim() === submittedQuery) result.value = value
   })
 }
 async function remove() {
   await action.run(async () => {
     if (!selected.value) return
-    await request(deleteSearchProvider({ path: { id: selected.value.id }, query: { revision: selected.value.revision } }))
+    await request(deleteSearchProvider({ ...sdk, path: { id: selected.value.id }, query: { revision: selected.value.revision } }))
     drafts.delete(selected.value.id)
     selected.value = undefined; deleting.value = false
     await app.refresh()
@@ -341,7 +345,7 @@ async function remove() {
           <RouterLink
             v-for="agent in assigned"
             :key="agent.id"
-            :to="{ path: '/settings/agents', query: { agent: agent.id } }"
+            :to="{ path: nav.settings('agents'), query: { agent: agent.id } }"
             class="resource-row"
           >
             <span class="agent-avatar">{{ agent.avatar || agent.name.slice(0, 1) }}</span><span><strong>{{ agent.name }}</strong></span><ChevronRight />
@@ -353,7 +357,7 @@ async function remove() {
             <p class="muted">
               {{ t('searchAssignHint') }}
             </p><RouterLink
-              to="/settings/agents"
+              :to="nav.settings('agents')"
               class="button button-secondary button-small"
             >
               {{ t('manageAgents') }}<ChevronRight />

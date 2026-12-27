@@ -1,11 +1,3 @@
-import { client } from '@astral/sdk/client'
-
-client.setConfig({ baseUrl: '', credentials: 'same-origin', throwOnError: true })
-client.interceptors.response.use(response => {
-  if (response.status === 401) window.dispatchEvent(new Event('astral:unauthorized'))
-  return response
-})
-
 export async function request<T>(pending: Promise<{ data?: T; error?: unknown }>): Promise<T> {
   const result = await pending
   if (result.error) throw result.error

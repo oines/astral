@@ -3,8 +3,9 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, ImageViewer, type ImageViewerLabels } from '@astral/ui'
 import { useImagePreviewStore } from '../stores/image-preview'
-import { resolveFile } from '../composables/useFileService'
+import { useFileService } from '../composables/useFileService'
 import { errorText } from '../lib/api'
+const { resolveFile } = useFileService()
 
 const images = useImagePreviewStore()
 const { t } = useI18n()

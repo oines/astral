@@ -1,24 +1,8 @@
-import { onBeforeUnmount, ref, watch, type Ref } from 'vue'
+import { useAstralConnection } from '../connection'
+import { onScopeDispose, ref, watch, type Ref } from 'vue'
 import { useDelayedPending } from '@astral/ui'
 
-interface ProcessOutputSnapshot {
-  execution_id: string
-  running: boolean
-  exit_code?: number
-  error?: string
-  output: string
-  truncated?: boolean
-}
-
-interface ProcessOutputUpdate {
-  chunk?: string
-  reset?: boolean
-  output?: string
-  truncated?: boolean
-  done?: boolean
-  exit_code?: number
-  error?: string
-}
+import type { AstralInternalHarnessProcessOutputSnapshot as ProcessOutputSnapshot, AstralInternalHarnessProcessOutputUpdate as ProcessOutputUpdate } from '@astral/sdk'
 
 const MAX_CLIENT_OUTPUT_CHARS = 128_000
 export interface ProcessOutputPosition { generation: number; end: number }
@@ -28,6 +12,7 @@ export function useProcessOutput(options: {
   executionID: Ref<string>
   enabled: Ref<boolean>
 }) {
+  const connectionConfig = useAstralConnection()
   const output = ref<string | undefined>(undefined)
   const position = ref<ProcessOutputPosition>()
   const running = ref<boolean | undefined>(undefined)
@@ -43,6 +28,7 @@ export function useProcessOutput(options: {
   let pendingLength = 0
   let frame: number | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  let retry: ReturnType<typeof setTimeout> | undefined
 
   function cancelPending() {
     if (frame !== undefined) cancelAnimationFrame(frame)
@@ -70,6 +56,7 @@ export function useProcessOutput(options: {
   }
 
   function close() {
+    clearTimeout(retry)
     cancelPending()
     if (source) {
       source.close()
@@ -81,10 +68,9 @@ export function useProcessOutput(options: {
   function connect() {
     close()
     if (!options.enabled.value || !options.sessionID.value || !options.executionID.value) return
-    if (typeof EventSource === 'undefined') return
     loading.value = true
     const url = `/api/v1/sessions/${encodeURIComponent(options.sessionID.value)}/processes/${encodeURIComponent(options.executionID.value)}/output`
-    const stream = new EventSource(url)
+    const stream = connectionConfig.events(url)
     source = stream
 
     stream.addEventListener('snapshot', event => {
@@ -137,15 +123,21 @@ export function useProcessOutput(options: {
       if (source !== stream) return
       flush()
       close()
+      if (running.value !== false) retry = setTimeout(connect, 3000)
     }
   }
 
-  watch([options.enabled, options.sessionID, options.executionID], ([enabled]) => {
+  watch([options.enabled, options.sessionID, options.executionID], ([enabled, session, execution], [, oldSession, oldExecution]) => {
+    if (session !== oldSession || execution !== oldExecution) {
+      output.value = position.value = running.value = exitCode.value = undefined
+      error.value = ''
+      truncated.value = false
+    }
     if (enabled) connect()
     else close()
   }, { immediate: true })
 
-  onBeforeUnmount(close)
+  onScopeDispose(close)
 
   return { output, position, running, exitCode, error, truncated, waiting }
 }

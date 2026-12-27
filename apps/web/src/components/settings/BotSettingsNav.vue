@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
+import { useAstralNavigation } from '../../navigation'
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -9,24 +11,26 @@ import { Modal } from '@astral/ui'
 import type { Agent } from '../../lib/types'
 import ChannelIcon from '../ChannelIcon.vue'
 import { platformLabel } from '../../lib/im-platforms'
+const { sdk } = useAstralConnection()
+const nav = useAstralNavigation()
 
 const props = defineProps<{ bot: Agent }>()
 const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const connections = useQuery(listConnectionsQuery())
+const connections = useQuery(listConnectionsQuery(sdk))
 const platforms = computed(() => [...new Set((connections.data.value || []).filter(c => c.agent_id === props.bot.id).map(c => c.platform))])
 const selectedPlatform = computed(() => typeof route.query.platform === 'string' ? route.query.platform : route.query.tab === 'channels' ? 'telegram' : '')
 const connecting = ref(false)
 function connect(platform: string) {
   connecting.value = false
-  void router.push({ path: '/settings/agents', query: { agent: props.bot.id, platform, connect: '1' } })
+  void router.push({ path: nav.settings('agents'), query: { agent: props.bot.id, platform, connect: '1' } })
 }
 </script>
 <template>
   <aside class="settings-nav bot-settings-nav">
     <RouterLink
-      to="/settings/agents"
+      :to="nav.settings('agents')"
       class="settings-back"
     >
       <ArrowLeft />{{ t('allAgents') }}
@@ -37,13 +41,13 @@ function connect(platform: string) {
     </div>
     <nav :aria-label="bot.name">
       <RouterLink
-        :to="{ path: '/settings/agents', query: { agent: bot.id } }"
+        :to="{ path: nav.settings('agents'), query: { agent: bot.id } }"
         :class="{ selected: !selectedPlatform && route.query.tab !== 'computers' }"
       >
         <Settings2 />{{ t('botBasics') }}
       </RouterLink>
       <RouterLink
-        :to="{ path: '/settings/agents', query: { agent: bot.id, tab: 'computers' } }"
+        :to="{ path: nav.settings('agents'), query: { agent: bot.id, tab: 'computers' } }"
         :class="{ selected: route.query.tab === 'computers' }"
       >
         <Monitor />{{ t('botComputerPermissions') }}
@@ -54,7 +58,7 @@ function connect(platform: string) {
       <RouterLink
         v-for="platform in platforms"
         :key="platform"
-        :to="{ path: '/settings/agents', query: { agent: bot.id, platform } }"
+        :to="{ path: nav.settings('agents'), query: { agent: bot.id, platform } }"
         :class="{ selected: selectedPlatform === platform }"
       >
         <ChannelIcon

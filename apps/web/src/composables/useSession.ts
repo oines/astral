@@ -1,6 +1,7 @@
-import { effectScope, onScopeDispose, ref, watch, type Ref } from 'vue'
-import { client } from '@astral/sdk/client'
-import type { SessionHistoryResponses, SessionHistoryErrors } from '@astral/sdk'
+import { useAstralConnection } from '../connection'
+import { onScopeDispose, ref, watch, type Ref } from 'vue'
+import { defineStore } from 'pinia'
+import { sessionTimeline } from '@astral/sdk'
 import { addEntry, addSubagentActivity, applyEvent, emptyState, historyPageStart, interruptPreviews, reconcileSnapshot } from '../lib/session-state'
 import { errorText, request } from '../lib/api'
 import type { SessionEvent, Snapshot } from '../lib/types'
@@ -9,36 +10,33 @@ import { useAuthStore } from '../stores/auth'
 import { createSessionEventBatch } from '../lib/session-event-batch'
 import { cachedSessionBytes, createSessionCache, type HistoryBoundary } from '../lib/session-cache'
 
-const caches = new WeakMap<ReturnType<typeof useAppStore>, ReturnType<typeof createSessionCache>>()
 function accountIdentity(app: ReturnType<typeof useAppStore>, auth: ReturnType<typeof useAuthStore>) {
   return app.authorized ? `${auth.status?.desktop ? 'desktop' : 'web'}:${auth.status?.username ?? ''}` : ''
 }
-function sessionCache(app: ReturnType<typeof useAppStore>, auth: ReturnType<typeof useAuthStore>) {
-  let cache = caches.get(app)
-  if (cache) return cache
-  cache = createSessionCache(undefined, undefined, cachedSessionBytes)
-  caches.set(app, cache)
-  const owned = cache
-  // The app/account outlive ChatPage. Invalidate even if logout happens from a
-  // settings page after the last session component has been disposed.
-  effectScope(true).run(() => {
-    watch(() => accountIdentity(app, auth), () => owned.clear(), { flush: 'sync' })
-    watch(() => app.deletedSessions, ids => { for (const id of ids ?? []) owned.remove(id) }, { deep: true, flush: 'sync' })
-  })
+
+// The cache outlives ChatPage, but its watchers belong to this app's Pinia.
+const useSessionCache = defineStore('session-cache', () => {
+  const app = useAppStore()
+  const auth = useAuthStore()
+  const cache = createSessionCache(undefined, undefined, cachedSessionBytes)
+  watch(() => accountIdentity(app, auth), cache.clear, { flush: 'sync' })
+  watch(() => app.deletedSessions, ids => { for (const id of ids ?? []) cache.remove(id) }, { deep: true, flush: 'sync' })
   app.$onAction?.(({ name, args, after }) => after(() => {
-    if (name === 'forgetSession') owned.remove(args[0] as string)
-    if (name === 'forgetAgent') owned.removeAgent(args[0] as string)
-  }), true)
-  return cache
-}
+    if (name === 'forgetSession') cache.remove(args[0] as string)
+    if (name === 'forgetAgent') cache.removeAgent(args[0] as string)
+  }))
+  onScopeDispose(cache.clear)
+  return { take: cache.take, put: cache.put }
+})
 
 export function useSession(sessionID: Ref<string>) {
+  const connectionConfig = useAstralConnection()
   const state = ref(emptyState())
   const connection = ref('connecting')
   const error = ref('')
   const app = useAppStore()
   const auth = useAuthStore()
-  const cache = sessionCache(app, auth)
+  const cache = useSessionCache()
   let source: EventSource | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let generation = 0
@@ -54,7 +52,7 @@ export function useSession(sessionID: Ref<string>) {
   })
   function resetHistoryRequest() { historyEpoch++; historyRequest?.abort(); historyRequest = undefined; olderPending = undefined; loadingHistory.value = false }
   function history(cursor: string | undefined, trace: boolean, signal?: AbortSignal, activityCursor?: string) {
-    return request(client.get<SessionHistoryResponses, SessionHistoryErrors>({ url: `/api/v1/sessions/${encodeURIComponent(sessionID.value)}/timeline`, query: { cursor, activity_cursor: trace ? undefined : activityCursor ?? '0', limit: trace ? 100 : 60, trace }, signal }))
+    return request(sessionTimeline({ ...connectionConfig.sdk, path: { id: sessionID.value }, query: { cursor, activity_cursor: trace ? undefined : activityCursor ?? '0', limit: trace ? 100 : 60, trace }, signal }))
   }
   function close() {
     const closing = source
@@ -66,7 +64,7 @@ export function useSession(sessionID: Ref<string>) {
     close()
     if (!sessionID.value || !app.authorized || !retainCurrent) return
     const current = generation
-    const transport = new EventSource(`/api/v1/sessions/${encodeURIComponent(sessionID.value)}/events`)
+    const transport = connectionConfig.events(`/api/v1/sessions/${encodeURIComponent(sessionID.value)}/events`)
     source = transport
     const active = () => current === generation && source === transport
     source.addEventListener('snapshot', event => {
@@ -75,6 +73,7 @@ export function useSession(sessionID: Ref<string>) {
         events.flush()
         if (!active()) return
         const snapshot = JSON.parse((event as MessageEvent<string>).data) as Snapshot
+        if (snapshot.view.id !== sessionID.value) { reconnect(); return }
         const previous = state.value
         const known = Object.values(previous.entries)
         const overlap = (snapshot.history.entries ?? []).some(entry => previous.entries[entry.id])

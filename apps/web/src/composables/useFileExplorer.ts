@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, reactive, ref, toValue, watch, type MaybeRefOrGetter } from 'vue'
 import { errorText } from '../lib/api'
-import { fileService, type DirectoryEntry, type DirectoryPage, type FileService } from './useFileService'
+import { useFileService, type DirectoryEntry, type DirectoryPage, type FileService } from './useFileService'
 
 export interface FileExplorerSource {
   computer_id: string
@@ -20,7 +20,7 @@ export type FileTreeRow =
 
 // Paths are opaque paths belonging to the source Computer. Parent relationships
 // and canonical paths come from that Computer, never from the browser's OS.
-export function useFileExplorer(source: MaybeRefOrGetter<FileExplorerSource>, sessionID: MaybeRefOrGetter<string>, service: Pick<FileService, 'listDirectory'> = fileService) {
+export function useFileExplorer(source: MaybeRefOrGetter<FileExplorerSource>, sessionID: MaybeRefOrGetter<string>, service: Pick<FileService, 'listDirectory'> = useFileService()) {
   const directories = reactive(new Map<string, DirectoryState>())
   const roots = new Map<string, string>()
   const rootPath = ref('')

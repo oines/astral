@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import { useWebAccountSettings } from './useWebAccountSettings'
 
 const api = vi.hoisted(() => ({ account: vi.fn<(username: string, password?: string) => Promise<{ ok: boolean }>>() }))
-vi.mock('../lib/auth', () => ({ authAPI: api }))
+vi.mock('../lib/auth', () => ({ useAuthAPI: () => api }))
 beforeEach(() => { api.account.mockReset() })
 
 function setup(configured = true) {

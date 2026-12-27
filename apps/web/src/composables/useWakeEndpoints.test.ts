@@ -8,7 +8,7 @@ import type { WakeEndpoint } from '../lib/wake-endpoints'
 const fixture = vi.hoisted(() => ({ auth: undefined as unknown as { authenticated: boolean; status: { username: string } }, mounted: [] as Array<() => void>, activated: [] as Array<() => void>, deactivated: [] as Array<() => void>, list: vi.fn(), update: vi.fn(), remove: vi.fn() }))
 vi.mock('vue', async () => ({ ...await vi.importActual<typeof import('vue')>('vue'), onMounted: (callback: () => void) => fixture.mounted.push(callback), onActivated: (callback: () => void) => fixture.activated.push(callback), onDeactivated: (callback: () => void) => fixture.deactivated.push(callback) }))
 vi.mock('../stores/auth', () => ({ useAuthStore: () => fixture.auth }))
-vi.mock('../lib/wake-endpoints', () => ({ wakeAPI: { list: fixture.list, update: fixture.update, remove: fixture.remove } }))
+vi.mock('../lib/wake-endpoints', () => ({ useWakeAPI: () => ({ list: fixture.list, update: fixture.update, remove: fixture.remove }) }))
 class Stream {
   static instances: Stream[] = []
   closed = false

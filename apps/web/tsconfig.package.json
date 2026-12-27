@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "../..",
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true
+  },
+  "include": [
+    "src/index.ts",
+    "src/env.d.ts",
+    "../../packages/sdk/src/**/*.ts",
+    "../../packages/ui/src/image-viewer-types.ts"
+  ]
+}

@@ -1,16 +1,19 @@
 <script setup lang="ts">
+import { useAstralNavigation } from '../../navigation'
 import { computed, onActivated, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
 import { Button, ConfirmPopover, Modal, SettingsRow, SettingsSection, Switch, useDelayedPending } from '@astral/ui'
 import AuthenticationForm from '../AuthenticationForm.vue'
-import { authAPI, AuthError, createPasskey, passkeyRegistrationState, passkeySupported, sessionDevice, type AuthSettings, type PasskeyView, type TOTPSetup, type WebSession } from '../../lib/auth'
+import { useAuthAPI, AuthError, createPasskey, passkeyRegistrationState, passkeySupported, sessionDevice, type AuthSettings, type PasskeyView, type TOTPSetup, type WebSession } from '../../lib/auth'
 import { useAuthStore } from '../../stores/auth'
 import { useAppStore } from '../../stores/app'
 import { useAction } from '../../composables/useAction'
 import { useClipboard } from '../../composables/useClipboard'
 import { useWebAccountSettings } from '../../composables/useWebAccountSettings'
 import { formatDateTime } from '../../lib/timezone'
+const authAPI = useAuthAPI()
+const nav = useAstralNavigation()
 
 const { t, locale } = useI18n()
 const auth = useAuthStore()
@@ -196,7 +199,7 @@ async function removeAllSessions() {
 }
 async function logout() { await deviceAction.run(async () => { await authAPI.logout(); await auth.refresh() }) }
 function closeSetup(open: boolean) { if (!open && !factorAction.busy.value) { setup.value = undefined; setupCode.value = ''; qrImage.value = '' } }
-async function openHTTPS() { if (httpsAddress.value) await window.astralDesktop?.openExternal(new URL('/settings/security', httpsAddress.value).href) }
+async function openHTTPS() { if (httpsAddress.value) await window.astralDesktop?.openExternal(new URL(nav.settings('security'), httpsAddress.value).href) }
 function openHTTPSHelp(event: MouseEvent) {
   if (!window.astralDesktop) return
   event.preventDefault()

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../connection'
 import { computed, inject } from 'vue'
 import { ImageNode, type ImageNodeProps } from 'markstream-vue'
 import { useI18n } from 'vue-i18n'
@@ -6,6 +7,7 @@ import { markdownSource } from '../lib/markdown'
 import { quoteTarget } from '../lib/file-quote'
 import { replyImage } from '../lib/reply-image'
 import { useImagePreviewStore } from '../stores/image-preview'
+const connectionConfig = useAstralConnection()
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<ImageNodeProps>()
@@ -14,7 +16,7 @@ const target = inject(quoteTarget, undefined)
 const images = useImagePreviewStore()
 const { t } = useI18n()
 const reference = computed(() => source?.value.assistantReply && props.node.src?.startsWith('astral-file:')
-  ? replyImage(props.node.src, source.value.sessionID) : undefined)
+  ? replyImage(props.node.src, source.value.sessionID, connectionConfig.resource) : undefined)
 function imageURL() {
   const src = props.node.src
   if (!src || props.node.loading) return ''
@@ -25,7 +27,8 @@ function imageURL() {
     const base = typeof window === 'undefined' ? 'http://localhost' : window.location.href
     try {
       const url = new URL(src, base)
-      if (url.origin === new URL(base).origin && /^\/+api(?:\/|$)/.test(decodeURIComponent(url.pathname))) return ''
+      const api = new URL(connectionConfig.url('/api/'), base)
+      if ((url.origin === new URL(base).origin || url.origin === api.origin) && /\/api(?:\/|$)/.test(decodeURIComponent(url.pathname))) return ''
     } catch { return '' }
   }
   return src

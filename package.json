@@ -26,7 +26,9 @@
     "dev:website": "pnpm --filter astral-website dev",
     "build:website": "pnpm --filter astral-website build",
     "check:website": "pnpm --filter astral-website check && pnpm --filter astral-website build && pnpm --filter astral-website check:site",
-    "preview:website": "pnpm --filter astral-website preview"
+    "preview:website": "pnpm --filter astral-website preview",
+    "pack:web": "node scripts/web-package.mjs",
+    "test:web-package": "node scripts/web-package.mjs --test"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -39,6 +41,7 @@
     "eslint-plugin-vue": "^10.10.0",
     "husky": "^9.1.7",
     "lint-staged": "^17.2.0",
+    "playwright-core": "1.58.2",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.65.0",
     "vitest": "^4.1.10",

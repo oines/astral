@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralNavigation } from '../navigation'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -10,11 +11,12 @@ import { repeatCron, repeatFields, scheduleInput, type RepeatKind, type Schedule
 import { formatDateTime, wallDateTime, wallTimeInstant } from '../lib/timezone'
 import WakeEndpointsPanel from '../components/WakeEndpointsPanel.vue'
 import { useAutomationEditorLink } from '../composables/useAutomationEditorLink'
+const nav = useAstralNavigation()
 
 const app = useAppStore()
 const route = useRoute()
 watch([() => route.path, () => route.query.agent, () => app.agents], () => {
-  if (route.path === '/schedules' && typeof route.query.agent === 'string' && app.agents.some(agent => agent.id === route.query.agent)) app.activeAgentID = route.query.agent
+  if (route.path === nav.schedules && typeof route.query.agent === 'string' && app.agents.some(agent => agent.id === route.query.agent)) app.activeAgentID = route.query.agent
 }, { immediate: true })
 const { t, locale } = useI18n()
 const tasks = computed(() => app.schedules.filter(task => task.agent_id === app.activeAgentID).sort((a, b) => {
@@ -238,7 +240,7 @@ async function remove(task: Schedule) {
               >
               <RouterLink
                 v-if="!app.timezoneCompatible"
-                to="/settings/general"
+                :to="nav.settings('general')"
                 class="settings-inline-link"
               >
                 {{ t('configureTimezone') }}
@@ -374,14 +376,14 @@ async function remove(task: Schedule) {
             <RouterLink
               v-else
               class="schedule-session"
-              :to="`/sessions/${task.session_id}`"
+              :to="nav.session(task.session_id!)"
             >
               {{ sessionName(task.session_id) }}
             </RouterLink>
             <RouterLink
               v-if="task.session_mode === 'new' && hasLatestSession(task)"
               class="schedule-session"
-              :to="`/sessions/${task.last_session_id}`"
+              :to="nav.session(task.last_session_id!)"
             >
               {{ t('scheduleLatestSession') }} · {{ sessionName(task.last_session_id) }}
             </RouterLink>

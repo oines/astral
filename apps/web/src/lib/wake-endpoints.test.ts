@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { deleteWakeEndpoint, listWakeEndpoints, updateWakeEndpoint } from '@astral/sdk'
-import { wakeAPI, wakeBlocked, wakeExample, type WakeEndpoint } from './wake-endpoints'
+import { useWakeAPI, wakeBlocked, wakeExample, type WakeEndpoint } from './wake-endpoints'
 
 vi.mock('@astral/sdk', () => ({
   listWakeEndpoints: vi.fn(), updateWakeEndpoint: vi.fn(), deleteWakeEndpoint: vi.fn(),
 }))
 
+const wakeAPI = useWakeAPI()
 const endpoint: WakeEndpoint = { id: 'wake', agent_id: 'bot', session_id: 'root', source_session_id: 'root', computer_id: 'computer', title: 'Events', enabled: true, trigger_url: 'http://127.0.0.1:57200/hooks/wake', created_at: '', updated_at: '', revision: 1 }
 
 beforeEach(() => vi.clearAllMocks())

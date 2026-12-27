@@ -2,8 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button } from '@astral/ui'
-import { authAPI, AuthError, getPasskey, passkeySupported, type LoginResult } from '../lib/auth'
+import { useAuthAPI, AuthError, getPasskey, passkeySupported, type LoginResult } from '../lib/auth'
 import { errorText } from '../lib/api'
+const authAPI = useAuthAPI()
 const props = defineProps<{ reauthenticate?: boolean; username?: string; passwordless?: boolean; passkeyAvailable?: boolean }>()
 const emit = defineEmits<{ authenticated: [] }>()
 const { t } = useI18n()

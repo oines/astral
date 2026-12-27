@@ -1,8 +1,8 @@
 import type { SessionAutomation } from './sidebar-groups'
 
 export interface AutomationTarget { agentID: string; kind: SessionAutomation['kind']; id: string }
-export function automationLocation(agentID: string, entry: Pick<SessionAutomation, 'kind' | 'id'>) {
-  return { path: '/schedules', query: { agent: agentID, [entry.kind === 'schedule' ? 'schedule' : 'endpoint']: entry.id } }
+export function automationLocation(agentID: string, entry: Pick<SessionAutomation, 'kind' | 'id'>, path = '/schedules') {
+  return { path, query: { agent: agentID, [entry.kind === 'schedule' ? 'schedule' : 'endpoint']: entry.id } }
 }
 export function automationTarget(query: Record<string, unknown>): AutomationTarget | undefined {
   if (typeof query.agent !== 'string' || !query.agent) return

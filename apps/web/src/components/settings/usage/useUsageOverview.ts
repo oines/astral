@@ -1,3 +1,4 @@
+import { useAstralConnection } from '../../../connection'
 import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue'
 import { getModelUsage } from '@astral/sdk'
 import { errorText, request } from '../../../lib/api'
@@ -7,6 +8,7 @@ import type { UsageOverview } from '../../../lib/model-usage'
 const focusRefreshMs = 30_000
 
 export function useUsageOverview(timezone: () => string) {
+  const { sdk } = useAstralConnection()
   const data = shallowRef<UsageOverview>()
   const error = ref('')
   const loading = ref(false)
@@ -21,7 +23,7 @@ export function useUsageOverview(timezone: () => string) {
     loading.value = true
     error.value = ''
     try {
-      const next = await request(getModelUsage({ query: { days: 30 }, signal: current.signal }))
+      const next = await request(getModelUsage({ ...sdk, query: { days: 30 }, signal: current.signal }))
       if (current.signal.aborted) return
       data.value = next
       loadedAt = Date.now()

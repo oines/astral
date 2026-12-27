@@ -1,8 +1,8 @@
 <script setup lang="ts">
+import { useAstralHost } from './host'
+import { useAstralNavigation } from './navigation'
 import { computed, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import ChatPage from './pages/ChatPage.vue'
-import SettingsPage from './pages/SettingsPage.vue'
 import OnboardingPage from './pages/OnboardingPage.vue'
 import ChatPageSkeleton from './components/ChatPageSkeleton.vue'
 import ManualCopyDialog from './components/ManualCopyDialog.vue'
@@ -16,6 +16,8 @@ import { errorText } from './lib/api'
 import LoginPage from './pages/LoginPage.vue'
 import { useAuthStore } from './stores/auth'
 import { useImagePreviewStore } from './stores/image-preview'
+const nav = useAstralNavigation()
+const host = useAstralHost()
 
 const auth = useAuthStore()
 const app = useAppStore()
@@ -23,16 +25,18 @@ const images = useImagePreviewStore()
 void auth.refresh()
 const route = useRoute()
 const router = useRouter()
-const unsubscribeSettings = window.astralDesktop?.onSettings?.(() => { void router.push('/settings/general') })
+const unsubscribeSettings = window.astralDesktop?.onSettings?.(() => { void router.push(nav.settings('general')) })
 onBeforeUnmount(() => unsubscribeSettings?.())
-const inSettings = computed(() => route.path.startsWith('/settings'))
+const inSettings = computed(() => nav.inSettings(route.path))
 const showInitialLoading = useDelayedPending(() => app.authorized && !app.data && !app.query.error)
 watch(() => route.path, path => {
-  if (!path.startsWith('/settings')) app.lastChatPath = path
+  if (!nav.inSettings(path)) app.lastChatPath = path
 }, { immediate: true })
 watch(() => route.fullPath, () => images.close())
-watch(() => app.authorized, authorized => { if (!authorized) images.close() })
-const { t } = useI18n()
+const { t, locale } = useI18n()
+watch(() => app.data?.preferences.language, language => {
+  if (language === 'zh' || language === 'en') locale.value = language
+}, { immediate: true })
 </script>
 <template>
   <div
@@ -52,12 +56,26 @@ const { t } = useI18n()
       </Button>
     </div>
   </div>
-  <LoginPage v-else-if="!app.authorized" />
+  <slot
+    v-else-if="!app.authorized"
+    name="signed-out"
+  >
+    <LoginPage v-if="!host.identity" />
+  </slot>
   <template v-else-if="app.data">
-    <OnboardingPage v-if="app.data.onboarding?.completed === false && !inSettings" />
-    <KeepAlive v-else>
-      <component :is="inSettings ? SettingsPage : ChatPage" />
-    </KeepAlive>
+    <slot
+      v-if="!inSettings && (host.onboarding ? host.onboarding(app.data) : app.data.onboarding?.completed === false)"
+      name="onboarding"
+    >
+      <OnboardingPage />
+    </slot>
+    <slot v-else>
+      <RouterView v-slot="{ Component }">
+        <KeepAlive>
+          <component :is="Component" />
+        </KeepAlive>
+      </RouterView>
+    </slot>
   </template>
   <ChatPageSkeleton
     v-else-if="showInitialLoading && !inSettings && !app.query.error"

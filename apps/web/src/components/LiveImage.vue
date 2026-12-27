@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../connection'
 import { computed, inject, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { quoteTarget } from '../lib/file-quote'
 import { markdownSource } from '../lib/markdown'
 import { liveImage } from '../lib/reply-image'
 import { useImagePreviewStore } from '../stores/image-preview'
+const connectionConfig = useAstralConnection()
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ src: string; alt: string; fit?: string; svg?: Readonly<Record<string, unknown>> }>()
@@ -15,7 +17,7 @@ const { t } = useI18n()
 const media = useTemplateRef<HTMLImageElement | SVGImageElement>('media')
 const failed = shallowRef<ReturnType<typeof liveImage>>()
 const resolved = computed(() => context?.value.assistantReply
-  ? liveImage(props.src, context.value.sessionID, window.location.origin) : undefined)
+  ? liveImage(props.src, context.value.sessionID, window.location.origin, connectionConfig.resource, connectionConfig.url('/')) : undefined)
 const image = computed(() => failed.value === resolved.value ? undefined : resolved.value)
 const fallback = computed(() => [props.alt, t('imageLoadFailed')].filter(Boolean).join(' · '))
 const geometry = computed(() => {

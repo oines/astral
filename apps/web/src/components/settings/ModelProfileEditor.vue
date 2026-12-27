@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { saveModel, describeModel, modelRecommendation, type AstralCoreReasoningOptions as Reasoning, type AstralCoreModelsIntegrationDiscovery as Discovery } from '@astral/sdk'
 import { Button, Modal, Select } from '@astral/ui'
@@ -8,6 +9,7 @@ import { clone, newMeta, object, request, jsonEqual } from '../../lib/api'
 import { useAction } from '../../composables/useAction'
 import { modelReasoning, reasoningSelection } from '../../lib/model-reasoning'
 import ReasoningFormatSelect from './ReasoningFormatSelect.vue'
+const { sdk } = useAstralConnection()
 const props = defineProps<{ open: boolean; provider?: Provider; profile?: Profile; suggestion?: Discovery; catalog: Discovery[] }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; saved: [profile: Profile] }>()
 const { t } = useI18n()
@@ -68,7 +70,7 @@ function chooseModel(id: string) {
   pendingLookup = (async () => {
     try {
       const original = props.profile?.model_id === modelID ? { id: modelID, name: props.profile.name, recommendations: props.profile.recommendations, recommendation_target: props.profile.recommendation_target, protocol: props.profile.protocol, dialect: props.profile.dialect, source: props.profile.catalog_source, recommendation_sources: props.profile.recommendation_sources } : undefined
-      const match = original || props.catalog.find(m => m.id === modelID) || (props.suggestion?.id === modelID ? props.suggestion : undefined) || await request(modelRecommendation({ path: { id: providerID }, query: { model_id: modelID } }))
+      const match = original || props.catalog.find(m => m.id === modelID) || (props.suggestion?.id === modelID ? props.suggestion : undefined) || await request(modelRecommendation({ ...sdk, path: { id: providerID }, query: { model_id: modelID } }))
       if (epoch !== lookupEpoch || !props.open || !form.value || form.value.model_id.trim() !== modelID || props.provider?.id !== providerID) return
       applyRecommendation(match, modelID, previousJSON, previousRoute)
     } catch (error) {
@@ -148,7 +150,7 @@ watch(() => [props.open, JSON.stringify(form.value), defaultsJSON.value, reasoni
   if (!props.open || !form.value?.model_id.trim()) return
   previewTimer = setTimeout(async () => {
     try {
-      const described = await request(describeModel({ body: draftProfile() }))
+      const described = await request(describeModel({ ...sdk, body: draftProfile() }))
       if (epoch === previewEpoch && props.open && form.value) {
         if (!jsonEqual(described.recommendations, form.value.recommendations)) {
           const oldValues = effective.value
@@ -200,7 +202,7 @@ async function save() {
     await pendingLookup
     if (!form.value) return
     const copy = draftProfile()
-    const saved = await request(saveModel({ body: copy }))
+    const saved = await request(saveModel({ ...sdk, body: copy }))
     emit('saved', saved); emit('update:open', false)
   })
 }

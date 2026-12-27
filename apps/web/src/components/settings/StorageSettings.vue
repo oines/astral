@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
+import { useAstralNavigation } from '../../navigation'
 import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -12,6 +14,8 @@ import { platformLabel } from '../../lib/im-platforms'
 import StorageDisk from './StorageDisk.vue'
 import StorageSources from './StorageSources.vue'
 import StorageChatDetails from './StorageChatDetails.vue'
+const { sdk } = useAstralConnection()
+const nav = useAstralNavigation()
 
 const { t, locale } = useI18n()
 const route = useRoute()
@@ -30,7 +34,7 @@ const load = createStorageLoader(async fresh => {
   error.value = ''
   reclaimReadError.value = ''
   try {
-    snapshot.value = fresh ? await request(refreshStorage()) : await request(manageStorage())
+    snapshot.value = fresh ? await request(refreshStorage(sdk)) : await request(manageStorage(sdk))
     if (!snapshot.value.agents.some(item => item.agent_id === filter.value)) filter.value = ''
     if (['idle', 'complete'].includes(snapshot.value.reclaim.state)) recentDeletion.value = false
   } catch (cause) { error.value = errorText(cause) }
@@ -54,7 +58,7 @@ watch(() => {
   cleanup(() => controller.abort())
   reclaimReadError.value = ''
   try {
-    const latest = await request(manageStorage({ query: { wait_for_reclaim: true }, signal: controller.signal }))
+    const latest = await request(manageStorage({ ...sdk, query: { wait_for_reclaim: true }, signal: controller.signal }))
     if (controller.signal.aborted || !snapshot.value) return
     snapshot.value.physical = latest.physical
     snapshot.value.reclaim = latest.reclaim
@@ -74,7 +78,7 @@ onActivated(async () => {
       <RouterLink
         v-if="chatID"
         class="storage-back"
-        to="/settings/storage"
+        :to="nav.settings('storage')"
       >
         <ArrowLeft />{{ t('storageOverview') }}
       </RouterLink>

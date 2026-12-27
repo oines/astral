@@ -2,7 +2,8 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, Modal } from '@astral/ui'
-import { manualCopyText } from '../composables/useClipboard'
+import { useManualCopyText } from '../composables/useClipboard'
+const manualCopyText = useManualCopyText()
 const { t } = useI18n()
 const text = ref<HTMLTextAreaElement>()
 const open = computed({ get: () => manualCopyText.value !== undefined, set: value => { if (!value) manualCopyText.value = undefined } })

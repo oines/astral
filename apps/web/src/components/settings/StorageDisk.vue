@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { cleanupStorage, reclaimStorage } from '@astral/sdk'
@@ -7,6 +8,7 @@ import { request } from '../../lib/api'
 import { storageBytes, storageShare, type StorageSnapshot } from '../../lib/storage'
 import { useStorageAction, type StorageActionScope } from '../../composables/useStorageAction'
 import { useClipboard } from '../../composables/useClipboard'
+const { sdk } = useAstralConnection()
 
 const props = defineProps<StorageActionScope & { snapshot: StorageSnapshot; recentDeletion: boolean; readError: string }>()
 const emit = defineEmits<{ changed: [] }>()
@@ -19,13 +21,13 @@ const other = computed(() => Math.max(0, disk.value.disk_used_bytes - astral.val
 const pendingRelease = computed(() => props.recentDeletion && ['queued', 'waiting', 'running'].includes(props.snapshot.reclaim.state))
 function clean() {
   return run('clean', async () => {
-    const result = await request(cleanupStorage())
+    const result = await request(cleanupStorage(sdk))
     if (result.error) throw new Error(result.error)
     emit('changed')
   })
 }
 function retryReclaim() {
-  return run('reclaim', async () => { await request(reclaimStorage()); emit('changed') })
+  return run('reclaim', async () => { await request(reclaimStorage(sdk)); emit('changed') })
 }
 </script>
 <template>

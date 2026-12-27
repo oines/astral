@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
+import { useAstralNavigation } from '../../navigation'
 import { computed, onActivated, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useQuery } from '@pinia/colada'
@@ -8,7 +10,7 @@ import { Button, Modal, Select, Switch, SettingsRow, SettingsSection } from '@as
 import { ChevronRight, Plus, Search } from '@astral/icons'
 import { useI18n } from 'vue-i18n'
 import type { Agent } from '../../lib/types'
-import { newMeta, request } from '../../lib/api'
+import { request } from '../../lib/api'
 import { computerSummary } from '../../lib/computer-info'
 import ModelSelection from '../ModelSelection.vue'
 import type { ModelSelection as Selection } from '../../lib/model-reasoning'
@@ -20,6 +22,11 @@ import SettingsFeedback from './SettingsFeedback.vue'
 import SettingsText from './SettingsText.vue'
 import BotModelPriority from './BotModelPriority.vue'
 import BotACPAccess from './BotACPAccess.vue'
+import { useAstralHost } from '../../host'
+import BotForm from './BotForm.vue'
+const host = useAstralHost()
+const { sdk } = useAstralConnection()
+const nav = useAstralNavigation()
 
 const { t } = useI18n()
 const app = useAppStore()
@@ -28,7 +35,7 @@ const route = useRoute()
 const router = useRouter()
 const action = useAction()
 const saves = useSettingsSave()
-const searches = useQuery(listSearchProvidersQuery())
+const searches = useQuery(listSearchProvidersQuery(sdk))
 const selected = computed(() => app.agents.find(a => a.id === route.query.agent))
 const resource = computed(() => `agent:${selected.value?.id || ''}`)
 const selectedSearch = computed(() => saves.value(`${resource.value}/search`, selected.value?.search_provider_id || ''))
@@ -50,17 +57,17 @@ watch(() => [selected.value?.id, selected.value?.persona], () => {
 })
 const platform = computed(() => typeof route.query.platform === 'string' ? route.query.platform : route.query.tab === 'channels' ? 'telegram' : '')
 const computersPage = computed(() => route.query.tab === 'computers' && !platform.value)
-const creating = ref<Agent>()
+const creating = ref(false)
 const deleting = ref<Agent>()
 const search = ref('')
 const visibleAgents = computed(() => app.agents.filter(a => a.name.toLocaleLowerCase().includes(search.value.toLocaleLowerCase())))
 const computers = computed(() => app.computers.filter(c => !c.temporary && (!c.revoked || selected.value?.allowed_computers?.includes(c.id))))
 const allowedComputers = computed(() => app.computers.filter(c => !c.temporary && !c.revoked && selected.value?.allowed_computers?.includes(c.id)))
 
-function newBot() { action.error.value = ''; creating.value = { ...newMeta(), name: '', avatar: '', default_model_id: '', model_auto_restore: false, handoff_enabled: false, intelligent_ui_enabled: false, allowed_computers: [] } }
-function openAgent(id: string) { void router.push({ path: '/settings/agents', query: { agent: id } }) }
+function newBot() { action.error.value = ''; creating.value = true }
+function openAgent(id: string) { void router.push({ path: nav.settings('agents'), query: { agent: id } }) }
 async function latest(id: string) {
-  const value = (await request(listAgents())).find(a => a.id === id)
+  const value = (await request(listAgents(sdk))).find(a => a.id === id)
   if (!value) throw { code: 'not_found', message: t('botMissing') }
   return value
 }
@@ -70,7 +77,7 @@ async function update(id: string, field: string, patch: Partial<Agent> | ((agent
     write: async () => {
       const current = await latest(id)
       applied = typeof patch === 'function' ? patch(current) : patch
-      if (Object.entries(applied).some(([key, value]) => JSON.stringify(current[key as keyof Agent]) !== JSON.stringify(value))) saves.confirmAgent(await request(saveAgent({ body: { ...current, ...applied } })))
+      if (Object.entries(applied).some(([key, value]) => JSON.stringify(current[key as keyof Agent]) !== JSON.stringify(value))) saves.confirmAgent(await request(saveAgent({ ...sdk, body: { ...current, ...applied } })))
       await app.refresh().catch(() => undefined)
     },
     reconcile: async () => {
@@ -103,11 +110,11 @@ function applyPersona() {
   persona.value = value
   return update(selected.value.id, 'persona', { persona: value })
 }
-async function create() {
+async function create(input: Agent) {
   await action.run(async () => {
     if (!creating.value) return
-    const bot = await request(saveAgent({ body: { ...creating.value, name: creating.value.name.trim() } }))
-    creating.value = undefined
+    const bot = host.createBot ? await host.createBot(input) : await request(saveAgent({ ...sdk, body: input }))
+    creating.value = false
     await app.refresh()
     openAgent(bot.id)
   })
@@ -116,12 +123,13 @@ async function remove() {
   const bot = deleting.value
   if (!bot || action.busy.value) return
   await action.run(async () => {
-    await request(deleteAgent({ path: { id: bot.id }, query: { revision: bot.revision } }))
+    if (host.deleteBot) await host.deleteBot(bot)
+    else await request(deleteAgent({ ...sdk, path: { id: bot.id }, query: { revision: bot.revision } }))
     app.forgetAgent(bot.id)
     for (const key of Object.keys(saves.drafts)) if (key.startsWith(`agent:${bot.id}/`)) delete saves.drafts[key]
     deleting.value = undefined
     await app.refresh().catch(() => undefined)
-    await router.push('/settings/agents')
+    await router.push(nav.settings('agents'))
   })
 }
 function preventDeleteDismiss(event: Event) { if (action.busy.value) event.preventDefault() }
@@ -281,7 +289,7 @@ function preventDeleteDismiss(event: Event) { if (action.busy.value) event.preve
           </SettingsRow>
           <div class="settings-group-footer">
             <RouterLink
-              to="/settings/models"
+              :to="nav.settings('models')"
               class="settings-inline-link"
             >
               {{ t('manageModels') }}<ChevronRight />
@@ -301,7 +309,7 @@ function preventDeleteDismiss(event: Event) { if (action.busy.value) event.preve
           </SettingsRow>
           <div class="settings-group-footer">
             <RouterLink
-              to="/settings/search"
+              :to="nav.settings('search')"
               class="settings-inline-link"
             >
               {{ t('manageSearchServices') }}<ChevronRight />
@@ -379,7 +387,7 @@ function preventDeleteDismiss(event: Event) { if (action.busy.value) event.preve
             :label="t('manageComputerConnections')"
           >
             <RouterLink
-              to="/settings/computers"
+              :to="nav.settings('computers')"
               class="button button-secondary"
             >
               {{ t('manageComputers') }}<ChevronRight />
@@ -430,52 +438,15 @@ function preventDeleteDismiss(event: Event) { if (action.busy.value) event.preve
     <Modal
       :open="!!creating"
       :title="t('newAgent')"
-      @update:open="value => { if (!value) creating = undefined }"
+      @update:open="value => { if (!value) creating = false }"
     >
-      <form
+      <BotForm
         v-if="creating"
-        class="stack"
-        @submit.prevent="create"
-      >
-        <p
-          v-if="action.error.value"
-          class="error-box"
-          role="alert"
-        >
-          {{ action.error.value }}
-        </p>
-        <label class="label">{{ t('name') }}<input
-          v-model="creating.name"
-          required
-          autofocus
-        ></label>
-        <label class="label">{{ t('avatar') }}<input
-          v-model="creating.avatar"
-          maxlength="8"
-          :placeholder="creating.name.slice(0, 1)"
-        ></label>
-        <label class="label">{{ t('defaultModel') }}<ModelSelection
-          :model-value="creating.default_model_id || ''"
-          :reasoning="creating.default_reasoning"
-          :label="t('defaultModel')"
-          :empty-label="t('chooseInConversation')"
-          @select="value => { if (creating) { creating.default_model_id = value.profile_id; creating.default_reasoning = value.reasoning } }"
-        /></label>
-        <div class="form-footer">
-          <Button
-            variant="ghost"
-            @click="creating = undefined"
-          >
-            {{ t('cancel') }}
-          </Button><Button
-            type="submit"
-            variant="primary"
-            :busy="action.busy.value"
-          >
-            {{ t('newAgent') }}
-          </Button>
-        </div>
-      </form>
+        :busy="action.busy.value"
+        :error="action.error.value"
+        @submit="create"
+        @cancel="creating = false"
+      />
     </Modal>
   </div>
 </template>

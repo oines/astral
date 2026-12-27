@@ -1,11 +1,15 @@
-import { onScopeDispose, ref } from 'vue'
+import { hasInjectionContext, inject, onScopeDispose, ref, type InjectionKey, type Ref } from 'vue'
 import { copyToClipboard } from '../lib/browser'
 
 // A shared dialog keeps the requested text available when the browser blocks
 // both clipboard APIs. It never reports success for a rejected copy.
-export const manualCopyText = ref<string>()
+export const clipboardKey: InjectionKey<Ref<string | undefined>> = Symbol('Astral clipboard')
+export function useManualCopyText() {
+  return hasInjectionContext() ? inject(clipboardKey, () => ref<string>(), true) : ref<string>()
+}
 
 export function useClipboard() {
+  const manualCopyText = useManualCopyText()
   const copied = ref(false)
   let timer: ReturnType<typeof setTimeout> | undefined
   onScopeDispose(() => clearTimeout(timer))
@@ -19,5 +23,5 @@ export function useClipboard() {
     } else manualCopyText.value = text
     return success
   }
-  return { copy, copied }
+  return { copy, copied, manualCopyText }
 }

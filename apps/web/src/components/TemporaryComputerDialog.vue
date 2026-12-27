@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../connection'
 import { computed, ref, useId, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { enrollComputer, getEnrollment, type AstralInternalComputersEnrollmentResult, type AstralInternalHttpapiEnrollmentStatus } from '@astral/sdk'
@@ -14,6 +15,7 @@ import { useAction } from '../composables/useAction'
 import EnrollmentCommand from './EnrollmentCommand.vue'
 import { useAppStore } from '../stores/app'
 import DownloadSourceRow from './settings/DownloadSourceRow.vue'
+const { sdk } = useAstralConnection()
 
 const props = defineProps<{
   sessionId: string
@@ -107,7 +109,7 @@ async function generate() {
     try {
       const targetSessionID = props.sessionId || await props.ensureSession()
       if (!isCurrent()) return
-      const result = await request(enrollComputer({
+      const result = await request(enrollComputer({ ...sdk,
         body: {
           container: false,
           temporary: true,
@@ -133,7 +135,7 @@ useIntervalFn(async () => {
   try {
     if (enrollment.value?.state === 'waiting') {
       const id = enrollment.value.id
-      const value = await request(getEnrollment({ path: { id } }))
+      const value = await request(getEnrollment({ ...sdk, path: { id } }))
       if (!open.value || enrollment.value?.id !== id) return
       enrollment.value = value
       if (value.computer_id) {

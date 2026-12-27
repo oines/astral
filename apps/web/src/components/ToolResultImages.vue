@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../connection'
 import { computed, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Entry } from '../lib/types'
@@ -6,12 +7,13 @@ import { object } from '../lib/api'
 import { fileToolTarget, imageDimensions, toolResultImages } from '../lib/tool-presentation'
 import { quoteTarget } from '../lib/file-quote'
 import { useImagePreviewStore } from '../stores/image-preview'
+const connectionConfig = useAstralConnection()
 
 const props = defineProps<{ entry: Entry; sessionID: string }>()
 const { t } = useI18n()
 const preview = useImagePreviewStore()
 const target = inject(quoteTarget, undefined)
-const images = computed(() => toolResultImages(props.entry, props.sessionID))
+const images = computed(() => toolResultImages(props.entry, props.sessionID, connectionConfig.resource))
 const name = computed(() => String(object(props.entry.tool?.invocation.call.arguments).path || t('imagePreviewTitle')))
 function open(index: number) {
   const tool = props.entry.tool?.invocation.call.name

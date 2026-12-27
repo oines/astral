@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../connection'
+import { useAstralNavigation } from '../navigation'
+import { useStorageKey } from '../host'
 import { computed, onBeforeUnmount, provide, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -21,13 +24,20 @@ import Transcript from '../components/Transcript.vue'
 import ChatLoading from '../components/ChatLoading.vue'
 import ContextSurface from '../components/ContextSurface.vue'
 import SchedulesPage from './SchedulesPage.vue'
+const connectionConfig = useAstralConnection()
+const { sdk } = connectionConfig
+const nav = useAstralNavigation()
+const storageKeyFor = useStorageKey()
 const route = useRoute()
 const router = useRouter()
 const app = useAppStore()
 const surface = useSurfaceStore()
 const { t } = useI18n()
-const id = ref(typeof route.params.id === 'string' ? route.params.id : '')
-watch(() => route.path, path => { if (!path.startsWith('/settings')) id.value = typeof route.params.id === 'string' ? route.params.id : '' })
+const props = defineProps<{ sessionId?: string }>()
+const id = ref('')
+watch([() => route.path, () => props.sessionId], ([path, session]) => {
+  if (!nav.inSettings(path)) id.value = session ?? (typeof route.params.id === 'string' ? route.params.id : '')
+}, { immediate: true })
 const live = useSession(id)
 function rememberPosition(state: SessionState, position: TranscriptPosition) { state.scrollPosition = position }
 const view = computed(() => {
@@ -80,18 +90,18 @@ const initialView = computed<SessionView>(() => {
   return { ...newMeta(), agent_id: app.activeAgentID, title: t('newSession'), archived: false, pinned: false, source: 'web', selection, head_id: '', rollout_id: '', event_sequence: 0, status: 'idle', can_continue: false, model_available: readyToStart.value, model_fallback_active: false, approvals: [], pending: [], unresolved: [], profile_id: selection.id, reasoning: selection.reasoning, computer_id: activeAgent.value?.default_computer_id || '' }
 })
 async function started(sessionID: string) {
-  await router.push(`/sessions/${sessionID}`)
+  await router.push(nav.session(sessionID))
   try { await app.refresh() } catch (e) { error.value = errorText(e) }
 }
 async function fork(entryID: string) {
   error.value = ''
-  const retryKey = `astral:fork:${id.value}:${entryID}`
+  const retryKey = storageKeyFor(`astral:fork:${id.value}:${entryID}`)
   const targetID = sessionStorage.getItem(retryKey) || `session_${randomID()}`
   sessionStorage.setItem(retryKey, targetID)
   try {
-    const session = await request(forkSession({ path: { id: id.value }, body: { id: targetID, entry_id: entryID, title: '' } }))
+    const session = await request(forkSession({ ...sdk, path: { id: id.value }, body: { id: targetID, entry_id: entryID, title: '' } }))
     await app.refresh()
-    await router.push(`/sessions/${session.id}`)
+    await router.push(nav.session(session.id))
     sessionStorage.removeItem(retryKey)
   } catch (e) { error.value = errorText(e) }
 }
@@ -101,7 +111,7 @@ async function doCompact() {
   compactingIDs.value.add(targetID)
   error.value = ''
   try {
-    await request(compactSession({ path: { id: targetID }, body: { instructions: instructions.value } }))
+    await request(compactSession({ ...sdk, path: { id: targetID }, body: { instructions: instructions.value } }))
     if (id.value === targetID) compact.value = false
   } catch (e) {
     if (id.value === targetID) error.value = errorText(e)
@@ -118,9 +128,9 @@ async function restore() {
 }
 watch(archived, value => { if (value) compact.value = false })
 function shortcut(e: KeyboardEvent) {
-  if (route.path.startsWith('/settings') || e.defaultPrevented) return
+  if (nav.inSettings(route.path) || e.defaultPrevented) return
   if (e.key === 'Escape' && app.sidebar && window.innerWidth < 760) { e.preventDefault(); app.sidebar = false }
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); void router.push('/') }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); void router.push(nav.home) }
 }
 window.addEventListener('keydown', shortcut)
 onBeforeUnmount(() => { window.removeEventListener('keydown', shortcut); surface.setSession('') })
@@ -151,7 +161,7 @@ watch(id, value => {
       <PanelLeftOpen v-else />
     </Button>
     <Button
-      v-if="id && !surface.current && route.path !== '/schedules'"
+      v-if="id && !surface.current && route.path !== nav.schedules"
       class="workspace-reopen"
       size="icon"
       variant="ghost"
@@ -174,10 +184,12 @@ watch(id, value => {
       @after-leave="sidebarClosed"
       @after-enter="sidebarOpened"
     >
-      <Sidebar
+      <slot
         v-if="app.sidebar"
-        :inert="!app.sidebar"
-      />
+        name="sidebar"
+      >
+        <Sidebar :inert="!app.sidebar" />
+      </slot>
     </Transition>
     <div
       class="chat-workspace"
@@ -185,9 +197,9 @@ watch(id, value => {
     >
       <main class="chat-main">
         <KeepAlive>
-          <SchedulesPage v-if="route.path === '/schedules'" />
+          <SchedulesPage v-if="route.path === nav.schedules" />
         </KeepAlive>
-        <template v-if="route.path !== '/schedules' && !id">
+        <template v-if="route.path !== nav.schedules && !id">
           <div class="welcome">
             <AstralLogo class="welcome-logo" />
             <template v-if="readyToStart">
@@ -208,20 +220,20 @@ watch(id, value => {
               </p><div class="row wrap">
                 <RouterLink
                   v-if="!app.availableModels.length"
-                  to="/settings/models"
+                  :to="nav.settings('models')"
                   class="button button-primary"
                 >
                   {{ t('setupModels') }}<ArrowRight />
                 </RouterLink><RouterLink
                   v-if="activeAgent"
-                  :to="{ path: '/settings/agents', query: { agent: activeAgent.id } }"
+                  :to="{ path: nav.settings('agents'), query: { agent: activeAgent.id } }"
                   class="button"
                   :class="app.availableModels.length ? 'button-primary' : 'button-secondary'"
                 >
                   {{ t('setupBotSettings') }}
                 </RouterLink><RouterLink
                   v-else
-                  to="/settings/agents"
+                  :to="nav.settings('agents')"
                   class="button button-secondary"
                 >
                   {{ t('setupAgent') }}
@@ -230,7 +242,7 @@ watch(id, value => {
             </div>
           </div>
         </template>
-        <template v-else-if="route.path !== '/schedules' && view">
+        <template v-else-if="route.path !== nav.schedules && view">
           <div
             v-if="error || live.error.value"
             class="chat-error error-box"
@@ -265,7 +277,7 @@ watch(id, value => {
             </p>
             <div class="row">
               <a
-                :href="`/api/v1/sessions/${id}/rollout`"
+                :href="connectionConfig.resource(`/api/v1/sessions/${encodeURIComponent(id)}/rollout`)"
                 class="button button-ghost button-small"
               ><Download />{{ t('export') }}</a>
               <Button
@@ -279,7 +291,7 @@ watch(id, value => {
           </div>
         </template>
         <div
-          v-else-if="route.path !== '/schedules' && app.deletedSessions.has(id)"
+          v-else-if="route.path !== nav.schedules && app.deletedSessions.has(id)"
           class="chat-load-error"
           role="status"
         >
@@ -288,7 +300,7 @@ watch(id, value => {
           </p>
         </div>
         <div
-          v-else-if="route.path !== '/schedules' && live.error.value"
+          v-else-if="route.path !== nav.schedules && live.error.value"
           class="chat-load-error"
           role="alert"
         >
@@ -302,7 +314,7 @@ watch(id, value => {
           </Button>
         </div>
         <ChatLoading
-          v-else-if="route.path !== '/schedules' && showChatLoading"
+          v-else-if="route.path !== nav.schedules && showChatLoading"
           :reconnecting="live.connection.value === 'reconnecting'"
         />
       </main>

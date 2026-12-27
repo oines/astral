@@ -1,5 +1,5 @@
 import { ref, type Ref } from 'vue'
-import { authAPI } from '../lib/auth'
+import { useAuthAPI } from '../lib/auth'
 import { useAction } from './useAction'
 
 type Account = { configured: boolean; username: string }
@@ -13,6 +13,7 @@ type Options = {
 }
 
 export function useWebAccountSettings(options: Options) {
+  const authAPI = useAuthAPI()
   const username = ref('')
   const usernameDirty = ref(false)
   const password = ref('')

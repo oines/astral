@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
 import { computed, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, onErrorCaptured, onMounted, ref, shallowRef, watch, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, useDelayedPending } from '@astral/ui'
@@ -12,6 +13,7 @@ import { useClipboard } from '../../composables/useClipboard'
 import { selectFilePreview } from './preview-registry'
 import { createPreviewScrollState } from './preview-scroll'
 import DownloadFilePreview from './renderers/DownloadFilePreview.vue'
+const connectionConfig = useAstralConnection()
 
 const props = withDefaults(defineProps<{ file: PreviewFile; sessionID: string; computerName?: string }>(), { computerName: '' })
 const { t } = useI18n()
@@ -146,7 +148,7 @@ const native = useFileReveal(() => ({ computerID: props.file.computer_id, sessio
           <ExternalLink />
         </Button>
         <a
-          :href="previewFileURL(file, sessionID, true)"
+          :href="connectionConfig.resource(previewFileURL(file, sessionID, true))"
           class="button button-ghost button-icon"
           :aria-label="t('download')"
         ><Download /></a>

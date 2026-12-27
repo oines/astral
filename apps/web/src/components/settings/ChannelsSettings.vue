@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
+import { useAstralNavigation } from '../../navigation'
 import QRCode from 'qrcode'
 import { computed, onActivated, onDeactivated, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -19,6 +21,8 @@ import SettingsFeedback from './SettingsFeedback.vue'
 import SettingsText from './SettingsText.vue'
 import IMConnectionFields from './IMConnectionFields.vue'
 import { adapterInfo, adapterLabel, imAdapters, platformLabel } from '../../lib/im-platforms'
+const { sdk } = useAstralConnection()
+const nav = useAstralNavigation()
 
 type Connection = AstralInternalDomainConnection
 type Conversation = AstralInternalDomainConversation
@@ -30,9 +34,9 @@ const router = useRouter()
 const action = useAction()
 const createAction = useAction()
 const saves = useSettingsSave()
-const list = useQuery(listConnectionsQuery())
-const conversations = useQuery(listConversationsQuery())
-const bindings = useQuery(listBindingsQuery())
+const list = useQuery(listConnectionsQuery(sdk))
+const conversations = useQuery(listConversationsQuery(sdk))
+const bindings = useQuery(listBindingsQuery(sdk))
 const polling = useIntervalFn(() => {
   if (document.visibilityState === 'visible') void Promise.allSettled([list.refetch(), conversations.refetch(), bindings.refetch()])
 }, 3000)
@@ -90,7 +94,7 @@ watch(account, value => {
 }, { immediate: true })
 watch(accountID, () => { search.value = ''; action.error.value = ''; adding.value = false; removing.value = undefined; deleting.value = false; expanding.value = undefined; expandingAnchor.value = undefined })
 watch(() => [route.fullPath, props.agentID, props.platform], () => {
-  if (route.path === '/settings/agents' && route.query.agent === props.agentID && route.query.connect === '1' && route.query.platform === props.platform && imAdapters.some(a => a.platform === props.platform)) {
+  if (route.path === nav.settings('agents') && route.query.agent === props.agentID && route.query.connect === '1' && route.query.platform === props.platform && imAdapters.some(a => a.platform === props.platform)) {
     createAccount()
     const query = { ...route.query }
     delete query.connect
@@ -109,12 +113,12 @@ function chatKind(conversation: Conversation) {
   if (conversation.kind === 'topic') return t('topicChat', { id: conversation.topic_id })
   return t(conversation.kind === 'private' ? 'privateChat' : conversation.kind === 'channel' ? 'channelChat' : 'groupChat')
 }
-function accountRoute(id?: string) { return { path: '/settings/agents', query: { agent: props.agentID, platform: props.platform, ...(id ? { account: id } : {}) } } }
+function accountRoute(id?: string) { return { path: nav.settings('agents'), query: { agent: props.agentID, platform: props.platform, ...(id ? { account: id } : {}) } } }
 function input(value: Connection): AstralInternalHttpapiConnectionInput {
   return { id: value.id, revision: value.revision, created_at: value.created_at, updated_at: value.updated_at, name: value.name, agent_id: value.agent_id, access_mode: value.access_mode, platform: value.platform, adapter: value.adapter, enabled: value.enabled, account_id: value.account_id, username: value.username, config: value.config }
 }
 async function latest(id: string) {
-  const current = (await request(listConnections())).find(c => c.id === id)
+  const current = (await request(listConnections(sdk))).find(c => c.id === id)
   if (!current) throw { code: 'not_found', message: t('accountMissing') }
   return current
 }
@@ -122,12 +126,12 @@ async function patchAccount(id: string, field: string, patch: Partial<Connection
   return saves.run(`connection:${id}`, field, {
     write: async () => {
       const current = await latest(id)
-      if (Object.entries(patch).some(([key, value]) => current[key as keyof Connection] !== value)) saves.confirm(listConnectionsQueryKey(), await request(saveConnection({ body: { ...input(current), ...patch } })))
+      if (Object.entries(patch).some(([key, value]) => current[key as keyof Connection] !== value)) saves.confirm(listConnectionsQueryKey(sdk), await request(saveConnection({ ...sdk, body: { ...input(current), ...patch } })))
       await app.refresh().catch(() => undefined)
     },
     reconcile: async () => {
       const current = await latest(id)
-      saves.confirm(listConnectionsQueryKey(), current)
+      saves.confirm(listConnectionsQueryKey(sdk), current)
       await app.refresh().catch(() => undefined)
       return Object.entries(patch).every(([key, value]) => current[key as keyof Connection] === value) ? 'applied' : 'not-applied'
     },
@@ -158,7 +162,7 @@ async function saveConnectionSettings() {
     write: async () => {
       const current = await latest(id)
       credentialID = current.credential_id
-      await request(saveConnection({ body: { ...input(current), config: { ...object(current.config), ...values }, ...(token ? { token } : {}) } }))
+      await request(saveConnection({ ...sdk, body: { ...input(current), config: { ...object(current.config), ...values }, ...(token ? { token } : {}) } }))
       await accept()
     },
     reconcile: async () => {
@@ -180,14 +184,14 @@ function reconnectWeixin() {
   if (creating.value && account.value) { creating.value.name = account.value.name; creating.value.connectionID = account.value.id }
 }
 function currentForm(form: NonNullable<typeof creating.value>) {
-  return pageActive.value && creating.value === form && form.agentID === props.agentID && form.platform === props.platform && route.path === '/settings/agents' && route.query.agent === form.agentID && (route.query.platform || (route.query.tab === 'channels' ? 'telegram' : '')) === form.platform
+  return pageActive.value && creating.value === form && form.agentID === props.agentID && form.platform === props.platform && route.path === nav.settings('agents') && route.query.agent === form.agentID && (route.query.platform || (route.query.tab === 'channels' ? 'telegram' : '')) === form.platform
 }
 async function connected(id: string, form: NonNullable<typeof creating.value>) {
   if (!currentForm(form)) return
   const attempt = connectionAttempt
   creating.value = undefined; login.value = undefined
   await app.refresh().catch(() => undefined)
-  if (pageActive.value && attempt === connectionAttempt && route.query.agent === form.agentID && (route.query.platform || (route.query.tab === 'channels' ? 'telegram' : '')) === form.platform) await router.push({ path: '/settings/agents', query: { agent: form.agentID, platform: form.platform, account: id } })
+  if (pageActive.value && attempt === connectionAttempt && route.query.agent === form.agentID && (route.query.platform || (route.query.tab === 'channels' ? 'telegram' : '')) === form.platform) await router.push({ path: nav.settings('agents'), query: { agent: form.agentID, platform: form.platform, account: id } })
 }
 async function connectAccount() {
   const form = creating.value
@@ -197,12 +201,12 @@ async function connectAccount() {
   try {
     if (form.adapter === 'weixin.ilink') {
       login.value = undefined; verifyCode.value = ''
-      const result = await request(startWeixinLogin({ path: { id: form.agentID }, body: { name: form.name.trim(), connection_id: form.connectionID || undefined } }))
+      const result = await request(startWeixinLogin({ ...sdk, path: { id: form.agentID }, body: { name: form.name.trim(), connection_id: form.connectionID || undefined } }))
       if (currentForm(form) && attempt === connectionAttempt) login.value = result
       return
     }
     const config = Object.fromEntries(Object.entries(form.values).map(([key, value]) => [key, value.trim()]))
-    const result = await request(saveConnection({ body: { ...newMeta(), name: form.name.trim(), agent_id: form.agentID, platform: form.platform, adapter: form.adapter, access_mode: 'specified', enabled: true, config, token: form.token.trim() } }))
+    const result = await request(saveConnection({ ...sdk, body: { ...newMeta(), name: form.name.trim(), agent_id: form.agentID, platform: form.platform, adapter: form.adapter, access_mode: 'specified', enabled: true, config, token: form.token.trim() } }))
     if (attempt === connectionAttempt) await connected(result.id, form)
   } catch (error) {
     if (currentForm(form) && attempt === connectionAttempt) createAction.error.value = errorText(error)
@@ -214,7 +218,7 @@ async function pollQR(submitCode = false) {
   const pending = login.value; const form = creating.value
   qrPolling.value = true
   try {
-    const result = await request(pollWeixinLogin({ path: { id: pending.id }, body: { verify_code: submitCode ? verifyCode.value || undefined : undefined } }))
+    const result = await request(pollWeixinLogin({ ...sdk, path: { id: pending.id }, body: { verify_code: submitCode ? verifyCode.value || undefined : undefined } }))
     if (login.value !== pending || !currentForm(form)) return
     pending.status = result.status
     if (result.status !== 'need_verifycode') verifyCode.value = ''
@@ -240,7 +244,7 @@ async function removeChat() {
     if (current.access_mode !== 'specified') throw new Error(t('accessAllChatsHint'))
     await bindings.refetch()
     const binding = chatBinding(target.id)
-    if (binding) await request(unbindConversation({ path: { id: binding.id }, query: { revision: binding.revision } }))
+    if (binding) await request(unbindConversation({ ...sdk, path: { id: binding.id }, query: { revision: binding.revision } }))
     removing.value = undefined
     await app.refresh()
   })
@@ -255,15 +259,15 @@ function displayedPreference(conversation: Conversation, field: ChatPreference) 
 async function setChatPreference(conversation: Conversation, field: ChatPreference, enabled: boolean) {
   const id = conversation.id
   const update = field === 'observation' ? setConversationObservationContext : setConversationProactive
-  const latestChat = async () => (await request(listConversations())).find(c => c.id === id)
-  const confirm = (current: Conversation) => saves.confirm(listConversationsQueryKey(), {
+  const latestChat = async () => (await request(listConversations(sdk))).find(c => c.id === id)
+  const confirm = (current: Conversation) => saves.confirm(listConversationsQueryKey(sdk), {
     ...current, observation_context_disabled: !!current.observation_context_disabled,
   })
   await saves.run(`conversation:${id}`, field, {
     write: async () => {
       const current = await latestChat()
       if (!current) throw { code: 'not_found', message: t('noMatchingChats') }
-      if (chatPreference(current, field) !== enabled) confirm(await request(update({ path: { id }, body: { revision: current.revision, enabled } })))
+      if (chatPreference(current, field) !== enabled) confirm(await request(update({ ...sdk, path: { id }, body: { revision: current.revision, enabled } })))
       else confirm(current)
       await conversations.refetch().catch(() => undefined)
     },
@@ -280,7 +284,7 @@ async function removeConnection() {
   if (!target) return
   await action.run(async () => {
     const current = await latest(target.id)
-    await request(deleteConnection({ path: { id: target.id }, query: { revision: current.revision } }))
+    await request(deleteConnection({ ...sdk, path: { id: target.id }, query: { revision: current.revision } }))
     deleting.value = false
     await app.refresh()
     await router.push(accountRoute())
@@ -480,7 +484,7 @@ async function removeConnection() {
           class="account-chat-row"
         >
           <RouterLink
-            :to="`/sessions/${chatBinding(conversation.id)?.session_id}`"
+            :to="nav.session(chatBinding(conversation.id)!.session_id)"
             class="channel-chat-name"
           >
             <span class="resource-symbol"><User v-if="conversation.kind === 'private'" /><MessageCircle v-else /></span>

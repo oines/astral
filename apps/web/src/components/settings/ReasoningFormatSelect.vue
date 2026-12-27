@@ -1,15 +1,17 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
 import { computed } from 'vue'
 import { useQuery } from '@pinia/colada'
 import { useI18n } from 'vue-i18n'
 import { reasoningFormats } from '@astral/sdk'
 import { Select } from '@astral/ui'
 import { request, errorText } from '../../lib/api'
+const { sdk } = useAstralConnection()
 
 const props = defineProps<{ modelValue: string; protocol: string; inheritLabel: string }>()
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 const { t } = useI18n()
-const formats = useQuery({ key: () => ['reasoning-formats', props.protocol], query: () => request(reasoningFormats({ query: { protocol: props.protocol } })) })
+const formats = useQuery({ key: () => ['reasoning-formats', props.protocol], query: () => request(reasoningFormats({ ...sdk, query: { protocol: props.protocol } })) })
 const options = computed(() => {
   const values = [...(formats.data.value || [])]
   if (props.modelValue && !values.includes(props.modelValue)) values.push(props.modelValue)

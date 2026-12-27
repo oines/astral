@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { computerMaintenance, updateComputerDaemon, type AstralInternalDomainComputerMaintenance } from '@astral/sdk'
 import { Button, ConfirmPopover, SettingsRow, SettingsSection, useDelayedPending } from '@astral/ui'
@@ -9,6 +10,7 @@ import { applyDownloadSource, useDownloadSource } from '../../lib/download-sourc
 import CopyValue from '../CopyValue.vue'
 import DownloadSourceRow from './DownloadSourceRow.vue'
 import { useAction } from '../../composables/useAction'
+const { sdk } = useAstralConnection()
 
 const props = defineProps<{ computer: Computer }>()
 const { t } = useI18n()
@@ -42,7 +44,7 @@ async function load() {
   if (local.value || props.computer.revoked || props.computer.temporary) return
   loading.value = true
   try {
-    const result = await request(computerMaintenance({ path: { id: props.computer.id } }))
+    const result = await request(computerMaintenance({ ...sdk, path: { id: props.computer.id } }))
     if (current === generation) maintenance.value = result
   } catch (e) { if (current === generation) error.value = errorText(e) }
   finally {
@@ -57,7 +59,7 @@ async function update() {
   await action.run(async () => {
     const previous = maintenance.value?.update.started_at
     try {
-      const result = await request(updateComputerDaemon({
+      const result = await request(updateComputerDaemon({ ...sdk,
         path: { id: props.computer.id },
         body: { github_proxy: downloadSource.proxy.value },
       }))

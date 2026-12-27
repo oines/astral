@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, reactive, ref, type EffectScope } from 'vue'
 import { useSession } from './useSession'
 import { transcriptGroups } from '../lib/session-state'
@@ -6,7 +7,7 @@ import type { Entry, Snapshot } from '../lib/types'
 import type { SubagentActivity } from '../lib/subagents'
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), app: undefined as unknown as { authorized: boolean; sessionViews: Record<string, unknown> } }))
-vi.mock('@astral/sdk/client', () => ({ client: { get: mocks.get, setConfig: vi.fn(), interceptors: { response: { use: vi.fn() } } } }))
+vi.mock('@astral/sdk', () => ({ sessionTimeline: mocks.get }))
 vi.mock('../stores/app', () => ({ useAppStore: () => mocks.app }))
 vi.mock('../stores/auth', () => ({ useAuthStore: () => ({ refresh: vi.fn() }) }))
 class Source {
@@ -36,6 +37,7 @@ function shownActivities(session: ReturnType<typeof useSession>) {
 }
 let scope: EffectScope
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.useFakeTimers()
   vi.stubGlobal('EventSource', Source)
   Source.all = []
@@ -52,6 +54,21 @@ async function reconnect(session: ReturnType<typeof useSession>) {
 }
 
 describe('session transport reconciliation', () => {
+  it('rejects a mismatched snapshot, then ignores late frames after resync', async () => {
+    const session = scope.run(() => useSession(ref('chat')))!
+    const foreign = snapshot([entry('foreign', 1)])
+    foreign.view.id = 'elsewhere'
+    Source.all[0]!.emit('snapshot', foreign)
+    expect(mocks.app.sessionViews).toEqual({})
+    await vi.advanceTimersByTimeAsync(1000)
+    const first = Source.all[1]!
+    first.emit('snapshot', snapshot([entry('first', 1)]))
+    first.emit('resync', { reason: 'overflow' })
+    first.emit('snapshot', snapshot([entry('late', 2)]))
+    await vi.advanceTimersByTimeAsync(1000)
+    Source.all[2]!.emit('snapshot', snapshot([entry('first', 1), entry('next', 2)]))
+    expect(Object.keys(session.state.value.entries)).toEqual(['first', 'next'])
+  })
   it('reveals retained status rows only as delayed main-history pages reach their time range', async () => {
     let resolve!: (value: unknown) => void
     mocks.get.mockImplementation(() => new Promise(done => { resolve = done }))

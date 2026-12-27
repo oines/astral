@@ -1,9 +1,9 @@
 import { onScopeDispose, ref, shallowRef, toValue, watch, type MaybeRefOrGetter } from 'vue'
 import { errorText } from '../lib/api'
 import type { PreviewFile } from '../lib/computer-file'
-import { fileService, type FilePreviewResource, type FileService } from './useFileService'
+import { useFileService, type FilePreviewResource, type FileService } from './useFileService'
 
-export function useFilePreview(file: MaybeRefOrGetter<PreviewFile>, sessionID: MaybeRefOrGetter<string>, service: Pick<FileService, 'preview'> = fileService) {
+export function useFilePreview(file: MaybeRefOrGetter<PreviewFile>, sessionID: MaybeRefOrGetter<string>, service: Pick<FileService, 'preview'> = useFileService()) {
   const preview = shallowRef<FilePreviewResource>()
   const busy = ref(false)
   const error = ref('')

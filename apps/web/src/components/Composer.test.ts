@@ -22,7 +22,7 @@ const fixture = vi.hoisted(() => ({
   continueSession: vi.fn(async () => ({ data: { ok: true } })),
   submitInput: vi.fn(async (options: { body: { id: string; text: string; mode: string } }) => ({ data: { ok: true }, options })),
   updatePending: vi.fn(async () => ({ data: { ok: true } })),
-  inputReceipt: vi.fn(async () => ({ data: undefined, response: { status: 404 } })),
+  inputReceipt: vi.fn<({ path }: { path: { id: string; input: string } }) => Promise<{ data?: unknown; response: { status: number } }>>(async () => ({ response: { status: 404 } })),
   createSession: vi.fn(async () => ({ data: undefined as unknown as SessionView })),
   selectComputer: vi.fn(async () => ({ data: { ok: true } })),
   selectModel: vi.fn(async () => ({ data: { ok: true } })),
@@ -244,6 +244,19 @@ describe('Composer keyboard input', () => {
   })
 })
 describe('Composer slow and failed submissions', () => {
+  it.each(['same', 'other session', 'other input'])('reconciles a lost response only with a matching receipt (%s)', async kind => {
+    fixture.submitInput.mockRejectedValueOnce(new TypeError('response lost'))
+    fixture.inputReceipt.mockImplementationOnce(async ({ path }) => ({
+      response: { status: 200 },
+      data: { session_id: kind === 'other session' ? 'wrong' : path.id, input_id: kind === 'other input' ? 'wrong' : path.input, state: 'applied' },
+    }))
+    await renderInput()
+    await fixture.send!()
+    const attempt = fixture.submitInput.mock.calls[0]![0].body
+    expect(fixture.inputReceipt).toHaveBeenCalledWith({ path: { id: 'session', input: attempt.id } })
+    expect(fixture.app.drafts.session).toMatchObject(kind === 'same' ? { text: '', attempt: undefined } : { text: 'hello', attempt })
+    expect(fixture.submitInput).toHaveBeenCalledOnce()
+  })
   it('ignores repeated Enter while awaiting acceptance and does not label the active request as a retry', async () => {
     let release!: () => void
     const pending = new Promise<void>(resolve => { release = resolve })

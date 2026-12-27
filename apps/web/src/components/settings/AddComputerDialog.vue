@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
+import { useStorageKey } from '../../host'
 import { computed, ref, useId, watch } from 'vue'
 import { useQuery } from '@pinia/colada'
 import { useIntervalFn } from '@vueuse/core'
@@ -20,6 +22,8 @@ import DownloadSourceRow from './DownloadSourceRow.vue'
 import EnrollmentCommand from '../EnrollmentCommand.vue'
 import { randomID } from '../../lib/browser'
 import { applyDownloadSource, useDownloadSource } from '../../lib/download-source'
+const { sdk } = useAstralConnection()
+const storageKeyFor = useStorageKey()
 defineProps<{ confirmLabel?: string }>()
 const adding = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ connected: [computer: Computer] }>()
@@ -27,7 +31,7 @@ const { t } = useI18n()
 const app = useAppStore()
 const containerRuntime = useContainerRuntimeCheck(() => app.data?.host)
 const action = useAction()
-const list = useQuery(listComputersQuery())
+const list = useQuery(listComputersQuery(sdk))
 const mode = ref<'choose' | 'local' | 'container' | 'remote'>('choose')
 const localAPIEnabled = ref(true)
 const containerAPIEnabled = ref(true)
@@ -52,7 +56,7 @@ const displayedCommand = computed(() => {
   const raw = commandPlatform.value === 'powershell' ? enrollmentResult.value?.powershell_command || '' : enrollmentResult.value?.command || ''
   return applyDownloadSource(raw, commandPlatform.value, downloadSource.proxy.value)
 })
-const activeOperationKey = 'astral:pending-container'
+const activeOperationKey = storageKeyFor('astral:pending-container')
 let restoring = false
 let interacted = false
 let remoteGeneration = 0
@@ -60,7 +64,7 @@ const pending = localStorage.getItem(activeOperationKey)
 if (pending) {
   try {
     const saved = JSON.parse(pending) as { id: string; intent: string }
-    void request(getComputerOperation({ path: { id: saved.id } })).then(value => {
+    void request(getComputerOperation({ ...sdk, path: { id: saved.id } })).then(value => {
       if (interacted) return
       operation.value = value
       const disabled = value.computer_api_disabled ?? false
@@ -103,7 +107,7 @@ async function local() {
   if (action.busy.value) return
   localStarted.value = true
   await action.run(async () => {
-    const c = await request(useLocalComputer({ query: { computer_api_disabled: localAPIDisabled.value } }))
+    const c = await request(useLocalComputer({ ...sdk, query: { computer_api_disabled: localAPIDisabled.value } }))
     computerID.value = c.id
     await list.refetch()
     await app.refresh()
@@ -113,7 +117,7 @@ async function localContainer() {
   if (action.busy.value) return
   const attempt = containerIntent.value ??= { id: randomID(), computer_api_disabled: !containerAPIEnabled.value }
   await action.run(async () => {
-    operation.value = await request(createLocalContainer({ body: attempt }))
+    operation.value = await request(createLocalContainer({ ...sdk, body: attempt }))
     computerID.value = operation.value.computer_id || ''
     localStorage.setItem(activeOperationKey, JSON.stringify({ id: operation.value.id, intent: attempt.id }))
   })
@@ -129,7 +133,7 @@ async function remote() {
     && serverAddress.value.trim() === serverURL && container.value === useContainer
   await action.run(async () => {
     try {
-      const result = await request(enrollComputer({ body: { container: useContainer, server_url: serverURL, computer_api_disabled: apiDisabled } }))
+      const result = await request(enrollComputer({ ...sdk, body: { container: useContainer, server_url: serverURL, computer_api_disabled: apiDisabled } }))
       if (!current()) return
       remoteAPIEnabled.value = !result.enrollment.computer_api_disabled
       enrollmentResult.value = result
@@ -148,7 +152,7 @@ useIntervalFn(async () => {
     if (mode.value !== currentMode || !adding.value) return
     if (currentMode === 'container' && operation.value && !['connected', 'failed'].includes(operation.value.state)) {
       const id = operation.value.id
-      const value = await request(getComputerOperation({ path: { id } }))
+      const value = await request(getComputerOperation({ ...sdk, path: { id } }))
       if (mode.value !== currentMode || operation.value?.id !== id) return
       operation.value = value
       if (value.computer_id) computerID.value = value.computer_id
@@ -156,7 +160,7 @@ useIntervalFn(async () => {
     }
     if (currentMode === 'remote' && enrollment.value?.state === 'waiting') {
       const id = enrollment.value.id
-      const value = await request(getEnrollment({ path: { id } }))
+      const value = await request(getEnrollment({ ...sdk, path: { id } }))
       if (mode.value !== currentMode || enrollment.value?.id !== id) return
       enrollment.value = value
       if (value.computer_id) { computerID.value = value.computer_id; await app.refresh() }

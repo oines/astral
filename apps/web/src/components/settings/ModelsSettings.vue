@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
 import { computed, nextTick, onDeactivated, onUnmounted, ref, watch } from 'vue'
 import { useQuery } from '@pinia/colada'
 import { listModelsQuery, listModelsQueryKey, listProvidersQuery, listProvidersQueryKey } from '@astral/sdk/colada'
@@ -18,6 +19,7 @@ import ModelProfileEditor from './ModelProfileEditor.vue'
 import ProviderForm from './ProviderForm.vue'
 import ProviderPresetPicker from './ProviderPresetPicker.vue'
 import ResourceDelete from './ResourceDelete.vue'
+const { sdk } = useAstralConnection()
 defineProps<{ embedded?: boolean }>()
 const { t } = useI18n()
 const app = useAppStore()
@@ -26,9 +28,9 @@ const refreshingCatalogs = ref(new Set<string>())
 const refreshErrors = ref<Record<string, string>>({})
 const { copy } = useClipboard()
 const saves = useSettingsSave()
-const providers = useQuery(listProvidersQuery())
-const profiles = useQuery(listModelsQuery())
-const presets = useQuery({ key: ['provider-presets'], query: () => request(listProviderPresets()) })
+const providers = useQuery(listProvidersQuery(sdk))
+const profiles = useQuery(listModelsQuery(sdk))
+const presets = useQuery({ key: ['provider-presets'], query: () => request(listProviderPresets(sdk)) })
 const search = ref('')
 const detail = ref(false)
 const providerID = ref('')
@@ -64,7 +66,7 @@ watch(() => [preset.value?.id, providerID.value], async () => {
   const epoch = ++catalogEpoch
   suggestions.value = []; catalogError.value = ''; catalogLoading.value = true
   try {
-    const items = preset.value && !providerID.value ? await request(presetModels({ path: { id: preset.value.id } })) : []
+    const items = preset.value && !providerID.value ? await request(presetModels({ ...sdk, path: { id: preset.value.id } })) : []
     if (epoch === catalogEpoch) suggestions.value = items
   } catch (error) { if (epoch === catalogEpoch) catalogError.value = errorText(error) }
   finally { if (epoch === catalogEpoch) catalogLoading.value = false }
@@ -90,7 +92,7 @@ async function refreshCatalog(id = provider.value?.id) {
   refreshingCatalogs.value.add(id)
   delete refreshErrors.value[id]
   try {
-    await request(refreshProviderModels({ path: { id } }))
+    await request(refreshProviderModels({ ...sdk, path: { id } }))
     await app.refresh()
   } catch (error) { refreshErrors.value[id] = errorText(error) }
   finally { refreshingCatalogs.value.delete(id) }
@@ -100,14 +102,14 @@ async function toggleProvider(enabled: boolean) {
   if (!id) return
   await saves.run(`provider:${id}`, 'enabled', {
     write: async () => {
-      const current = (await request(listProviders())).find(p => p.id === id)
+      const current = (await request(listProviders(sdk))).find(p => p.id === id)
       if (!current) throw { code: 'not_found', message: t('missing') }
-      saves.confirm(listProvidersQueryKey(), await request(saveProvider({ body: { ...current, enabled } })))
+      saves.confirm(listProvidersQueryKey(sdk), await request(saveProvider({ ...sdk, body: { ...current, enabled } })))
       await app.refresh().catch(() => undefined)
     },
     reconcile: async () => {
-      const current = (await request(listProviders())).find(p => p.id === id)
-      if (current) saves.confirm(listProvidersQueryKey(), current)
+      const current = (await request(listProviders(sdk))).find(p => p.id === id)
+      if (current) saves.confirm(listProvidersQueryKey(sdk), current)
       await app.refresh().catch(() => undefined)
       return !!current && (current.enabled !== false) === enabled ? 'applied' : 'not-applied'
     },
@@ -117,16 +119,16 @@ async function toggleModel(p: Profile, enabled: boolean) {
   const id = p.id
   await saves.run(`model:${id}`, 'enabled', {
     write: async () => {
-      const current = (await request(listModels())).find(m => m.id === id)
+      const current = (await request(listModels(sdk))).find(m => m.id === id)
       if (!current) throw { code: 'not_found', message: t('missing') }
-      const saved = await request(saveModel({ body: { ...current, enabled } }))
-      saves.confirm(listModelsQueryKey(), saved)
+      const saved = await request(saveModel({ ...sdk, body: { ...current, enabled } }))
+      saves.confirm(listModelsQueryKey(sdk), saved)
       saves.confirmModel(saved)
       await app.refresh().catch(() => undefined)
     },
     reconcile: async () => {
-      const current = (await request(listModels())).find(m => m.id === id)
-      if (current) { saves.confirm(listModelsQueryKey(), current); saves.confirmModel(current) }
+      const current = (await request(listModels(sdk))).find(m => m.id === id)
+      if (current) { saves.confirm(listModelsQueryKey(sdk), current); saves.confirmModel(current) }
       await app.refresh().catch(() => undefined)
       return !!current && (current.enabled !== false) === enabled ? 'applied' : 'not-applied'
     },
@@ -142,7 +144,7 @@ async function remove() {
   await action.run(async () => {
     const target = deleteTarget.value
     if (!target) return
-    await request(target.kind === 'models' ? deleteModel({ path: { id: target.id }, query: { revision: target.revision } }) : deleteProvider({ path: { id: target.id }, query: { revision: target.revision } }))
+    await request(target.kind === 'models' ? deleteModel({ ...sdk, path: { id: target.id }, query: { revision: target.revision } }) : deleteProvider({ ...sdk, path: { id: target.id }, query: { revision: target.revision } }))
     deleteTarget.value = undefined
     if (target.kind === 'providers') { detail.value = false; providerID.value = '' }
     await app.refresh()
@@ -157,7 +159,7 @@ async function startAuthorization() {
   await action.run(async () => {
     if (!provider.value) return
     stopAuthorization()
-    authorization.value = await request(authorizeProvider({ path: { id: provider.value.id } }))
+    authorization.value = await request(authorizeProvider({ ...sdk, path: { id: provider.value.id } }))
     scheduleAuthorization(authEpoch)
   })
 }
@@ -166,7 +168,7 @@ function scheduleAuthorization(epoch: number) {
     const flow = authorization.value
     if (!flow || epoch !== authEpoch) return
     try {
-      const next = await request(providerAuthorization({ path: { id: flow.id } }))
+      const next = await request(providerAuthorization({ ...sdk, path: { id: flow.id } }))
       if (epoch !== authEpoch) return
       authorization.value = next
       if (next.status === 'connected') {

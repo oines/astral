@@ -1,3 +1,4 @@
+import { useAstralConnection } from '../connection'
 import { fileContent, getFileReference, listComputerDirectory, sessionComputerFileContent } from '@astral/sdk'
 import { request } from '../lib/api'
 import { previewFileURL, type PreviewFile } from '../lib/computer-file'
@@ -61,20 +62,25 @@ function decodeText(buffer: ArrayBuffer, contentType: string, partial: boolean):
 
 // SDK details stay at this boundary. Both file surfaces use the source
 // Computer explicitly; browsing never changes the Session's execution binding.
-const adapter: FileServiceAdapter = {
-  resolveFile: (id, sessionID, signal) => request(getFileReference({ path: { id }, query: { session_id: sessionID }, signal })),
-  listDirectory: (id, sessionID, path, options) => request(listComputerDirectory({ path: { id }, query: { session_id: sessionID, path, cursor: options.cursor, limit: 200 }, signal: options.signal })),
-  content: async (file, sessionID, signal) => {
-    const options = { headers: { Range: 'bytes=0-262143' }, parseAs: 'blob' as const, signal, throwOnError: true as const }
-    const result = file.id
-      ? await fileContent({ ...options, path: { id: file.id }, query: { session_id: sessionID } })
-      : await sessionComputerFileContent({ ...options, path: { id: sessionID, computer: file.computer_id }, query: { path: file.path } })
-    if (!(result.data instanceof Blob)) throw new Error('The server returned no file content.')
-    return { data: result.data, headers: result.response.headers }
-  },
+export function useFileService() {
+  const connectionConfig = useAstralConnection()
+  const { sdk } = connectionConfig
+  const adapter: FileServiceAdapter = {
+    resolveFile: (id, sessionID, signal) => request(getFileReference({ ...sdk, path: { id }, query: { session_id: sessionID }, signal })),
+    listDirectory: (id, sessionID, path, options) => request(listComputerDirectory({ ...sdk, path: { id }, query: { session_id: sessionID, path, cursor: options.cursor, limit: 200 }, signal: options.signal })),
+    content: async (file, sessionID, signal) => {
+      const options = { headers: { Range: 'bytes=0-262143' }, parseAs: 'blob' as const, signal, throwOnError: true as const }
+      const result = file.id
+        ? await fileContent({ ...sdk, ...options, path: { id: file.id }, query: { session_id: sessionID } })
+        : await sessionComputerFileContent({ ...sdk, ...options, path: { id: sessionID, computer: file.computer_id }, query: { path: file.path } })
+      if (!(result.data instanceof Blob)) throw new Error('The server returned no file content.')
+      return { data: result.data, headers: result.response.headers }
+    },
+  }
+  return createFileService(adapter, connectionConfig.resource)
 }
 
-export function createFileService(api: FileServiceAdapter) {
+export function createFileService(api: FileServiceAdapter, resource = (url: string) => url) {
   return {
     resolveFile: api.resolveFile,
     listDirectory(source: Pick<FileRef, 'computer_id'>, sessionID: string, path?: string, options: DirectoryOptions = {}) {
@@ -91,10 +97,8 @@ export function createFileService(api: FileServiceAdapter) {
       if (!/^(image|audio|video)\//.test(mediaType) && mediaType !== 'application/pdf') {
         content = decodeText(await data.arrayBuffer(), contentType, partial)
       }
-      return { name, mediaType, content, partial, url: previewFileURL(file, sessionID), downloadURL: previewFileURL(file, sessionID, true) }
+      return { name, mediaType, content, partial, url: resource(previewFileURL(file, sessionID)), downloadURL: resource(previewFileURL(file, sessionID, true)) }
     },
   }
 }
 export type FileService = ReturnType<typeof createFileService>
-export const fileService = createFileService(adapter)
-export const resolveFile = fileService.resolveFile

@@ -36,12 +36,12 @@ export function toolResultError(entry: Entry) {
   return toolResultText(entry) || result?.code || ''
 }
 
-export function toolResultImages(entry: Entry, sessionID: string) {
+export function toolResultImages(entry: Entry, sessionID: string, resource = (path: string) => path) {
   // The media endpoint numbers image parts, rather than all content parts.
   return (entry.tool?.result?.content || []).filter(part => part.type === 'image').map((content, index) => ({
     content,
     index,
-    src: imageURL(sessionID, entry.id, index),
+    src: resource(imageURL(sessionID, entry.id, index)),
   }))
 }
 

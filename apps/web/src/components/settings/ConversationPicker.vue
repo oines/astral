@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
 import { computed, ref, watch } from 'vue'
 import { useQuery } from '@pinia/colada'
 import { listBindingsQuery, listConnectionsQuery, listConversationsQuery } from '@astral/sdk/colada'
@@ -9,14 +10,15 @@ import { useAction } from '../../composables/useAction'
 import { errorText, request } from '../../lib/api'
 import { chatIDHint } from '../../lib/im-platforms'
 import { useAppStore } from '../../stores/app'
+const { sdk } = useAstralConnection()
 const props = defineProps<{ open: boolean; agentID: string; connectionID: string; conversationID?: string }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; saved: [] }>()
 const { t } = useI18n()
 const app = useAppStore()
 const action = useAction()
-const connections = useQuery(listConnectionsQuery())
-const conversations = useQuery(listConversationsQuery())
-const bindings = useQuery(listBindingsQuery())
+const connections = useQuery(listConnectionsQuery(sdk))
+const conversations = useQuery(listConversationsQuery(sdk))
+const bindings = useQuery(listBindingsQuery(sdk))
 const selectedConversationID = ref('')
 const sessionID = ref('')
 const externalID = ref('')
@@ -47,7 +49,7 @@ async function pickerAction(generation: number, agentID: string, connectionID: s
 async function verify() {
   const generation = opening; const agentID = props.agentID; const connectionID = props.connectionID
   await pickerAction(generation, agentID, connectionID, async () => {
-    const conversation = await request(resolveConversation({ path: { id: connectionID }, body: { external_id: externalID.value.trim(), topic_id: topicID.value.trim() } }))
+    const conversation = await request(resolveConversation({ ...sdk, path: { id: connectionID }, body: { external_id: externalID.value.trim(), topic_id: topicID.value.trim() } }))
     await conversations.refetch()
     if (!currentPicker(generation, agentID, connectionID)) return
     selectedConversationID.value = conversation.id
@@ -60,7 +62,7 @@ async function save() {
   const generation = opening; const agentID = props.agentID; const connectionID = props.connectionID
   const conversationID = selectedChat.value.id; const targetSessionID = sessionID.value
   await pickerAction(generation, agentID, connectionID, async () => {
-    await request(bindConversation({ body: { conversation_id: conversationID, session_id: targetSessionID || undefined } }))
+    await request(bindConversation({ ...sdk, body: { conversation_id: conversationID, session_id: targetSessionID || undefined } }))
     await app.refresh().catch(() => undefined)
     if (!currentPicker(generation, agentID, connectionID)) return
     emit('saved')

@@ -16,10 +16,10 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('../stores/app', () => ({ useAppStore: () => mocks.app }))
 
-let i18n: typeof import('../i18n')['i18n']
+let i18n: ReturnType<typeof import('../i18n')['createAstralI18n']>
 beforeAll(async () => {
   vi.stubGlobal('localStorage', { getItem: () => 'zh' })
-  i18n = (await import('../i18n')).i18n
+  i18n = (await import('../i18n')).createAstralI18n()
 })
 afterAll(() => { vi.unstubAllGlobals() })
 beforeEach(() => {

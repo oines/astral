@@ -1,3 +1,4 @@
+import { useAstralNavigation } from '../navigation'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -6,12 +7,13 @@ import { automationTarget, type AutomationTarget } from '../lib/automation-links
 
 // Resolve one explicit navigation intent, never repeat it on SSE refreshes.
 export function useAutomationEditorLink<T extends { id: string; agent_id: string }>(kind: AutomationTarget['kind'], options: { items: () => T[]; ready: () => boolean; busy: () => boolean; open: (item: T) => void }) {
+  const nav = useAstralNavigation()
   const app = useAppStore()
   const route = useRoute()
   const router = useRouter()
   const { t } = useI18n()
   const error = ref('')
-  const target = computed(() => route.path === '/schedules' ? automationTarget(route.query) : undefined)
+  const target = computed(() => route.path === nav.schedules ? automationTarget(route.query) : undefined)
   let handled = ''
   watch([target, options.items, options.ready, options.busy, () => app.activeAgentID, () => app.agents], () => {
     const requested = target.value
@@ -33,7 +35,7 @@ export function useAutomationEditorLink<T extends { id: string; agent_id: string
     if (!id || target.value?.kind !== kind || target.value.id !== id) return
     const query = { ...route.query }
     delete query[kind === 'schedule' ? 'schedule' : 'endpoint']
-    void router.replace({ path: '/schedules', query })
+    void router.replace({ path: nav.schedules, query })
   }
   return { error, clear }
 }

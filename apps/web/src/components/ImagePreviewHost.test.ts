@@ -3,12 +3,12 @@ import { h, type Component } from 'vue'
 import { expect, it, vi } from 'vitest'
 import { useImagePreviewStore } from '../stores/image-preview'
 import { mountComponent } from '../test/mount-component'
-import { resolveFile } from '../composables/useFileService'
+const resolveFile = vi.hoisted(() => vi.fn())
 import type { FileRef } from '../lib/types'
 import ImagePreviewHost from './ImagePreviewHost.vue'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('../composables/useFileService', () => ({ resolveFile: vi.fn() }))
+vi.mock('../composables/useFileService', () => ({ useFileService: () => ({ resolveFile }) }))
 
 const source: FileRef = { id: 'upload', revision: 1, created_at: '', updated_at: '', agent_id: 'bot', computer_id: 'source',
   path: '/art/海报.png', display_name: '海报.png', media_type: 'image/png', size: 123, version: 'v1' }

@@ -16,13 +16,13 @@ vi.mock('@astral/sdk/colada', () => ({
 vi.mock('@pinia/colada', () => ({
   useQuery: ({ name }: { name: string }) => mocks.queries[name],
   useQueryCache: () => ({
+    cancelQueries: vi.fn(), getEntries: () => [],
     invalidateQueries: async () => undefined,
     setQueryData: (key: string[], value: unknown) => { mocks.writes(key[0]); mocks.queries[key[0]!]!.data.value = value },
   }),
 }))
 vi.mock('./auth', () => ({ useAuthStore: () => mocks.auth }))
-vi.mock('../lib/schedules', async importOriginal => ({ ...await importOriginal<typeof import('../lib/schedules')>(), scheduleAPI: { list: async () => [] } }))
-vi.mock('../i18n', async () => { const { ref } = await import('vue'); return { i18n: { global: { locale: ref('zh') } } } })
+vi.mock('../lib/schedules', async importOriginal => ({ ...await importOriginal<typeof import('../lib/schedules')>(), useScheduleAPI: () => ({ list: async () => [] }) }))
 vi.mock('@vueuse/core', async () => { const { ref } = await import('vue'); return { usePreferredDark: () => ref(false), useIntervalFn: vi.fn() } })
 
 function session(id: string, parent?: string, extra: Partial<SessionView> = {}): SessionView {
@@ -64,6 +64,21 @@ beforeEach(() => {
 afterEach(() => { sessionScope?.stop(); sessionScope = undefined; app?.$dispose(); app = undefined; vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('sidebar ownership across the real session stream', () => {
+  it('invalidates drafts and old schedule frames even when the account changes without an intervening logout', () => {
+    app = useAppStore()
+    app.drafts.root = { text: 'private', files: [] }
+    const old = Stream.instances.find(stream => stream.url.endsWith('/schedules/events'))!
+    old.send('schedules', [{ id: 'old' }])
+    expect(app.schedules).toHaveLength(1)
+    mocks.auth.status.username = 'other'
+    expect(old.closed).toBe(true)
+    old.send('schedules', [{ id: 'stale' }])
+    expect(app.schedules).toEqual([])
+    expect(app.drafts).toEqual({})
+    const next = Stream.instances.find(stream => stream.url === old.url && !stream.closed)!
+    next.send('schedules', [{ id: 'new' }])
+    expect(app.schedules).toEqual([{ id: 'new' }])
+  })
   function sidebarIDs(search = '', _selected = 'child') {
     const visible = visibleSidebarSessions(app!.sessions).filter(row => row.title.includes(search))
     return sidebarGroups(visible, indexSessionAutomations(app!.schedules, app!.wakeEndpoints), row => app!.statuses[row.id]?.status === 'running').flatMap(group => group.items.map(row => row.id))
