@@ -94,7 +94,8 @@ jobs:
         with:
           node-version: 26.7.0
           cache: pnpm
-      - run: pnpm --filter '!astral-website' install --frozen-lockfile
+      # The package license inventory reads the entire workspace lockfile.
+      - run: pnpm install --frozen-lockfile
       - name: Check release versions and asset contracts
         run: |
           node scripts/release-version.mjs check

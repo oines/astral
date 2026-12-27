@@ -155,6 +155,7 @@ func TestSessionExecutionRetainsSubagentTreeGuardAndSummaryBypass(t *testing.T) 
 		}
 	}
 	s := &Service{Store: store}
+	s.options.Services.Subagents = true
 	r := &runtime{service: s, id: "execution-child", agentID: "execution-bot", prefixRootID: "execution-parent", subagent: &subagentSettings{}}
 	wrapped := sessionModel{Model: probe, runtime: r}
 	unlock, err := s.treeLocks.Lock(context.Background(), "execution-parent")
