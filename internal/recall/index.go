@@ -184,9 +184,16 @@ CREATE INDEX IF NOT EXISTS snapshot_snap_rollout ON snapshot_sessions(snapshot_i
 PRAGMA user_version=3;
 `
 
-// Keep the connection pool available throughout an operation, excluding Close
-// and Reclaim. Only the first caller has to take the exclusive lock to open it.
 func (s *Service) acquireDatabase(ctx context.Context) (*sql.DB, func(), error) {
+	return s.acquireIndex(ctx, true)
+}
+
+func (s *Service) indexPath() string { return filepath.Join(s.directory, "recall.db") }
+
+// Keep the pool available throughout an operation, excluding Close and Reclaim.
+// A deletion may skip an absent index, but must reopen a persisted one even
+// when this workspace no longer runs background indexing.
+func (s *Service) acquireIndex(ctx context.Context, create bool) (*sql.DB, func(), error) {
 	for {
 		s.mu.RLock()
 		if s.closed {
@@ -195,6 +202,15 @@ func (s *Service) acquireDatabase(ctx context.Context) (*sql.DB, func(), error) 
 		}
 		if s.db != nil {
 			return s.db, s.mu.RUnlock, nil
+		}
+		if !create {
+			if _, err := os.Stat(s.indexPath()); err != nil {
+				s.mu.RUnlock()
+				if os.IsNotExist(err) {
+					return nil, nil, ctx.Err()
+				}
+				return nil, nil, err
+			}
 		}
 		s.mu.RUnlock()
 		s.mu.Lock()
@@ -235,7 +251,7 @@ func (s *Service) database(ctx context.Context) (*sql.DB, error) {
 	if s.db != nil {
 		return s.db, nil
 	}
-	path := filepath.Join(s.directory, "recall.db")
+	path := s.indexPath()
 	db, err := openRecallSQLite(path)
 	if err != nil {
 		return nil, err

@@ -19,8 +19,8 @@ func (s *Service) DeleteAgent(ctx context.Context, id string) error {
 	} else if !agent.Deletion {
 		return domain.Conflict("Bot deletion intent is missing")
 	}
-	db, release, err := s.acquireDatabase(ctx)
-	if err != nil {
+	db, release, err := s.acquireIndex(ctx, false)
+	if err != nil || db == nil {
 		return err
 	}
 	defer release()
@@ -33,8 +33,8 @@ func (s *Service) DeleteAgent(ctx context.Context, id string) error {
 // DeleteSession erases its Rollout projection and invalidates snapshots whose
 // frozen heads depended on it, including legacy shared-history branches.
 func (s *Service) DeleteSession(ctx context.Context, id, rollout string) error {
-	db, release, err := s.acquireDatabase(ctx)
-	if err != nil {
+	db, release, err := s.acquireIndex(ctx, false)
+	if err != nil || db == nil {
 		return err
 	}
 	defer release()
