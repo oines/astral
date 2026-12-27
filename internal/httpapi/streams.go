@@ -567,10 +567,13 @@ func (a *API) upload(w http.ResponseWriter, r *http.Request) {
 	if computerID == "" {
 		computerID = session.ComputerID
 	}
-	b, err := h.Hub.Bind(r.Context(), session.AgentID, session.ID, computerID, "")
+	b, releaseB, err := h.Hub.Acquire(r.Context(), session.AgentID, session.ID, computerID, "")
 	if err != nil {
 		httpcontract.Failure(w, r, err)
 		return
+	}
+	if releaseB != nil {
+		defer releaseB()
 	}
 	name := r.URL.Query().Get("name")
 	if name == "" {
@@ -600,10 +603,13 @@ func (a *API) fileContent(w http.ResponseWriter, r *http.Request) {
 		httpcontract.Failure(w, r, domain.Invalid("Session is required for source Computer access"))
 		return
 	}
-	b, err := h.Hub.Bind(r.Context(), ref.AgentID, sessionID, ref.ComputerID, "")
+	b, releaseB, err := h.Hub.Acquire(r.Context(), ref.AgentID, sessionID, ref.ComputerID, "")
 	if err != nil {
 		httpcontract.Failure(w, r, err)
 		return
+	}
+	if releaseB != nil {
+		defer releaseB()
 	}
 	a.streamComputerFile(w, r, computers.Call{Binding: b, Path: ref.Path, Version: ref.Version}, ref.DisplayName, &ref.Size)
 }

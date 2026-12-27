@@ -13,6 +13,7 @@ import (
 
 	"github.com/oines/astral/internal/computers"
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/filestream"
 	"github.com/oines/astral/internal/httpcontract"
 	"github.com/oines/astral/internal/transport"
 )
@@ -49,13 +50,19 @@ func (s *Service) copyComputerFile(r *http.Request, req CopyComputerFileRequest)
 		return result, domain.Invalid("source_path and target_path must be nonempty file paths without NUL")
 	}
 	ctx, caller, hub := r.Context(), binding(r), s.Harness.Hub
-	source, err := hub.Bind(ctx, caller.AgentID, caller.SessionID, cmp.Or(req.SourceComputerID, caller.ComputerID), "")
+	source, releaseSource, err := hub.Acquire(ctx, caller.AgentID, caller.SessionID, cmp.Or(req.SourceComputerID, caller.ComputerID), "")
 	if err != nil {
 		return result, err
 	}
-	target, err := hub.Bind(ctx, caller.AgentID, caller.SessionID, cmp.Or(req.TargetComputerID, caller.ComputerID), "")
+	if releaseSource != nil {
+		defer releaseSource()
+	}
+	target, releaseTarget, err := hub.Acquire(ctx, caller.AgentID, caller.SessionID, cmp.Or(req.TargetComputerID, caller.ComputerID), "")
 	if err != nil {
 		return result, err
+	}
+	if releaseTarget != nil {
+		defer releaseTarget()
 	}
 	meta, input, err := hub.Call(ctx, "file.read", computers.Call{Binding: source, Path: req.SourcePath}, nil)
 	if err != nil {
@@ -89,11 +96,17 @@ func (s *Service) computerFileContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	source := binding(r)
-	target, err := s.Harness.Hub.Bind(r.Context(), source.AgentID, source.SessionID, r.PathValue("id"), "")
+	target, releaseTarget, err := s.Harness.Hub.Acquire(r.Context(), source.AgentID, source.SessionID, r.PathValue("id"), "")
 	if err != nil {
 		httpcontract.Failure(w, r, err)
 		return
 	}
+	keep := false
+	defer func() {
+		if !keep && releaseTarget != nil {
+			releaseTarget()
+		}
+	}()
 	call := computers.Call{Binding: target, Path: query.Get("path")}
 	var selected computers.FileInfo
 	var offset, length int64
@@ -117,7 +130,6 @@ func (s *Service) computerFileContent(w http.ResponseWriter, r *http.Request) {
 		httpcontract.Failure(w, r, computerFileError(err))
 		return
 	}
-	keep := false
 	defer func() {
 		if !keep {
 			_ = stream.Close()
@@ -148,7 +160,7 @@ func (s *Service) computerFileContent(w http.ResponseWriter, r *http.Request) {
 	// final status, including a source mutation or disconnect after the bytes.
 	// No whole-file buffer, size limit, local copy or transfer deadline is used.
 	w.WriteHeader(status)
-	w.(*responseWriter).stream = newContentBody(r.Context(), stream)
+	w.(*responseWriter).stream = newContentBody(r.Context(), filestream.ReleaseOnClose(stream, releaseTarget))
 	keep = true
 }
 

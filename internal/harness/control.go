@@ -242,12 +242,19 @@ func (r *runtime) selectComputer(ctx context.Context, id, cwd string) (domain.Ex
 	if !r.usesComputers() {
 		return domain.ExecutionBinding{}, domain.Offline("Computers disabled")
 	}
-	r.environmentMu.Lock()
-	defer r.environmentMu.Unlock()
-	b, err := r.service.Hub.Bind(ctx, r.agentID, r.id, id, cwd)
+	cwd, err := r.workingDirectory(ctx, id, cwd)
+	if err != nil {
+		return domain.ExecutionBinding{}, err
+	}
+	b, release, err := r.service.Hub.Acquire(ctx, r.agentID, r.id, id, cwd)
+	if release != nil {
+		defer release()
+	}
 	if err != nil {
 		return b, err
 	}
+	r.environmentMu.Lock()
+	defer r.environmentMu.Unlock()
 	var record domain.Session
 	if err = r.service.Store.Get(ctx, "sessions", r.id, &record); err != nil {
 		return b, err

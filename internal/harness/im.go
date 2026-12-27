@@ -92,30 +92,27 @@ func (t sendMessageTool) Bind(ctx context.Context, inv core.Invocation) (json.Ra
 		return nil, err
 	}
 	target := MessageTarget{BindingID: record.BindingID, ConversationID: record.ConversationID}
+	needsComputer := false
 	for _, attachment := range args.Attachments {
-		if !strings.HasPrefix(attachment, "astral-file://") {
-			source, err := r.currentBinding(ctx)
-			if err != nil {
-				return nil, notExecuted("computer_unavailable", err)
-			}
-			target.Source = &source
-			break
-		}
+		needsComputer = needsComputer || !strings.HasPrefix(attachment, "astral-file://")
 	}
 	for _, part := range args.Parts {
-		if part.Path != "" {
-			source, err := r.currentBinding(ctx)
-			if err != nil {
-				return nil, notExecuted("computer_unavailable", err)
-			}
-			target.Source = &source
-			break
+		needsComputer = needsComputer || part.Path != ""
+	}
+	if needsComputer {
+		source, err := r.bindComputer(ctx, inv.ExecutionID)
+		if err != nil {
+			return nil, notExecuted("computer_unavailable", err)
 		}
+		target.Source = &source
 	}
 	return encode(target), nil
 }
 
 func (t sendMessageTool) Execute(ctx context.Context, inv core.Invocation, _ func(core.ToolProgress)) (core.ToolExecution, error) {
+	if hub := t.runtime.service.Hub; hub != nil && hub.AcquireComputer != nil {
+		defer hub.FinishToolUse(inv.ExecutionID)
+	}
 	if err := t.runtime.requireRunnable(ctx); err != nil {
 		return core.ToolExecution{}, notExecuted("session_archived", err)
 	}
@@ -133,6 +130,11 @@ func (t sendMessageTool) Execute(ctx context.Context, inv core.Invocation, _ fun
 	}
 	if r.service.IM == nil {
 		return core.ToolExecution{}, notExecuted("im_unavailable", domain.Offline("IM service is unavailable"))
+	}
+	if hub := r.service.Hub; target.Source != nil && hub != nil && hub.AcquireComputer != nil {
+		if err := hub.StartToolUse(ctx, inv.ExecutionID, *target.Source); err != nil {
+			return core.ToolExecution{}, notExecuted("computer_unavailable", err)
+		}
 	}
 	receipts, err := r.service.IM.SendMessage(ctx, r.agentID, r.id, inv.ExecutionID, target, args)
 	return messageSendResult(receipts, err), nil

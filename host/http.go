@@ -25,6 +25,7 @@ type HTTP struct {
 // Overview includes Bot, session and model summaries, preferences and usage.
 // Bootstrap lists schedules and Computers only with their routes. Sessions includes
 // events and frozen images. Files controls live Computer files and uploads.
+// SelectComputer changes a session's Computer or working directory.
 // Diagnostics exposes model requests and rollout exports to authorized owners.
 // Protocol access and owner token management are separate choices.
 type Routes struct {
@@ -32,7 +33,7 @@ type Routes struct {
 	ListBots, CreateBots, UpdateBots, DeleteBots                bool
 	Models, Search, Sessions, Channels                          bool
 	Schedules, WakeEndpoints                                    bool
-	Files, Diagnostics                                          bool
+	Files, Diagnostics, SelectComputer                          bool
 	Computers, EnrollComputers, ManageComputers, ComputerTunnel bool
 	BotAPI, BotTokens, ACP, ACPTokens                           bool
 }
@@ -74,6 +75,9 @@ func (w *Workspace) register(c HTTP, version string) {
 	}
 	if r.Sessions {
 		api.RegisterSessions()
+	}
+	if r.SelectComputer && s.Computers {
+		api.RegisterComputerSelection()
 	}
 	if r.BotTokens {
 		api.RegisterBotTokens()

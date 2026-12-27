@@ -126,28 +126,28 @@ func (t hostTool) Bind(ctx context.Context, inv core.Invocation) (json.RawMessag
 		if err != nil {
 			return nil, err
 		}
-		if err := t.validateBinding(ctx, original); err != nil {
+		if _, err := t.validateBinding(ctx, original); err != nil {
 			return nil, err
 		}
 		return original, nil
 	}
-	b, err := r.currentBinding(ctx)
+	b, err := r.bindComputer(ctx, inv.ExecutionID)
 	if err != nil {
 		return nil, notExecuted("computer_unavailable", err)
 	}
 	return encode(b), nil
 }
 
-func (t hostTool) validateBinding(ctx context.Context, raw json.RawMessage) error {
+func (t hostTool) validateBinding(ctx context.Context, raw json.RawMessage) (domain.ExecutionBinding, error) {
 	r := t.runtime
 	var binding domain.ExecutionBinding
 	if json.Unmarshal(raw, &binding) != nil || binding.SessionID != r.id || binding.AgentID != r.agentID {
-		return notExecuted("invalid_binding", domain.Forbidden("tool has no valid execution binding"))
+		return binding, notExecuted("invalid_binding", domain.Forbidden("tool has no valid execution binding"))
 	}
 	if err := r.service.Hub.Validate(ctx, binding); err != nil {
-		return notExecuted("computer_unavailable", err)
+		return binding, notExecuted("computer_unavailable", err)
 	}
-	return nil
+	return binding, nil
 }
 
 func (t hostTool) Execute(ctx context.Context, inv core.Invocation, emit func(core.ToolProgress)) (execution core.ToolExecution, callErr error) {
@@ -169,12 +169,23 @@ func (t hostTool) Execute(ctx context.Context, inv core.Invocation, emit func(co
 		}
 	}()
 	r := t.runtime
+	hub := r.service.Hub
+	startUse := hub != nil && hub.AcquireComputer != nil && inv.Call.Name != "write_stdin"
+	if startUse {
+		defer hub.FinishToolUse(inv.ExecutionID)
+	}
 	if err := r.requireRunnable(ctx); err != nil {
 		return core.ToolExecution{}, notExecuted("session_archived", err)
 	}
 	// Recheck the grant at dispatch, including after a queued approval.
-	if err := t.validateBinding(ctx, inv.Binding); err != nil {
+	binding, err := t.validateBinding(ctx, inv.Binding)
+	if err != nil {
 		return core.ToolExecution{}, err
+	}
+	if startUse {
+		if err := hub.StartToolUse(ctx, inv.ExecutionID, binding); err != nil {
+			return core.ToolExecution{}, notExecuted("computer_unavailable", err)
+		}
 	}
 	execution, callErr = t.Tool.Execute(ctx, inv, emit)
 	if inv.Call.Name == "exec_command" {

@@ -114,7 +114,7 @@ func NewDaemon(root string, credentials Credentials) (*Daemon, error) {
 			return nil, fmt.Errorf("invalid container information: %w", err)
 		}
 	}
-	capabilities := []string{EnvironmentDiscoveryCapability, FileListCapability, ProcessStreamCapability}
+	capabilities := []string{EnvironmentDiscoveryCapability, customDiscoveryCapability, FileListCapability, ProcessStreamCapability}
 	var managed *managedSkills
 	var initialCWD string
 	if credentials.Temporary {
@@ -123,7 +123,7 @@ func NewDaemon(root string, credentials Credentials) (*Daemon, error) {
 		}
 	} else {
 		capabilities = append(capabilities, ManagedSkillsCapability)
-		managed = newManagedSkills(root)
+		managed = newLocalSkills(root)
 	}
 	return &Daemon{Root: root, Credentials: credentials, Temporary: credentials.Temporary, Hello: Hello{BootID: domain.ID("boot"), Hostname: hostname, OS: runtime.GOOS, Arch: runtime.GOARCH, Shell: shell, Home: home, Root: root, InitialCWD: initialCWD, Container: container, Capabilities: capabilities},
 		httpClient: client, gateways: map[string]*localGateway{}, processes: map[string]*daemonProcess{}, apiTokens: map[string]*daemonProcess{},
@@ -185,6 +185,11 @@ func (d *Daemon) Connect(ctx context.Context) error {
 	stopDialCancel()
 	if err != nil {
 		return err
+	}
+	// Recovery may replace files. Do it only when the authenticated server
+	// has enabled managed Skills. Local directory discovery remains independent.
+	if capabilities.ManagedSkills && d.skills != nil && d.skills.state.Load() == nil {
+		d.skills.initialize()
 	}
 	d.mu.Lock()
 	if d.closed {
@@ -513,6 +518,9 @@ func (d *Daemon) handle(ctx context.Context, generation *daemonConnection, reque
 	}
 	switch request.Method {
 	case skillStatusMethod, skillExportMethod:
+		if generation.skillChanges == nil {
+			return domain.Missing("daemon method", request.Method)
+		}
 		return d.handleManagedSkills(ctx, request, out)
 	}
 	var call Call
@@ -543,8 +551,12 @@ func (d *Daemon) handle(ctx context.Context, generation *daemonConnection, reque
 	if err != nil {
 		return err
 	}
-	if request.Method == EnvironmentDiscoveryCapability {
-		result, err := discoverEnvironment(ctx, d.Hello.Home, call.Binding, d.skills)
+	if request.Method == EnvironmentDiscoveryCapability || request.Method == customDiscoveryCapability {
+		if (request.Method == customDiscoveryCapability) != (call.Discovery != nil) {
+			return domain.Invalid("invalid environment discovery request")
+		}
+		scanner := environmentScanner{ctx: ctx, managed: d.skills}
+		result, err := scanner.discover(d.Hello.Home, call.Binding, generation.skillChanges != nil, call.Discovery)
 		if err != nil {
 			return err
 		}

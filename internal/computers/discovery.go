@@ -14,11 +14,16 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/oines/astral/host/schema"
 	"github.com/oines/astral/internal/domain"
 	"gopkg.in/yaml.v3"
 )
 
 const EnvironmentDiscoveryCapability = "environment.discover"
+
+// Use a distinct method so a legacy peer can never silently scan its defaults
+// when the host specified a different set of directories.
+const customDiscoveryCapability = "environment.discover.custom"
 
 const (
 	maxDiscoveryFileBytes = 1 << 20
@@ -57,13 +62,14 @@ type DiscoveryIssue struct {
 // EnvironmentDiscovery contains only facts read on the bound Computer. Missing
 // roots are normal; partial/unsupported/unavailable states never imply emptiness.
 type EnvironmentDiscovery struct {
-	ComputerID string            `json:"computer_id,omitempty"`
-	CWD        string            `json:"cwd,omitempty"`
-	Status     string            `json:"status"`
-	SkillRoots []DiscoveryRoot   `json:"skill_roots"`
-	Skills     []DiscoveredSkill `json:"skills"`
-	AgentsMD   DiscoveryDocument `json:"agents_md"`
-	Issues     []DiscoveryIssue  `json:"issues,omitempty"`
+	ComputerID string              `json:"computer_id,omitempty"`
+	CWD        string              `json:"cwd,omitempty"`
+	Status     string              `json:"status"`
+	SkillRoots []DiscoveryRoot     `json:"skill_roots"`
+	Skills     []DiscoveredSkill   `json:"skills"`
+	AgentsMD   DiscoveryDocument   `json:"agents_md"`
+	Guidance   []DiscoveryDocument `json:"guidance,omitempty"`
+	Issues     []DiscoveryIssue    `json:"issues,omitempty"`
 }
 
 func UnavailableDiscovery(status, message string) EnvironmentDiscovery {
@@ -78,45 +84,75 @@ type environmentScanner struct {
 	managed *managedSkills
 }
 
-func discoverEnvironment(ctx context.Context, home string, b domain.ExecutionBinding, managed ...*managedSkills) (EnvironmentDiscovery, error) {
-	s := &environmentScanner{ctx: ctx, result: EnvironmentDiscovery{ComputerID: b.ComputerID, CWD: b.CWD, Status: "ok", Skills: []DiscoveredSkill{}, SkillRoots: []DiscoveryRoot{}}}
-	// Only this exact file is workspace guidance. Never walk parents.
-	path := filepath.Join(b.CWD, "AGENTS.md")
-	s.result.AgentsMD = DiscoveryDocument{Path: path, Status: "missing"}
+func (s *environmentScanner) guidance(path string) DiscoveryDocument {
+	document := DiscoveryDocument{Path: path, Status: "missing"}
 	if data, err := s.read(path); err == nil {
-		s.result.AgentsMD = DiscoveryDocument{Path: path, Status: "ok", Content: string(data), SHA256: fileDigest(data)}
+		document = DiscoveryDocument{Path: path, Status: "ok", Content: string(data), SHA256: fileDigest(data)}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		s.result.AgentsMD.Status = "unreadable"
+		document.Status = "unreadable"
 		s.issue(path, "agents_unreadable", err.Error())
 	}
-	roots := []DiscoveryRoot{
-		{Path: filepath.Join(home, ".agents", "skills"), Scope: "global", Status: "ok"},
-		{Path: filepath.Join(b.CWD, ".agents", "skills"), Scope: "workspace", Status: "ok"},
-	}
-	if len(managed) > 0 && managed[0] != nil {
-		s.managed = managed[0]
-		installed, err := managed[0].discoveryRoots(b.AgentID)
-		if err != nil {
-			s.issue(managed[0].root, "managed_skills_unavailable", err.Error())
+	return document
+}
+
+func emptyDiscovery(b domain.ExecutionBinding) EnvironmentDiscovery {
+	return EnvironmentDiscovery{ComputerID: b.ComputerID, CWD: b.CWD, Status: "ok",
+		Skills: []DiscoveredSkill{}, SkillRoots: []DiscoveryRoot{}, AgentsMD: DiscoveryDocument{Status: "disabled"}}
+}
+
+func (s *environmentScanner) discover(home string, b domain.ExecutionBinding, includeManaged bool, options *schema.DiscoveryOptions) (EnvironmentDiscovery, error) {
+	s.result = emptyDiscovery(b)
+	if options == nil {
+		// Only this exact file is workspace guidance. Never walk parents.
+		s.result.AgentsMD = s.guidance(filepath.Join(b.CWD, "AGENTS.md"))
+		s.scanRoot(DiscoveryRoot{Path: filepath.Join(home, ".agents", "skills"), Scope: "global", Status: "ok"})
+		s.scanRoot(DiscoveryRoot{Path: filepath.Join(b.CWD, ".agents", "skills"), Scope: "workspace", Status: "ok"})
+		if includeManaged && s.managed != nil {
+			installed, err := s.managed.discoveryRoots(b.AgentID)
+			if err != nil {
+				s.issue(s.managed.root, "managed_skills_unavailable", err.Error())
+			}
+			for _, root := range installed {
+				s.scanRoot(root)
+			}
 		}
-		roots = append(roots, installed...)
+		sort.Slice(s.result.Skills, func(i, j int) bool {
+			a, b := s.result.Skills[i], s.result.Skills[j]
+			if a.Scope != b.Scope {
+				return a.Scope < b.Scope
+			}
+			if a.Name != b.Name {
+				return a.Name < b.Name
+			}
+			return a.Path < b.Path
+		})
+	} else {
+		if len(options.SkillRoots)+len(options.GuidanceFiles) > maxDiscoveryEntries {
+			return EnvironmentDiscovery{}, domain.Invalid("too many discovery sources")
+		}
+		for _, paths := range [][]string{options.SkillRoots, options.GuidanceFiles} {
+			for _, path := range paths {
+				if !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
+					return EnvironmentDiscovery{}, domain.Invalid("discovery paths must be absolute on the target Computer")
+				}
+			}
+		}
+		for _, path := range options.GuidanceFiles {
+			if err := s.ctx.Err(); err != nil {
+				return EnvironmentDiscovery{}, err
+			}
+			s.result.Guidance = append(s.result.Guidance, s.guidance(path))
+		}
+		for _, path := range options.SkillRoots {
+			if err := s.ctx.Err(); err != nil {
+				return EnvironmentDiscovery{}, err
+			}
+			s.scanRoot(DiscoveryRoot{Path: path, Scope: "host", Status: "ok"})
+		}
 	}
-	for _, root := range roots {
-		s.scanRoot(root)
-	}
-	if err := ctx.Err(); err != nil {
+	if err := s.ctx.Err(); err != nil {
 		return EnvironmentDiscovery{}, err
 	}
-	sort.Slice(s.result.Skills, func(i, j int) bool {
-		a, b := s.result.Skills[i], s.result.Skills[j]
-		if a.Scope != b.Scope {
-			return a.Scope < b.Scope
-		}
-		if a.Name != b.Name {
-			return a.Name < b.Name
-		}
-		return a.Path < b.Path
-	})
 	sort.Slice(s.result.Issues, func(i, j int) bool {
 		a, b := s.result.Issues[i], s.result.Issues[j]
 		if a.Path != b.Path {
@@ -184,6 +220,9 @@ func (s *environmentScanner) readFile(path string, info os.FileInfo) ([]byte, er
 	}
 	if info.Size() > maxDiscoveryFileBytes {
 		return nil, errors.New("discovery file exceeds 1 MiB")
+	}
+	if s.bytes >= maxDiscoveryReadBytes {
+		return nil, errors.New("discovery read limit exceeded")
 	}
 	f, err := os.Open(path)
 	if err != nil {

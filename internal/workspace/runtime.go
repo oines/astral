@@ -56,9 +56,11 @@ func (w *Runtime) Prepare(ctx context.Context, opts Options) error {
 		}
 		w.Hub = computers.NewHub(w.Store)
 		w.Hub.SetIdentity(identity)
-		w.Hub.Skills, err = skills.New(w.Store, directory)
-		if err != nil {
-			return err
+		if opts.Harness.Services.ManagedSkills {
+			w.Hub.Skills, err = skills.New(w.Store, directory)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	client := opts.ModelClient

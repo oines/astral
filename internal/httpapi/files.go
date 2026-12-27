@@ -67,9 +67,12 @@ func (a *API) RegisterFiles() {
 		if strings.ContainsRune(path, 0) {
 			return computers.DirectoryPage{}, domain.Invalid("directory path is invalid")
 		}
-		b, err := a.fileBrowserBinding(r, session, r.PathValue("id"))
+		b, releaseB, err := a.fileBrowserBinding(r, session, r.PathValue("id"))
 		if err != nil {
 			return computers.DirectoryPage{}, err
+		}
+		if releaseB != nil {
+			defer releaseB()
 		}
 		return a.Config.Harness.Hub.ListDirectory(r.Context(), b, path, r.URL.Query().Get("cursor"), limit)
 	}, sessionParameter,
@@ -107,10 +110,10 @@ func (a *API) fileBrowserSession(r *http.Request, id string) (domain.Session, er
 	return session, nil
 }
 
-func (a *API) fileBrowserBinding(r *http.Request, session domain.Session, computerID string) (domain.ExecutionBinding, error) {
+func (a *API) fileBrowserBinding(r *http.Request, session domain.Session, computerID string) (domain.ExecutionBinding, func(), error) {
 	// Browsing must still work if the task's CWD was moved or deleted. Resolve
 	// explicit paths independently; the omitted-path default is handled above.
-	return a.Config.Harness.Hub.Bind(r.Context(), session.AgentID, session.ID, computerID, "")
+	return a.Config.Harness.Hub.Acquire(r.Context(), session.AgentID, session.ID, computerID, "")
 }
 
 func (a *API) computerFileContent(w http.ResponseWriter, r *http.Request) {
@@ -124,10 +127,13 @@ func (a *API) computerFileContent(w http.ResponseWriter, r *http.Request) {
 		httpcontract.Failure(w, r, err)
 		return
 	}
-	binding, err := a.fileBrowserBinding(r, session, r.PathValue("computer"))
+	binding, releaseBinding, err := a.fileBrowserBinding(r, session, r.PathValue("computer"))
 	if err != nil {
 		httpcontract.Failure(w, r, err)
 		return
+	}
+	if releaseBinding != nil {
+		defer releaseBinding()
 	}
 	a.streamComputerFile(w, r, computers.Call{Binding: binding, Path: path}, "", nil)
 }

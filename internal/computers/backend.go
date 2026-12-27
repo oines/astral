@@ -200,21 +200,25 @@ func (b *Backend) StartProcess(ctx context.Context, inv core.Invocation, request
 	}
 	p.outputDone = make(chan struct{})
 	p.output = &processOutput{ReadCloser: output, done: p.outputDone}
+	if b.Hub.AcquireComputer != nil {
+		p.releaseComputer = b.Hub.takeToolUse(inv.ExecutionID)
+	}
 	started = true
 	return p, nil
 }
 
 type remoteProcess struct {
-	hub        *Hub
-	peer       *transport.Peer
-	binding    domain.ExecutionBinding
-	id         string
-	output     io.ReadCloser
-	outputDone chan struct{}
-	ctx        context.Context
-	cancel     context.CancelFunc
-	release    sync.Once
-	credential *commandCredential
+	releaseComputer func()
+	hub             *Hub
+	peer            *transport.Peer
+	binding         domain.ExecutionBinding
+	id              string
+	output          io.ReadCloser
+	outputDone      chan struct{}
+	ctx             context.Context
+	cancel          context.CancelFunc
+	release         sync.Once
+	credential      *commandCredential
 }
 
 func (p *remoteProcess) call() Call { return Call{Binding: p.binding, ProcessID: p.id} }
@@ -234,6 +238,7 @@ func (p *remoteProcess) Wait() (int, error) {
 	var exit processExit
 	err := p.peer.JSON(p.ctx, "process.wait", p.call(), &exit)
 	if err != nil {
+		p.releaseProcess()
 		return 0, remoteError(err, true)
 	}
 	// Release only after the output stream has been drained. Terminate or the
@@ -303,6 +308,9 @@ func (p *remoteProcess) releaseProcess() {
 		defer cancel()
 		_ = p.peer.JSON(ctx, "process.release", p.call(), nil)
 		p.cancel()
+		if p.releaseComputer != nil {
+			p.releaseComputer()
+		}
 	})
 }
 

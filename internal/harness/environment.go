@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	core "github.com/oines/astral-core"
+	"github.com/oines/astral/host/schema"
 	"github.com/oines/astral/internal/computers"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/modelbridge"
@@ -57,9 +59,27 @@ func (s *Service) InitializeSession(ctx context.Context, id string) error {
 	}
 	if r.usesComputers() && record.ComputerID != "" && record.CWD == "" {
 		var computer domain.Computer
-		if err = s.Store.Get(ctx, "computers", record.ComputerID, &computer); err == nil && s.Hub.Status(computer).Online && !computer.Revoked {
-			if _, err = r.currentBinding(ctx); err != nil {
-				return err
+		if err = s.Store.Get(ctx, "computers", record.ComputerID, &computer); err == nil && !computer.Revoked {
+			if s.Hub.Status(computer).Online {
+				if _, err = r.currentBinding(ctx); err != nil {
+					return err
+				}
+			} else if s.options.DescribeComputer != nil {
+				// Initialize the directory used by the UI without starting a
+				// disconnected Computer. The Daemon validates it on first use.
+				cwd, err := r.workingDirectory(ctx, record.ComputerID, "")
+				if err != nil {
+					return err
+				}
+				if cwd != "" {
+					if computer.OS != "" && !computers.AbsoluteTargetPath(computer.OS, cwd) {
+						return domain.Invalid("default working directory must be absolute on the target Computer")
+					}
+					record.CWD = cwd
+					if err := s.Store.Save(ctx, "sessions", &record.Meta, &record); err != nil {
+						return err
+					}
+				}
 			}
 		}
 	}
@@ -182,6 +202,16 @@ func environmentState(messages []core.Message) (environmentMetadata, modelbridge
 	return environmentMetadata{}, model
 }
 
+func visibleDocument(doc computers.DiscoveryDocument) map[string]string {
+	value := map[string]string{"path": doc.Path}
+	if doc.Status == "ok" {
+		value["content"] = doc.Content
+	} else {
+		value["status"] = doc.Status
+	}
+	return value
+}
+
 // The scanner and execution binding retain their full internal data. Only this
 // projection becomes model text; fingerprints are computed before projecting.
 func modelEnvironment(snapshot map[string]any, previous, current environmentMetadata, afterCompact bool) map[string]any {
@@ -207,13 +237,16 @@ func modelEnvironment(snapshot map[string]any, previous, current environmentMeta
 			skills = append(skills, map[string]string{"name": skill.Name, "description": skill.Description, "path": skill.Path, "scope": skill.Scope})
 		}
 		view["skills"] = skills
-		guidance := map[string]string{"path": discovery.AgentsMD.Path}
-		if discovery.AgentsMD.Status == "ok" {
-			guidance["content"] = discovery.AgentsMD.Content
-		} else {
-			guidance["status"] = discovery.AgentsMD.Status
+		if discovery.AgentsMD.Status != "disabled" {
+			view["agents_md"] = visibleDocument(discovery.AgentsMD)
 		}
-		view["agents_md"] = guidance
+		if len(discovery.Guidance) != 0 {
+			docs := make([]map[string]string, 0, len(discovery.Guidance))
+			for _, doc := range discovery.Guidance {
+				docs = append(docs, visibleDocument(doc))
+			}
+			view["guidance"] = docs
+		}
 		roots := []computers.DiscoveryRoot{}
 		for _, root := range discovery.SkillRoots {
 			if root.Status != "ok" {
@@ -399,7 +432,19 @@ func (r *runtime) collectEnvironment(ctx context.Context) (map[string]any, error
 			continue
 		}
 		status := s.Hub.Status(computer)
+		var env schema.ComputerEnvironment
+		if s.options.DescribeComputer != nil && domain.ComputerAllowedForSession(agent, record, computer) {
+			var err error
+			env, err = r.describeComputer(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+		}
 		value := map[string]any{"id": id, "name": computer.Name, "kind": computer.Kind, "os": status.OS, "arch": status.Arch, "online": status.Online, "revoked": computer.Revoked}
+		if env.Available != nil {
+			delete(value, "online")
+			value["available"] = *env.Available
+		}
 		if computer.Temporary {
 			value["temporary"] = true
 			value["computer_api_disabled"] = true
@@ -412,24 +457,26 @@ func (r *runtime) collectEnvironment(ctx context.Context) (map[string]any, error
 		}
 		allowed = append(allowed, value)
 		if id == record.ComputerID {
-			currentComputer = map[string]any{"id": id, "name": computer.Name, "kind": computer.Kind, "os": status.OS, "arch": status.Arch, "online": status.Online, "revoked": computer.Revoked, "cwd": record.CWD, "shell": status.Shell}
-			if computer.Temporary {
-				currentComputer["temporary"] = true
-				currentComputer["computer_api_disabled"] = true
-				if computer.ExpiresAt != nil {
-					currentComputer["expires_at"] = computer.ExpiresAt.UTC().Format(time.RFC3339)
-				}
+			cwd := cmp.Or(record.CWD, env.DefaultCWD)
+			currentComputer = maps.Clone(value)
+			delete(currentComputer, "initial_cwd")
+			currentComputer["cwd"], currentComputer["shell"] = cwd, status.Shell
+			if env.Instructions != "" {
+				currentComputer["instructions"] = env.Instructions
 			}
 			discovery = computers.UnavailableDiscovery("unavailable", "The selected Computer is offline or access was revoked.")
+			if env.Available != nil && *env.Available && !status.Online {
+				discovery = computers.EnvironmentDiscovery{Status: "not_scanned"}
+			}
 			if status.Online && !computer.Revoked {
 				scanCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				binding, bindErr := s.Hub.Bind(scanCtx, r.agentID, r.id, record.ComputerID, record.CWD)
+				binding, bindErr := s.Hub.Bind(scanCtx, r.agentID, r.id, record.ComputerID, cwd)
 				if bindErr == nil {
 					currentComputer["cwd"], currentComputer["agent_home"], currentComputer["shell"], currentComputer["boot_id"] = binding.CWD, binding.AgentHome, binding.Shell, binding.BootID
 					if !computer.ComputerAPIDisabled && !computer.Temporary && binding.APIURL != "" {
 						localAPI = map[string]string{"base_url": binding.APIURL, "capabilities_url": binding.APIURL + "/v1/capabilities"}
 					}
-					discovery, bindErr = s.Hub.Discover(scanCtx, binding)
+					discovery, bindErr = s.Hub.DiscoverWithOptions(scanCtx, binding, env.Discovery)
 				}
 				cancel()
 				if err := ctx.Err(); err != nil {

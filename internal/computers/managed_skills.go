@@ -72,12 +72,15 @@ type managedSkills struct {
 	metadata      managedSkillCache
 }
 
-func newManagedSkills(root string) *managedSkills {
+func newLocalSkills(root string) *managedSkills {
 	canonical, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		canonical = root
 	}
-	m := &managedSkills{root: filepath.Join(root, "skills"), canonicalRoot: filepath.Join(canonical, "skills")}
+	return &managedSkills{root: filepath.Join(root, "skills"), canonicalRoot: filepath.Join(canonical, "skills")}
+}
+
+func (m *managedSkills) initialize() {
 	m.state.Store(&installedSkills{})
 	m.loadErr = m.load()
 	if m.loadErr == nil {
@@ -99,7 +102,6 @@ func newManagedSkills(root string) *managedSkills {
 		syncErrors.general = errors.Join(err, m.cleanSharedStages())
 		m.syncErr.Store(syncErrors)
 	}
-	return m
 }
 
 type managedSkillMetadata struct{ name, description string }

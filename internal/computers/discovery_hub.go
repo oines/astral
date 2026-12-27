@@ -7,29 +7,43 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/oines/astral/host/schema"
 	"github.com/oines/astral/internal/domain"
 )
 
 // Discover uses a boot-pinned authorized connection and an explicit capability.
 // Old daemons are reported as unsupported, never scanned via the Server's disk.
 func (h *Hub) Discover(ctx context.Context, b domain.ExecutionBinding) (EnvironmentDiscovery, error) {
+	return h.DiscoverWithOptions(ctx, b, nil)
+}
+
+// DiscoverWithOptions replaces every default source when options are supplied.
+// An empty selection disables discovery without sending an RPC.
+func (h *Hub) DiscoverWithOptions(ctx context.Context, b domain.ExecutionBinding, options *schema.DiscoveryOptions) (EnvironmentDiscovery, error) {
 	peer, err := h.Peer(ctx, b)
 	if err != nil {
 		return EnvironmentDiscovery{}, err
 	}
+	method := EnvironmentDiscoveryCapability
+	if options != nil {
+		if len(options.SkillRoots) == 0 && len(options.GuidanceFiles) == 0 {
+			return emptyDiscovery(b), nil
+		}
+		method = customDiscoveryCapability
+	}
 	h.mu.RLock()
 	active := h.live[b.ComputerID]
 	current := active != nil && active.peer == peer
-	supported := current && slices.Contains(active.hello.Capabilities, EnvironmentDiscoveryCapability)
+	supported := current && slices.Contains(active.hello.Capabilities, method)
 	botShared := current && slices.Contains(active.hello.Capabilities, ManagedSkillsCapability)
 	h.mu.RUnlock()
 	if !supported {
-		result := UnavailableDiscovery("unsupported", "This Computer's daemon does not support environment discovery.")
+		result := UnavailableDiscovery("unsupported", "This Computer's daemon does not support the requested environment discovery.")
 		result.ComputerID, result.CWD = b.ComputerID, b.CWD
 		return result, nil
 	}
 	var result EnvironmentDiscovery
-	if err = peer.JSON(ctx, EnvironmentDiscoveryCapability, Call{Binding: b}, &result); err != nil {
+	if err = peer.JSON(ctx, method, Call{Binding: b, Discovery: options}, &result); err != nil {
 		return EnvironmentDiscovery{}, err
 	}
 	if err = h.Validate(ctx, b); err != nil {
@@ -38,27 +52,33 @@ func (h *Hub) Discover(ctx context.Context, b domain.ExecutionBinding) (Environm
 	if result.ComputerID != b.ComputerID || result.CWD != b.CWD {
 		return EnvironmentDiscovery{}, domain.Invalid("environment discovery returned a different execution binding")
 	}
-	if !botShared {
-		filterLegacySharedSkills(&result)
+	if !botShared || h.Skills == nil {
+		filterLegacySkills(&result, h.Skills != nil)
 	}
 	return result, nil
 }
 
-// An older Daemon can discover its legacy server-wide skills even with
-// synchronization disabled. Only expose shared skills from a Bot-scoped Daemon.
-func filterLegacySharedSkills(result *EnvironmentDiscovery) {
+// Older Daemons can return stale installations even with sync disabled.
+// When enabled, retain built-ins but never server-wide legacy shared skills.
+func filterLegacySkills(result *EnvironmentDiscovery, keepBuiltin bool) {
+	hidden := func(scope string) bool {
+		return scope == sharedSkillScope || (!keepBuiltin && scope == builtinSkillScope)
+	}
 	var legacyRoots []string
 	result.SkillRoots = slices.DeleteFunc(result.SkillRoots, func(root DiscoveryRoot) bool {
-		if root.Scope != sharedSkillScope {
+		if !hidden(root.Scope) {
 			return false
 		}
 		legacyRoots = append(legacyRoots, root.Path)
 		return true
 	})
 	result.Skills = slices.DeleteFunc(result.Skills, func(skill DiscoveredSkill) bool {
-		return skill.Scope == sharedSkillScope
+		return hidden(skill.Scope)
 	})
 	result.Issues = slices.DeleteFunc(result.Issues, func(issue DiscoveryIssue) bool {
+		if !keepBuiltin && issue.Code == "managed_skills_unavailable" {
+			return true
+		}
 		for _, root := range legacyRoots {
 			// The Daemon's path syntax can differ from the Server's.
 			if issue.Path == root || strings.HasPrefix(issue.Path, root+"/") || strings.HasPrefix(issue.Path, root+"\\") {

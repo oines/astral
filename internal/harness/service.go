@@ -30,10 +30,12 @@ import (
 type Options struct {
 	Services         schema.Services
 	ConfigureSession schema.ConfigureSession
+	DescribeComputer schema.DescribeComputer
+	AcquireComputer  schema.AcquireComputer
 }
 
 func FullServices() schema.Services {
-	return schema.Services{Computers: true, Channels: true, Search: true, Subagents: true, Schedules: true, WakeEndpoints: true, Recall: true}
+	return schema.Services{Computers: true, ManagedSkills: true, Channels: true, Search: true, Subagents: true, Schedules: true, WakeEndpoints: true, Recall: true}
 }
 
 type Service struct {
@@ -163,6 +165,7 @@ func Assemble(store *persistence.Store, coreStore core.Store, models *modelbridg
 		}
 	}
 	if hub != nil {
+		hub.AcquireComputer = opts.AcquireComputer
 		hub.OnTemporaryConnected = s.handleTemporaryComputerConnected
 		hub.CleanupTemporary = s.cleanupTemporaryComputerAsync
 	}
@@ -436,6 +439,9 @@ func (r *runtime) coreConfig(record domain.Session) core.Config {
 		MaxContextBytes: 64 << 20, MaxParallelTools: 114514,
 		Retry: core.RetryPolicy{MaxAttempts: 5},
 	}
+	if r.usesComputers() && r.service.Hub.AcquireComputer != nil && r.application.BeforeToolCall != nil {
+		config.BeforeToolCall = r.beforeComputerTool
+	}
 	if r.application.CollectContext != nil {
 		config.CollectContext = r.collectRequestContext
 	} else {
@@ -472,24 +478,6 @@ func (r *runtime) restoreModel(ctx context.Context, snapshot core.ModelSnapshot)
 	}
 	profileID, _, _ := strings.Cut(snapshot.Spec.ID, "~")
 	return sessionModel{Model: model, runtime: r, selection: core.ModelSelection{ID: profileID}}, nil
-}
-
-func (r *runtime) currentBinding(ctx context.Context) (domain.ExecutionBinding, error) {
-	var record domain.Session
-	if err := r.service.Store.Get(ctx, "sessions", r.id, &record); err != nil {
-		return domain.ExecutionBinding{}, err
-	}
-	if record.ComputerID == "" {
-		return domain.ExecutionBinding{}, domain.Conflict("select a Computer before using execution tools")
-	}
-	if !r.usesComputers() {
-		return domain.ExecutionBinding{}, domain.Offline("Computers disabled")
-	}
-	b, err := r.service.Hub.Bind(ctx, r.agentID, r.id, record.ComputerID, record.CWD)
-	if err == nil {
-		err = r.rememberBinding(ctx, b)
-	}
-	return b, err
 }
 
 // Core returns the current handle and a release function. The caller must

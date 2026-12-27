@@ -210,6 +210,7 @@ func New(config Config) *API {
 	a.RegisterBotTokens()
 	a.RegisterACPTokens()
 	if a.hasComputers() {
+		a.RegisterComputerSelection()
 		a.RegisterFiles()
 	}
 	a.RegisterDiagnostics()
@@ -255,6 +256,13 @@ func (a *API) RegisterBotAPI() {
 func (a *API) RegisterSessions() {
 	a.sessionRoutes()
 	a.streamRoutes()
+}
+
+func (a *API) RegisterComputerSelection() {
+	h := a.Config.Harness
+	sessionRoute[SelectComputer, httpcontract.OK](a, "POST", "/sessions/{id}/computer", "selectComputer", "Sessions", func(r *http.Request, input SelectComputer) (httpcontract.OK, error) {
+		return httpcontract.OK{OK: true}, h.SelectComputer(r.Context(), r.PathValue("id"), input.ComputerID, input.CWD)
+	})
 }
 
 func (a *API) SetOwnerAuthorization(authorize func(*http.Request) context.Context) {
@@ -532,13 +540,9 @@ func (a *API) RegisterComputerEnrollment() {
 		return h.Hub.Enroll(r.Context(), server, computers.EnrollmentOptions{Container: input.Container, ComputerAPIDisabled: disabled})
 	})
 	route[httpcontract.Empty, EnrollmentStatus](a, "GET", "/computers/enrollments/{id}", "getEnrollment", "Computers", func(r *http.Request, _ httpcontract.Empty) (EnrollmentStatus, error) {
-		var e domain.Enrollment
-		if err := h.Store.Get(r.Context(), "enrollments", r.PathValue("id"), &e); err != nil {
+		e, err := h.Hub.EnrollmentStatus(r.Context(), r.PathValue("id"))
+		if err != nil {
 			return EnrollmentStatus{}, err
-		}
-		e.TokenHash, e.CredentialID = "", ""
-		if e.State == "waiting" && !time.Now().Before(e.ExpiresAt) {
-			e.State = "expired"
 		}
 		return EnrollmentStatus{Enrollment: e, ShortCommandState: a.shortCommands.state(e.ID)}, nil
 	})
@@ -909,11 +913,6 @@ func (a *API) sessionRoutes() {
 	sessionRoute[Compact, httpcontract.OK](a, "POST", "/sessions/{id}/compact", "compactSession", "Sessions", func(r *http.Request, input Compact) (httpcontract.OK, error) {
 		return httpcontract.OK{OK: true}, h.Compact(r.Context(), r.PathValue("id"), input.Instructions)
 	})
-	if a.hasComputers() {
-		sessionRoute[SelectComputer, httpcontract.OK](a, "POST", "/sessions/{id}/computer", "selectComputer", "Sessions", func(r *http.Request, input SelectComputer) (httpcontract.OK, error) {
-			return httpcontract.OK{OK: true}, h.SelectComputer(r.Context(), r.PathValue("id"), input.ComputerID, input.CWD)
-		})
-	}
 	sessionRoute[SelectModel, httpcontract.OK](a, "POST", "/sessions/{id}/model", "selectModel", "Sessions", func(r *http.Request, input SelectModel) (httpcontract.OK, error) {
 		return httpcontract.OK{OK: true}, h.SelectModel(r.Context(), r.PathValue("id"), input.ProfileID, input.Reasoning)
 	})

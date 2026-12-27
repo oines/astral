@@ -184,7 +184,7 @@ func TestComputerDiscoveryUsesCommandCredentialOnSharedListener(t *testing.T) {
 
 func TestDiscoveryWithoutOptionalServices(t *testing.T) {
 	api := New(&harness.Service{}, nil)
-	for _, id := range []string{"chats", "wake-endpoints", "schedules", "web-search", "history", "sessions"} {
+	for _, id := range []string{"chats", "wake-endpoints", "schedules", "web-search", "skills", "history", "sessions"} {
 		response := httptest.NewRecorder()
 		api.mux.ServeHTTP(response, httptest.NewRequest("GET", "/v1/capabilities/"+id, nil))
 		want := http.StatusNotFound

@@ -30,6 +30,11 @@ import (
 type Services = schema.Services
 type SessionScope = schema.SessionScope
 type SessionConfig = schema.SessionConfig
+type ComputerScope = schema.ComputerScope
+type ComputerEnvironment = schema.ComputerEnvironment
+type DiscoveryOptions = schema.DiscoveryOptions
+type DescribeComputer = schema.DescribeComputer
+type AcquireComputer = schema.AcquireComputer
 
 type Config struct {
 	// Directory holds private local state. PostgreSQL workspaces use a
@@ -41,6 +46,8 @@ type Config struct {
 	// ConfigureSession runs on runtime open. Return callbacks to resolve
 	// instructions per request and versioned tools at idle run boundaries.
 	ConfigureSession schema.ConfigureSession
+	DescribeComputer DescribeComputer
+	AcquireComputer  AcquireComputer
 	// ModelClient is borrowed. The caller closes its idle connections.
 	ModelClient *http.Client
 	HTTP        HTTP
@@ -129,7 +136,8 @@ func Open(ctx context.Context, c Config) (_ *Workspace, err error) {
 	}
 	hash := sha256.Sum256(key)
 	opts := workspace.Options{Directory: dir, Version: c.Version, ModelClient: c.ModelClient, SessionPrefix: fmt.Sprintf("%x-", hash[:12]),
-		Harness: harness.Options{Services: c.Services, ConfigureSession: c.ConfigureSession}}
+		Harness: harness.Options{Services: c.Services, ConfigureSession: c.ConfigureSession,
+			DescribeComputer: c.DescribeComputer, AcquireComputer: c.AcquireComputer}}
 	if err = rt.Prepare(ctx, opts); err != nil {
 		return nil, err
 	}

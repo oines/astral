@@ -9,9 +9,18 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/oines/astral/host/schema"
 	"github.com/oines/astral/internal/domain"
 	testfs "github.com/oines/astral/internal/testkit/fs"
 )
+
+func discoverEnvironment(ctx context.Context, home string, b domain.ExecutionBinding, managed ...*managedSkills) (EnvironmentDiscovery, error) {
+	scanner := environmentScanner{ctx: ctx}
+	if len(managed) > 0 {
+		scanner.managed = managed[0]
+	}
+	return scanner.discover(home, b, scanner.managed != nil, nil)
+}
 
 func discoveryFile(t *testing.T, path, content string) {
 	t.Helper()
@@ -111,5 +120,34 @@ func TestDiscoveryFollowsSkillLinksAndReportsIncompleteCatalogs(t *testing.T) {
 	cancel()
 	if _, err := discoverEnvironment(cancelled, home, domain.ExecutionBinding{CWD: cwd}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation was hidden as missing discovery: %v", err)
+	}
+}
+
+func TestInvalidDiscoveryPaths(t *testing.T) {
+	for _, opts := range []schema.DiscoveryOptions{{SkillRoots: []string{"relative"}}, {GuidanceFiles: []string{"relative"}}} {
+		scanner := environmentScanner{ctx: t.Context()}
+		if _, err := scanner.discover("", domain.ExecutionBinding{}, false, &opts); err == nil {
+			t.Fatal("host discovery accepted a relative path")
+		}
+	}
+}
+
+func TestFilterLegacyManagedSkills(t *testing.T) {
+	for _, keepBuiltin := range []bool{true, false} {
+		var result EnvironmentDiscovery
+		for _, scope := range []string{"global", builtinSkillScope, sharedSkillScope} {
+			path := "/skills/" + scope
+			result.Skills = append(result.Skills, DiscoveredSkill{Scope: scope, Path: path + "/SKILL.md"})
+			result.SkillRoots = append(result.SkillRoots, DiscoveryRoot{Scope: scope, Path: path})
+			result.Issues = append(result.Issues, DiscoveryIssue{Path: path + "/SKILL.md"})
+		}
+		filterLegacySkills(&result, keepBuiltin)
+		want := 1
+		if keepBuiltin {
+			want = 2
+		}
+		if len(result.Skills) != want || len(result.SkillRoots) != want || len(result.Issues) != want || result.Skills[0].Scope != "global" || (keepBuiltin && result.Skills[1].Scope != builtinSkillScope) {
+			t.Fatalf("wrong managed entries: %+v", result)
+		}
 	}
 }

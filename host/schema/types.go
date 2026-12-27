@@ -15,6 +15,9 @@ type Services struct {
 	// Schedules and WakeEndpoints have independent workers. Receiving a new
 	// event from a Daemon also requires Computers and a mounted tunnel.
 	Schedules, WakeEndpoints bool
+	// Sync and publish managed Skills on permanent Computers. Independent
+	// of discovery of existing project and user files.
+	ManagedSkills bool
 }
 
 // SessionScope is determined from stored ownership, including for forks and children.
@@ -40,6 +43,8 @@ type SessionConfig struct {
 	// These options omit built-in tools from this session's model context.
 	// Resource authorization is still enforced independently at execution.
 	OmitComputers, OmitSearch, OmitSubagents bool
+	// Keep computer tools but let the host supply its own usage guidance.
+	OmitComputerInstructions bool
 }
 
 type ConfigureSession func(context.Context, SessionScope) (SessionConfig, error)

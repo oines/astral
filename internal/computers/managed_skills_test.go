@@ -15,6 +15,12 @@ import (
 
 const testSkillBot = "test-bot"
 
+func newManagedSkills(root string) *managedSkills {
+	m := newLocalSkills(root)
+	m.initialize()
+	return m
+}
+
 func writeManagedSkillTestFile(t testing.TB, path, contents string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {

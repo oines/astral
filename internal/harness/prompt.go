@@ -26,12 +26,18 @@ Subagent progress reports reach the parent without waking it. A natural run end 
 `
 
 const environmentInstructions = `Use the latest "` + environmentSnapshotHeading + `" and subsequent updates. Each update replaces only the fields it names. Environment and <current_time> messages are informational. Use event timestamps and the configured timezone. <current_time> records the time of the Host update.`
-const computerInstructions = environmentInstructions + `
+const computerBasics = environmentInstructions + `
 File and shell tools use the selected Computer and session working directory. A shell cd or per-command workdir does not change that directory. Existing processes and file references stay on their original Computer. Sessions sharing an AgentHome share its files.
 In Web replies, link files with [name](astral-file://<computer_id>?path=<URL-encoded-path>) or embed images with ![description](astral-file://<computer_id>?path=<URL-encoded-path>).
-Follow discovery.agents_md.content for the current directory. After switching directories, use the new AGENTS.md. Read each relevant SKILL.md before use. If discovery is unavailable, files may still exist.
-When local_api is available, use exec_command on the selected Computer to GET local_api.capabilities_url. The directory covers history, chats, files and more. Scripts can also call mounted MCP tools through the mcp capability. Resolve paths against local_api.base_url.
+`
+const defaultDiscoveryInstructions = `Follow discovery.agents_md.content for the current directory. After switching directories, use the new AGENTS.md. Read each relevant SKILL.md before use. If discovery is unavailable, files may still exist.
+`
+const computerAPIInstructions = `When local_api is available, use exec_command on the selected Computer to GET local_api.capabilities_url. The directory covers history, chats, files and more. Scripts can also call mounted MCP tools through the mcp capability. Resolve paths against local_api.base_url.
 Every request, including discovery, needs an Authorization header with Bearer followed by a space and the current command's ASTRAL_API_TOKEN. Read it from the environment. Keep this command-scoped token out of URLs, logs, files and process arguments. It can be revoked even while the command is running.`
+
+const computerInstructions = computerBasics + defaultDiscoveryInstructions + computerAPIInstructions
+const selectedEnvironmentInstructions = `Use current_computer.instructions only for the currently selected Computer. An available Computer can be used directly. Follow any guidance provided in discovery.agents_md or discovery.guidance for the current directory. Read relevant discovered skills before use.
+`
 
 const commonSystemPrompt = coordinationInstructions + computerInstructions
 
@@ -143,9 +149,11 @@ func (r *runtime) currentSystemPrompt(ctx context.Context, hostPrompt string) (s
 // Keep the identity marker even for a child with no delegation tools.
 // Core's frozen prompt is also used to distinguish main calls from summaries.
 func (r *runtime) activeInstructions(prompt string) string {
-	if !r.usesComputers() {
+	if !r.usesComputers() || r.application.OmitComputerInstructions {
 		prompt = strings.TrimSuffix(prompt, webFileInstructions)
 		prompt = strings.Replace(prompt, computerInstructions, environmentInstructions, 1)
+	} else if r.service.options.DescribeComputer != nil {
+		prompt = strings.Replace(prompt, defaultDiscoveryInstructions, selectedEnvironmentInstructions, 1)
 	}
 	if !r.usesSubagents() {
 		return identityInstruction + "\n" + strings.TrimPrefix(prompt, coordinationInstructions)

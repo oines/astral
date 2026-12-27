@@ -9,6 +9,7 @@ import (
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral-core/standardtools"
+	"github.com/oines/astral/host/schema"
 	"github.com/oines/astral/internal/domain"
 )
 
@@ -48,13 +49,7 @@ type EnrollmentRequest struct {
 	Token string `json:"token"`
 	Hello Hello  `json:"hello"`
 }
-type Credentials struct {
-	ServerURL  string `json:"server_url"`
-	ServerPin  string `json:"server_pin"`
-	ComputerID string `json:"computer_id"`
-	Token      string `json:"token"`
-	Temporary  bool   `json:"temporary,omitempty"`
-}
+type Credentials = schema.ComputerCredentials
 type EnrollmentResult struct {
 	ServerPin               string            `json:"server_pin"`
 	Enrollment              domain.Enrollment `json:"enrollment"`
@@ -65,6 +60,7 @@ type EnrollmentResult struct {
 	DirectPowerShellCommand string            `json:"direct_powershell_command,omitempty"`
 }
 type Call struct {
+	Discovery *schema.DiscoveryOptions     `json:"discovery,omitempty"`
 	Binding   domain.ExecutionBinding      `json:"binding"`
 	Execution string                       `json:"execution,omitempty"`
 	APIToken  string                       `json:"api_token,omitempty"`

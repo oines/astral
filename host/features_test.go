@@ -132,6 +132,33 @@ func TestSeparateHTTPEntryPoints(t *testing.T) {
 	}
 }
 
+func TestComputerSelectionRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		name                                string
+		computers, sessions, selectComputer bool
+	}{
+		{"sessions without selection", true, true, false},
+		{"selection alone", true, false, true},
+		{"no service", false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := openWorkspace(t, Config{Directory: t.TempDir(), Services: Services{Computers: tc.computers}, HTTP: HTTP{
+				Authorize: owner, Routes: Routes{BotAPI: true, Sessions: tc.sessions, Computers: tc.sessions, SelectComputer: tc.selectComputer},
+			}})
+			for _, prefix := range []string{"/api/v1", "/api/v1/bot"} {
+				for path, want := range map[string]bool{
+					"/sessions/{id}/computer": tc.computers && tc.selectComputer,
+					"/sessions/{id}/model":    tc.sessions,
+				} {
+					if _, ok := w.api.Contract.Paths[prefix+path]; ok != want {
+						t.Errorf("route %s%s present=%t", prefix, path, ok)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestDeletingComputerStillCleansDormantEndpoints(t *testing.T) {
 	w := openWorkspace(t, Config{Directory: t.TempDir(), Services: Services{Computers: true}})
 	ctx := t.Context()

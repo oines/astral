@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"strings"
+	"sync"
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/computers"
@@ -41,39 +42,42 @@ func PathURL(computerID, path string) string {
 
 // source resolves a command path on its original binding, or a URI on the
 // explicitly named Computer under the caller's current session permissions.
-func (s *Service) source(ctx context.Context, b domain.ExecutionBinding, path, uri string) (domain.ExecutionBinding, domain.FileRef, error) {
+func (s *Service) source(ctx context.Context, b domain.ExecutionBinding, path, uri string) (domain.ExecutionBinding, domain.FileRef, func(), error) {
 	if s.Hub == nil {
-		return b, domain.FileRef{}, domain.Offline("Computers disabled")
+		return b, domain.FileRef{}, nil, domain.Offline("Computers disabled")
 	}
 	ref := domain.FileRef{AgentID: b.AgentID, ComputerID: b.ComputerID, Path: path}
 	if uri == "" {
 		if b.GrantID == "" || path == "" {
-			return b, ref, domain.Invalid("a Computer path requires the original command binding")
+			return b, ref, nil, domain.Invalid("a Computer path requires the original command binding")
 		}
-		return b, ref, nil
+		return b, ref, nil, nil
 	}
 	u, err := url.Parse(uri)
 	if err != nil {
-		return b, ref, domain.Invalid("invalid Computer file URI")
+		return b, ref, nil, domain.Invalid("invalid Computer file URI")
 	}
 	if u.RawQuery != "" {
 		query, err := url.ParseQuery(u.RawQuery)
 		if err != nil || u.Scheme != "astral-file" || u.Host == "" || u.User != nil || u.Path != "" || u.Fragment != "" || len(query) != 1 || len(query["path"]) != 1 || query.Get("path") == "" || strings.ContainsRune(query.Get("path"), 0) {
-			return b, ref, domain.Invalid("invalid Computer file path URI")
+			return b, ref, nil, domain.Invalid("invalid Computer file path URI")
 		}
 		ref.ComputerID, ref.Path = u.Host, query.Get("path")
 	} else {
 		ref, err = s.Get(ctx, b.AgentID, uri)
 		if err != nil {
-			return b, ref, err
+			return b, ref, nil, err
 		}
 	}
-	b, err = s.Hub.Bind(ctx, b.AgentID, b.SessionID, ref.ComputerID, "")
-	return b, ref, err
+	b, release, err := s.Hub.Acquire(ctx, b.AgentID, b.SessionID, ref.ComputerID, "")
+	return b, ref, release, err
 }
 
 func (s *Service) StatSource(ctx context.Context, b domain.ExecutionBinding, path, uri string) (domain.FileRef, error) {
-	b, ref, err := s.source(ctx, b, path, uri)
+	b, ref, release, err := s.source(ctx, b, path, uri)
+	if release != nil {
+		defer release()
+	}
 	if err != nil || ref.Version != "" {
 		return ref, err
 	}
@@ -84,11 +88,11 @@ func (s *Service) StatSource(ctx context.Context, b domain.ExecutionBinding, pat
 }
 
 func (s *Service) OpenSource(ctx context.Context, b domain.ExecutionBinding, path, uri string) (computers.FileInfo, io.ReadCloser, error) {
-	b, ref, err := s.source(ctx, b, path, uri)
+	b, ref, release, err := s.source(ctx, b, path, uri)
 	if err != nil {
 		return computers.FileInfo{}, nil, err
 	}
-	info, body, err := s.open(ctx, computers.Call{Binding: b, Path: ref.Path, Version: ref.Version})
+	info, body, err := s.open(ctx, computers.Call{Binding: b, Path: ref.Path, Version: ref.Version}, release)
 	if ref.ID != "" {
 		// A stored attachment may have a verified media type that differs from
 		// its on-disk extension. The daemon supplies the current byte length.
@@ -142,19 +146,42 @@ func (s *Service) Read(ctx context.Context, agentID, sessionID, raw string, offs
 	if err != nil {
 		return ref, computers.FileInfo{}, nil, err
 	}
-	b, err := s.Hub.Bind(ctx, agentID, sessionID, ref.ComputerID, "")
+	b, release, err := s.Hub.Acquire(ctx, agentID, sessionID, ref.ComputerID, "")
 	if err != nil {
 		return ref, computers.FileInfo{}, nil, err
 	}
-	info, stream, err := s.open(ctx, computers.Call{Binding: b, Path: ref.Path, Version: ref.Version, Offset: offset, Length: length})
+	info, stream, err := s.open(ctx, computers.Call{Binding: b, Path: ref.Path, Version: ref.Version, Offset: offset, Length: length}, release)
 	return ref, info, stream, err
 }
 
-func (s *Service) open(ctx context.Context, call computers.Call) (computers.FileInfo, io.ReadCloser, error) {
+// ReleaseOnClose keeps the Computer in use when a stream outlives the
+// handler that opened it. Closing is also used to interrupt cancelled reads.
+func ReleaseOnClose(stream io.ReadCloser, release func()) io.ReadCloser {
+	if release == nil {
+		return stream
+	}
+	return &sourceStream{stream, sync.OnceFunc(release)}
+}
+
+type sourceStream struct {
+	io.ReadCloser
+	release func()
+}
+
+func (s *sourceStream) Close() error {
+	defer s.release()
+	return s.ReadCloser.Close()
+}
+
+func (s *Service) open(ctx context.Context, call computers.Call, release func()) (computers.FileInfo, io.ReadCloser, error) {
 	meta, stream, err := s.Hub.Call(ctx, "file.read", call, nil)
 	if err != nil {
+		if release != nil {
+			release()
+		}
 		return computers.FileInfo{}, nil, err
 	}
+	stream = ReleaseOnClose(stream, release)
 	var info computers.FileInfo
 	if err := json.Unmarshal(meta, &info); err != nil {
 		_ = stream.Close()

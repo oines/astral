@@ -89,7 +89,9 @@ func New(h *harness.Service, c *channels.Service) *Service {
 		}
 		return httpcontract.OK{OK: true}, s.Harness.SaveAgentSessionPresentation(r.Context(), binding(r).AgentID, r.PathValue("id"), input.Title, input.Archived)
 	})
-	s.skillRoutes()
+	if h == nil || h.Hub != nil && h.Hub.Skills != nil {
+		s.skillRoutes()
+	}
 	s.modelRoutes()
 	s.mcpRoutes()
 	s.rolloutRoutes()
