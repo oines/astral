@@ -267,10 +267,20 @@ func TestHostSuccessScaledContext(t *testing.T) {
 		t.Fatal("expected the sealed 227-image source")
 	}
 	original, raw = core.Request{}, nil
-	f := newFixture(t, 1, func(context.Context, int, map[string]any) any {
+	var pg *scaledPostgres
+	if dsn := os.Getenv("ASTRAL_SCALED_POSTGRES"); dsn != "" {
+		pg = newScaledPostgres(t, dsn)
+	}
+	offline := func(context.Context, int, map[string]any) any {
 		t.Error("unexpected request escaped the offline model transport")
 		return nil
-	})
+	}
+	var f *fixture
+	if pg == nil {
+		f = newFixture(t, 1, offline)
+	} else {
+		f = newFixtureWithStores(t, 1, offline, pg.host, pg.history)
+	}
 	f.service.RuntimeID = "scaled-host-benchmark"
 	var profile domain.ModelProfile
 	if err = f.store.Get(f.ctx, "models", f.agent.DefaultModelID, &profile); err != nil {
@@ -414,7 +424,7 @@ func TestHostSuccessScaledContext(t *testing.T) {
 	}
 	setupNS := time.Since(setupStart).Nanoseconds()
 	openStart, openCPU := time.Now(), successScaledHostCPU(t)
-	f.service = New(f.store, f.coreStore, bridge, f.hub)
+	f.service = f.newService(bridge)
 	f.service.RuntimeID = "scaled-host-benchmark"
 	var releaseCore func()
 	session, releaseCore, err = f.service.Core(f.ctx, f.session.ID)
@@ -444,7 +454,14 @@ func TestHostSuccessScaledContext(t *testing.T) {
 			}
 		}()
 	}
-	storageBefore := performanceFixtureSnapshot(t, f)
+	var storageBefore, storageAfter any
+	var databaseTraffic pgWire
+	if pg == nil {
+		storageBefore = performanceFixtureSnapshot(t, f)
+	} else {
+		storageBefore = pg.snapshot(t)
+		databaseTraffic = pg.wireSince(pgWire{})
+	}
 	var hotStarted time.Time
 	var rounds []scaledHostRound
 	runRound := func(index int) scaledHostRound {
@@ -528,6 +545,11 @@ func TestHostSuccessScaledContext(t *testing.T) {
 			t.Fatal(err)
 		}
 		cpuProfile = nil
+	}
+	if pg != nil {
+		// Stop storage accounting before rebuilding all historic requests.
+		databaseTraffic = pg.wireSince(databaseTraffic)
+		storageAfter = pg.snapshot(t)
 	}
 	var wallNS, cpuNS, toolEndNS int64
 	var allocBytes, mallocs uint64
@@ -700,7 +722,13 @@ func TestHostSuccessScaledContext(t *testing.T) {
 		"total_alloc_bytes": allocBytes, "mallocs": mallocs, "num_gc": numGC, "heap_alloc_before": rounds[0].HeapAllocBefore, "heap_alloc_after": rounds[len(rounds)-1].HeapAllocAfter, "forced_gc": 0,
 		"wire_requests": wires, "verified_requests": verified, "tool_end_event_observed_ns": toolEndNS, "real_computer_read_verified": toolResultVerified, "real_host_environment_verified": hostContextVerified, "version_before": stateBefore.Version, "version_after": stateAfter.Version, "profiles_enabled": profileEnabled}
 	result["storage_before"] = storageBefore
-	result["storage_after"] = performanceFixtureSnapshot(t, f)
+	if pg == nil {
+		storageAfter = performanceFixtureSnapshot(t, f)
+	} else {
+		result["storage_backend"] = "postgres"
+		result["postgres_wire"] = databaseTraffic
+	}
+	result["storage_after"] = storageAfter
 	result["receiver_delay_ms"] = os.Getenv("ASTRAL_SCALED_HOST_DELAY_MS")
 	// Keep forced-GC retention diagnostics outside every hot interval and CPU
 	// profile. The live Host and Computer stay open during this observation.
