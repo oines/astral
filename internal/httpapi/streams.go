@@ -47,6 +47,10 @@ type Event struct {
 	ActivityStatus         *harness.ActivityStatus   `json:"activity_status,omitempty"`
 }
 
+type Resync struct {
+	Reason string `json:"reason"`
+}
+
 const sessionTimelineOperation = "sessionTimeline"
 
 func (a *API) streamRoutes() {
@@ -63,6 +67,12 @@ func (a *API) streamRoutes() {
 	} {
 		path := "/api/v1" + spec.path
 		op := httpcontract.Operation{Method: "GET", Path: path, ID: spec.id, Tag: "Streams", Auth: true, ContentType: spec.content, Query: []httpcontract.Parameter{{Name: "session_id"}, {Name: "download", Type: "boolean"}}}
+		switch spec.id {
+		case "sessionEvents":
+			op.Events = map[string]reflect.Type{"snapshot": reflect.TypeFor[Snapshot](), "state": reflect.TypeFor[Event](), "event": reflect.TypeFor[Event](), "resync": reflect.TypeFor[Resync]()}
+		case "sessionProcessOutput":
+			op.Events = map[string]reflect.Type{"snapshot": reflect.TypeFor[harness.ProcessOutputSnapshot](), "update": reflect.TypeFor[harness.ProcessOutputUpdate](), "done": reflect.TypeFor[harness.ProcessOutputUpdate]()}
+		}
 		describe := a.Contract.Describe
 		if spec.id == "fileContent" {
 			describe = a.Contract.DescribeContent
@@ -267,7 +277,7 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 		for {
 			page, err := h.SubagentActivities(r.Context(), r.PathValue("id"), activityCursor, 100, false)
 			if err != nil {
-				_ = send("resync", "", map[string]string{"reason": "Subagent activity changed"})
+				_ = send("resync", "", Resync{Reason: "Subagent activity changed"})
 				return false
 			}
 			if len(page.Activities) == 0 {
@@ -285,7 +295,7 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 	refresh := func() bool {
 		view, viewErr := h.View(r.Context(), r.PathValue("id"))
 		if viewErr != nil {
-			_ = send("resync", "", map[string]string{"reason": "Session view changed"})
+			_ = send("resync", "", Resync{Reason: "Session view changed"})
 			return false
 		}
 		raw, _ := json.Marshal(view)
@@ -324,7 +334,7 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 			}
 		case frame, ok := <-subscription.Events:
 			if !ok {
-				_ = send("resync", "", map[string]string{"reason": "event subscription ended; reconnect to reconcile durable history"})
+				_ = send("resync", "", Resync{Reason: "event subscription ended; reconnect to reconcile durable history"})
 				return
 			}
 			if frame.Activity != nil {
@@ -362,7 +372,7 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 			if refreshView {
 				view, viewErr := h.View(r.Context(), r.PathValue("id"))
 				if viewErr != nil {
-					_ = send("resync", "", map[string]string{"reason": "Session view changed"})
+					_ = send("resync", "", Resync{Reason: "Session view changed"})
 					return
 				}
 				envelope.View = &view

@@ -1530,6 +1530,25 @@ export type AstralInternalHarnessPendingInput = {
     metadata: AstralInternalMessagesMetadata;
 };
 
+export type AstralInternalHarnessProcessOutputSnapshot = {
+    error?: string;
+    execution_id: string;
+    exit_code?: number;
+    output: string;
+    running: boolean;
+    truncated?: boolean;
+};
+
+export type AstralInternalHarnessProcessOutputUpdate = {
+    chunk?: string;
+    done?: boolean;
+    error?: string;
+    exit_code?: number;
+    output?: string;
+    reset?: boolean;
+    truncated?: boolean;
+};
+
 export type AstralInternalHarnessProcessStatus = {
     error?: string;
     execution_id: string;
@@ -1933,6 +1952,10 @@ export type AstralInternalHttpapiProviderInput = {
 
 export type AstralInternalHttpapiResetChatResult = {
     session_id: string;
+};
+
+export type AstralInternalHttpapiResync = {
+    reason: string;
 };
 
 export type AstralInternalHttpapiScheduleCreate = {

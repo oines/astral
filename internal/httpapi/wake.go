@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"strconv"
 	"time"
 
@@ -40,7 +41,7 @@ func (a *API) wakeRoutes() {
 		}
 		return httpcontract.OK{OK: true}, a.Config.Harness.WakeEndpoints.Delete(r.Context(), botID(r), r.PathValue("id"), revision)
 	}, httpcontract.Parameter{Name: "revision", Type: "integer", Required: true})
-	a.Contract.Describe(httpcontract.Operation{Method: "GET", Path: "/api/v1/wake-endpoints/events", ID: "wakeEndpointEvents", Tag: "Wake endpoints", Auth: true, ContentType: "text/event-stream", Query: []httpcontract.Parameter{{Name: "agent_id"}, {Name: "configuration_only", Type: "boolean", Description: "Send the initial full snapshot and subsequent configuration changes only; omit to include receiving and limit status updates."}}})
+	a.Contract.Describe(httpcontract.Operation{Method: "GET", Path: "/api/v1/wake-endpoints/events", ID: "wakeEndpointEvents", Tag: "Wake endpoints", Auth: true, ContentType: "text/event-stream", Events: map[string]reflect.Type{"wake-endpoints": reflect.TypeFor[[]domain.WakeEndpoint]()}, Query: []httpcontract.Parameter{{Name: "agent_id"}, {Name: "configuration_only", Type: "boolean", Description: "Send the initial full snapshot and subsequent configuration changes only; omit to include receiving and limit status updates."}}})
 	a.mux.HandleFunc("GET /api/v1/wake-endpoints/events", a.wakeEvents)
 
 }

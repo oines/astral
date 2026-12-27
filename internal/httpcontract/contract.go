@@ -67,6 +67,7 @@ type Operation struct {
 	Method, Path, ID, Tag string
 	Description           string
 	Request, Response     reflect.Type
+	Events                map[string]reflect.Type // SSE event name to JSON data type
 	Status                int
 	Auth                  bool
 	BotAuth               bool
@@ -108,6 +109,13 @@ func (c *Contract) Describe(o Operation) {
 	delete(responses, http.StatusText(o.Status))
 	responses[statusString(o.Status)] = map[string]any{"description": http.StatusText(o.Status), "content": map[string]any{o.ContentType: map[string]any{"schema": responseSchema}}}
 	operation := map[string]any{"operationId": o.ID, "tags": []string{o.Tag}, "responses": responses}
+	if len(o.Events) > 0 {
+		schemas := make(map[string]any, len(o.Events))
+		for name, typ := range o.Events {
+			schemas[name] = c.schema(typ)
+		}
+		operation["x-astral-events"] = schemas
+	}
 	if o.Description != "" {
 		operation["description"] = o.Description
 	}

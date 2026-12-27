@@ -4932,6 +4932,60 @@
         ],
         "type": "object"
       },
+      "astral_internal_harness_ProcessOutputSnapshot": {
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "execution_id": {
+            "type": "string"
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "output": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "execution_id",
+          "running",
+          "output"
+        ],
+        "type": "object"
+      },
+      "astral_internal_harness_ProcessOutputUpdate": {
+        "properties": {
+          "chunk": {
+            "type": "string"
+          },
+          "done": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "output": {
+            "type": "string"
+          },
+          "reset": {
+            "type": "boolean"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "astral_internal_harness_ProcessStatus": {
         "properties": {
           "error": {
@@ -6328,6 +6382,17 @@
         },
         "required": [
           "session_id"
+        ],
+        "type": "object"
+      },
+      "astral_internal_httpapi_Resync": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
         ],
         "type": "object"
       },
@@ -9050,7 +9115,12 @@
         ],
         "tags": [
           "Authentication"
-        ]
+        ],
+        "x-astral-events": {
+          "ready": {
+            "$ref": "#/components/schemas/astral_internal_httpcontract_Empty"
+          }
+        }
       }
     },
     "/api/v1/auth/passkeys/begin": {
@@ -11271,7 +11341,21 @@
         ],
         "tags": [
           "Streams"
-        ]
+        ],
+        "x-astral-events": {
+          "event": {
+            "$ref": "#/components/schemas/astral_internal_httpapi_Event"
+          },
+          "resync": {
+            "$ref": "#/components/schemas/astral_internal_httpapi_Resync"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/astral_internal_httpapi_Snapshot"
+          },
+          "state": {
+            "$ref": "#/components/schemas/astral_internal_httpapi_Event"
+          }
+        }
       }
     },
     "/api/v1/bot/sessions/{id}/fork": {
@@ -11859,7 +11943,18 @@
         ],
         "tags": [
           "Streams"
-        ]
+        ],
+        "x-astral-events": {
+          "done": {
+            "$ref": "#/components/schemas/astral_internal_harness_ProcessOutputUpdate"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/astral_internal_harness_ProcessOutputSnapshot"
+          },
+          "update": {
+            "$ref": "#/components/schemas/astral_internal_harness_ProcessOutputUpdate"
+          }
+        }
       }
     },
     "/api/v1/bot/sessions/{id}/snapshot": {
@@ -15037,7 +15132,15 @@
         ],
         "tags": [
           "Schedules"
-        ]
+        ],
+        "x-astral-events": {
+          "schedules": {
+            "items": {
+              "$ref": "#/components/schemas/astral_internal_domain_Schedule"
+            },
+            "type": "array"
+          }
+        }
       }
     },
     "/api/v1/schedules/{id}": {
@@ -16630,7 +16733,21 @@
         ],
         "tags": [
           "Streams"
-        ]
+        ],
+        "x-astral-events": {
+          "event": {
+            "$ref": "#/components/schemas/astral_internal_httpapi_Event"
+          },
+          "resync": {
+            "$ref": "#/components/schemas/astral_internal_httpapi_Resync"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/astral_internal_httpapi_Snapshot"
+          },
+          "state": {
+            "$ref": "#/components/schemas/astral_internal_httpapi_Event"
+          }
+        }
       }
     },
     "/api/v1/sessions/{id}/fork": {
@@ -17278,7 +17395,18 @@
         ],
         "tags": [
           "Streams"
-        ]
+        ],
+        "x-astral-events": {
+          "done": {
+            "$ref": "#/components/schemas/astral_internal_harness_ProcessOutputUpdate"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/astral_internal_harness_ProcessOutputSnapshot"
+          },
+          "update": {
+            "$ref": "#/components/schemas/astral_internal_harness_ProcessOutputUpdate"
+          }
+        }
       }
     },
     "/api/v1/sessions/{id}/rollout": {
@@ -18300,7 +18428,15 @@
         ],
         "tags": [
           "Wake endpoints"
-        ]
+        ],
+        "x-astral-events": {
+          "wake-endpoints": {
+            "items": {
+              "$ref": "#/components/schemas/astral_internal_domain_WakeEndpoint"
+            },
+            "type": "array"
+          }
+        }
       }
     },
     "/api/v1/wake-endpoints/{id}": {
