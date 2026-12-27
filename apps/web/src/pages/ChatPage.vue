@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useAstralConnection } from '../connection'
 import { useAstralNavigation } from '../navigation'
-import { useStorageKey } from '../host'
+import { useAstralHost, useStorageKey } from '../host'
 import { computed, onBeforeUnmount, provide, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -29,6 +29,8 @@ const { sdk } = connectionConfig
 const nav = useAstralNavigation()
 const storageKeyFor = useStorageKey()
 const route = useRoute()
+const { features } = useAstralHost()
+const showSchedules = computed(() => (features.schedules || features.wakeEndpoints) && route.path === nav.schedules)
 const router = useRouter()
 const app = useAppStore()
 const surface = useSurfaceStore()
@@ -161,7 +163,7 @@ watch(id, value => {
       <PanelLeftOpen v-else />
     </Button>
     <Button
-      v-if="id && !surface.current && route.path !== nav.schedules"
+      v-if="id && !surface.current && !showSchedules"
       class="workspace-reopen"
       size="icon"
       variant="ghost"
@@ -197,9 +199,9 @@ watch(id, value => {
     >
       <main class="chat-main">
         <KeepAlive>
-          <SchedulesPage v-if="route.path === nav.schedules" />
+          <SchedulesPage v-if="showSchedules" />
         </KeepAlive>
-        <template v-if="route.path !== nav.schedules && !id">
+        <template v-if="!showSchedules && !id">
           <div class="welcome">
             <AstralLogo class="welcome-logo" />
             <template v-if="readyToStart">
@@ -242,7 +244,7 @@ watch(id, value => {
             </div>
           </div>
         </template>
-        <template v-else-if="route.path !== nav.schedules && view">
+        <template v-else-if="!showSchedules && view">
           <div
             v-if="error || live.error.value"
             class="chat-error error-box"
@@ -291,7 +293,7 @@ watch(id, value => {
           </div>
         </template>
         <div
-          v-else-if="route.path !== nav.schedules && app.deletedSessions.has(id)"
+          v-else-if="!showSchedules && app.deletedSessions.has(id)"
           class="chat-load-error"
           role="status"
         >
@@ -300,7 +302,7 @@ watch(id, value => {
           </p>
         </div>
         <div
-          v-else-if="route.path !== nav.schedules && live.error.value"
+          v-else-if="!showSchedules && live.error.value"
           class="chat-load-error"
           role="alert"
         >
@@ -314,7 +316,7 @@ watch(id, value => {
           </Button>
         </div>
         <ChatLoading
-          v-else-if="route.path !== nav.schedules && showChatLoading"
+          v-else-if="!showSchedules && showChatLoading"
           :reconnecting="live.connection.value === 'reconnecting'"
         />
       </main>

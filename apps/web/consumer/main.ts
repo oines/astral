@@ -5,11 +5,18 @@ import { createClient } from '@astral/sdk/transport'
 import '@astral/web/style.css'
 import Shell from './Shell.vue'
 
+const features: Record<string, AstralOptions['features']> = {
+  red: { wakeEndpoints: false, acpTokens: false },
+  blue: { schedules: false, wakeEndpoints: false, computers: false, channels: false, search: false, botTokens: false, acpTokens: false },
+  green: { schedules: false, files: false },
+}
+
 function workspace(workspace: string, router: Router): AstralOptions {
   const baseURL = `/workspace/${encodeURIComponent(workspace)}`
   const client = createClient({ baseUrl: baseURL, throwOnError: true })
   return {
     root: Shell,
+    features: features[workspace],
     router,
     paths: { sessions: '/talk', settings: '/manage' },
     identity: { user: 'reader', workspace },
@@ -35,6 +42,7 @@ if (location.search === '?standalone') {
     routes: [
       { path: '/', component: ChatPage },
       { path: '/talk/:id', component: ChatPage },
+      { path: '/schedules', component: ChatPage },
       { path: '/manage/:section', component: SettingsPage },
     ],
   })

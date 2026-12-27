@@ -5,7 +5,7 @@ import { createRouter, createWebHistory, type Router } from 'vue-router'
 import AstralRoot from './App.vue'
 import { createAstralI18n } from './i18n'
 import { createConnection, connectionKey, type ConnectionOptions } from './connection'
-import { hostKey, storageKey, type AstralHost } from './host'
+import { hostKey, resolveHost, storageKey, type AstralHost } from './host'
 import { astralRoutes, navigation, navigationKey, type AstralPaths } from './navigation'
 import { useAuthStore } from './stores/auth'
 import { clipboardKey } from './composables/useClipboard'
@@ -34,7 +34,7 @@ export function installAstral(app: App, options: AstralOptions = {}) {
   const locale = options.locale ?? localStorage.getItem(storage('astral:language')) ?? 'zh'
   app.provide(connectionKey, lifetime.connection)
   app.provide(navigationKey, paths)
-  app.provide(hostKey, options)
+  app.provide(hostKey, resolveHost(options))
   app.provide(clipboardKey, ref<string>())
   app.provide(downloadSourceKey, scope.run(() => createDownloadSource(storage))!)
   app.use(pinia).use(PiniaColada).use(createAstralI18n(locale)).use(router)

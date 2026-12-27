@@ -1,6 +1,7 @@
 import { useAstralConnection } from '../connection'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
+import { useAstralHost } from '../host'
 import { useAuthStore } from './auth'
 import { errorText } from '../lib/api'
 import { useWakeAPI, type WakeEndpoint, type WakePatch } from '../lib/wake-endpoints'
@@ -11,7 +12,8 @@ export const useWakeEndpointStore = defineStore('wake-endpoints', () => {
   const connectionConfig = useAstralConnection()
   const wakeAPI = useWakeAPI()
   const auth = useAuthStore()
-  const identity = computed(() => auth.authenticated ? `${auth.status?.desktop ? 'desktop' : 'web'}:${auth.status?.username || ''}` : '')
+  const { features } = useAstralHost()
+  const identity = computed(() => features.wakeEndpoints && auth.authenticated ? `${auth.status?.desktop ? 'desktop' : 'web'}:${auth.status?.username || ''}` : '')
   const items = ref<WakeEndpoint[]>([])
   const ready = ref(false)
   const error = ref('')

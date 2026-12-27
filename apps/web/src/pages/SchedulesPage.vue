@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralHost } from '../host'
 import { useAstralNavigation } from '../navigation'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -11,6 +12,7 @@ import { repeatCron, repeatFields, scheduleInput, type RepeatKind, type Schedule
 import { formatDateTime, wallDateTime, wallTimeInstant } from '../lib/timezone'
 import WakeEndpointsPanel from '../components/WakeEndpointsPanel.vue'
 import { useAutomationEditorLink } from '../composables/useAutomationEditorLink'
+const { features } = useAstralHost()
 const nav = useAstralNavigation()
 
 const app = useAppStore()
@@ -34,7 +36,7 @@ const action = ref('')
 const waitingAction = useDelayedPending(() => action.value)
 const actionErrors = ref<Record<string, string>>({})
 const deleting = ref('')
-const showLoading = useDelayedPending(() => !app.schedulesReady && !app.schedulesError)
+const showLoading = useDelayedPending(() => features.schedules && !app.schedulesReady && !app.schedulesError)
 const sessions = computed(() => app.sessions.filter(session => session.agent_id === app.activeAgentID && !session.subagent_parent_id))
 const activeSessions = computed(() => sessions.value.filter(session => !session.archived))
 const archivedSessions = computed(() => new Set(app.sessions.filter(session => session.archived).map(session => session.id)))
@@ -163,6 +165,7 @@ async function remove(task: Schedule) {
       <header class="settings-title">
         <h1>{{ t('schedules') }}</h1>
         <Button
+          v-if="features.schedules"
           :disabled="!app.activeAgentID || !!editor"
           @click="begin()"
         >
@@ -451,7 +454,7 @@ async function remove(task: Schedule) {
           </div>
         </div>
       </SettingsSection>
-      <WakeEndpointsPanel />
+      <WakeEndpointsPanel v-if="features.wakeEndpoints" />
     </div>
   </div>
 </template>

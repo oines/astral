@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralHost } from '../host'
 import { useAstralNavigation } from '../navigation'
 import { computed, nextTick, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -14,6 +15,7 @@ import SessionAutomations from './SessionAutomations.vue'
 import { useSessionTitles } from '../composables/useSessionTitles'
 import { indexSessionAutomations, sidebarGroups, visibleSidebarSessions } from '../lib/sidebar-groups'
 import { activeSessionTreeIDs } from '../lib/session-tree-activity'
+const { features } = useAstralHost()
 const nav = useAstralNavigation()
 const app = useAppStore()
 const { titles, typing } = useSessionTitles(() => app.data ? app.sessions : undefined)
@@ -133,6 +135,7 @@ async function presentation(session: Session, patch: { title?: string; pinned?: 
       <Plus />{{ t('newSession') }}<kbd>⌘ N</kbd>
     </RouterLink>
     <RouterLink
+      v-if="features.schedules || features.wakeEndpoints"
       :to="nav.schedules"
       class="button button-ghost new-session"
       :class="{ selected: route.path === nav.schedules }"

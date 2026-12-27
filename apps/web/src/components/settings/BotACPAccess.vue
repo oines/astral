@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralHost } from '../../host'
 import { useAstralConnection } from '../../connection'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -14,11 +15,14 @@ const { sdk } = useAstralConnection()
 
 const props = defineProps<{ agentId: string }>()
 const { t, locale } = useI18n()
+const { features } = useAstralHost()
 const app = useAppStore()
 type Purpose = 'botApi' | 'acp'
 type TokenDirectory = ListAcpTokensResponse
 type AccessToken = TokenDirectory['tokens'][number] & { purpose: Purpose }
-const purposes: Purpose[] = ['botApi', 'acp']
+const purposes: Purpose[] = []
+if (features.botTokens) purposes.push('botApi')
+if (features.acpTokens) purposes.push('acp')
 const purposeLabels = { botApi: 'Bot API', acp: 'ACP' }
 const guideSlugs = { botApi: 'bot-api', acp: 'acp' }
 const guideBase = computed(() => `https://astral.oines.dev/${locale.value.startsWith('zh') ? 'zh-cn/' : ''}docs/hosting/`)

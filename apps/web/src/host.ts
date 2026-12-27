@@ -8,7 +8,14 @@ export interface HostIdentity {
   user: string
 }
 
+const defaults = {
+  schedules: true, wakeEndpoints: true, computers: true, files: true,
+  channels: true, search: true, botTokens: true, acpTokens: true,
+}
+
 export interface AstralHost {
+  /** Built-in views and their subscriptions. Files follow computers unless explicitly set. */
+  features?: Partial<typeof defaults>
   identity?: HostIdentity
   onUnauthorized?: () => void
   onboarding?: (workspace: BootstrapResponse) => boolean
@@ -18,9 +25,16 @@ export interface AstralHost {
   computers?: Component
 }
 
-export const hostKey: InjectionKey<AstralHost> = Symbol('Astral host')
-export function useAstralHost(): AstralHost {
-  return hasInjectionContext() ? inject(hostKey, {}) : {}
+export function resolveHost(host: AstralHost) {
+  const features = { ...defaults, ...host.features }
+  features.files = host.features?.files ?? features.computers
+  return { ...host, features }
+}
+
+export const hostKey: InjectionKey<ReturnType<typeof resolveHost>> = Symbol('Astral host')
+const standalone = resolveHost({})
+export function useAstralHost() {
+  return hasInjectionContext() ? inject(hostKey, standalone) : standalone
 }
 
 export function useStorageKey() { return storageKey(useAstralHost().identity) }

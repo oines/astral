@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralHost } from '../host'
 import { useAstralConnection } from '../connection'
 import { computed, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -32,6 +33,7 @@ const { t, locale } = useI18n()
 const surface = useSurfaceStore()
 const imagePreview = useImagePreviewStore()
 const target = inject(quoteTarget, undefined)
+const { features } = useAstralHost()
 const app = useAppStore()
 const scroller = ref<HTMLElement>()
 const content = ref<HTMLElement>()
@@ -105,10 +107,10 @@ function openFile(file: FileRef) {
 function openImage(entry: Entry, index: number) {
   imagePreview.show(attachments(entry).images.map(image => ({
     src: connectionConfig.resource(imageURL(props.sessionID, entry.id, image.index)),
-    originalSrc: image.file ? connectionConfig.resource(fileURL(image.file.id, props.sessionID)) : undefined,
-    downloadUrl: image.file ? connectionConfig.resource(fileURL(image.file.id, props.sessionID, true)) : connectionConfig.resource(imageURL(props.sessionID, entry.id, image.index)),
+    originalSrc: features.files && image.file ? connectionConfig.resource(fileURL(image.file.id, props.sessionID)) : undefined,
+    downloadUrl: features.files && image.file ? connectionConfig.resource(fileURL(image.file.id, props.sessionID, true)) : connectionConfig.resource(imageURL(props.sessionID, entry.id, image.index)),
     name: image.file?.display_name || t('imagePreviewTitle'),
-    quote: target && !props.readonly && image.file ? { target, sessionID: props.sessionID, file: image.file } : undefined,
+    quote: features.files && target && !props.readonly && image.file ? { target, sessionID: props.sessionID, file: image.file } : undefined,
   })), index)
 }
 function senderInfo(entry: Entry) {
@@ -285,6 +287,7 @@ function externalTime(entry: Entry) { return formatTimestamp.value(externalMessa
                 :key="file.id"
                 type="button"
                 class="file-chip"
+                :disabled="!features.files"
                 :title="file.display_name"
                 @click="openFile(file)"
               >

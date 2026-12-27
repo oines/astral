@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralHost } from '../host'
 import { useAstralConnection } from '../connection'
 import { computed, inject } from 'vue'
 import { ImageNode, type ImageNodeProps } from 'markstream-vue'
@@ -7,6 +8,7 @@ import { markdownSource } from '../lib/markdown'
 import { quoteTarget } from '../lib/file-quote'
 import { replyImage } from '../lib/reply-image'
 import { useImagePreviewStore } from '../stores/image-preview'
+const { features } = useAstralHost()
 const connectionConfig = useAstralConnection()
 
 defineOptions({ inheritAttrs: false })
@@ -15,7 +17,7 @@ const source = inject(markdownSource, undefined)
 const target = inject(quoteTarget, undefined)
 const images = useImagePreviewStore()
 const { t } = useI18n()
-const reference = computed(() => source?.value.assistantReply && props.node.src?.startsWith('astral-file:')
+const reference = computed(() => features.files && source?.value.assistantReply && props.node.src?.startsWith('astral-file:')
   ? replyImage(props.node.src, source.value.sessionID, connectionConfig.resource) : undefined)
 function imageURL() {
   const src = props.node.src

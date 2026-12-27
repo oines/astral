@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useAstralConnection } from '../../connection'
-import { useAstralNavigation } from '../../navigation'
+import { useAstralNavigation, useBotSettingsTab } from '../../navigation'
 import { computed, onActivated, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useQuery } from '@pinia/colada'
@@ -25,6 +25,7 @@ import BotACPAccess from './BotACPAccess.vue'
 import { useAstralHost } from '../../host'
 import BotForm from './BotForm.vue'
 const host = useAstralHost()
+const { features } = host
 const { sdk } = useAstralConnection()
 const nav = useAstralNavigation()
 
@@ -35,15 +36,15 @@ const route = useRoute()
 const router = useRouter()
 const action = useAction()
 const saves = useSettingsSave()
-const searches = useQuery(listSearchProvidersQuery(sdk))
+const searches = features.search ? useQuery(listSearchProvidersQuery(sdk)) : undefined
 const selected = computed(() => app.agents.find(a => a.id === route.query.agent))
 const resource = computed(() => `agent:${selected.value?.id || ''}`)
 const selectedSearch = computed(() => saves.value(`${resource.value}/search`, selected.value?.search_provider_id || ''))
 const handoffScope = computed(() => `${resource.value}/handoff`)
 const intelligentUIScope = computed(() => `${resource.value}/intelligent-ui`)
 const searchOptions = computed(() => {
-  const options = [{ value: '', label: t('notEnabled') }, ...(searches.data.value || []).map(p => ({ value: p.id, label: p.name }))]
-  return selectedSearch.value && searches.data.value && !options.some(option => option.value === selectedSearch.value)
+  const options = [{ value: '', label: t('notEnabled') }, ...(searches?.data.value || []).map(p => ({ value: p.id, label: p.name }))]
+  return selectedSearch.value && searches?.data.value && !options.some(option => option.value === selectedSearch.value)
     ? [{ value: selectedSearch.value, label: t('searchUnavailable'), disabled: true }, ...options] : options
 })
 const personaKey = computed(() => `${resource.value}/persona`)
@@ -55,8 +56,7 @@ const personaChanged = computed(() => persona.value !== (selected.value?.persona
 watch(() => [selected.value?.id, selected.value?.persona], () => {
   if (saves.drafts[personaKey.value] === (selected.value?.persona || '')) delete saves.drafts[personaKey.value]
 })
-const platform = computed(() => typeof route.query.platform === 'string' ? route.query.platform : route.query.tab === 'channels' ? 'telegram' : '')
-const computersPage = computed(() => route.query.tab === 'computers' && !platform.value)
+const { platform, computersPage } = useBotSettingsTab()
 const creating = ref(false)
 const deleting = ref<Agent>()
 const search = ref('')
@@ -296,7 +296,10 @@ function preventDeleteDismiss(event: Event) { if (action.busy.value) event.preve
             </RouterLink><SettingsFeedback :scope="`${resource}/probe-model`" />
           </div>
         </SettingsSection>
-        <SettingsSection :title="t('botSearchSettings')">
+        <SettingsSection
+          v-if="features.search"
+          :title="t('botSearchSettings')"
+        >
           <SettingsRow
             :label="t('searchServices')"
           >
@@ -317,6 +320,7 @@ function preventDeleteDismiss(event: Event) { if (action.busy.value) event.preve
           </div>
         </SettingsSection>
         <BotACPAccess
+          v-if="features.botTokens || features.acpTokens"
           :key="selected.id"
           :agent-id="selected.id"
         />

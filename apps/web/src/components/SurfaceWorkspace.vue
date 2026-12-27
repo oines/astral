@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralHost } from '../host'
 import { computed, nextTick, provide, ref, useTemplateRef, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
@@ -20,6 +21,7 @@ import SubagentList from './SubagentList.vue'
 
 const props = defineProps<{ rootID: string; activities: Record<string, SubagentActivity> }>()
 const surface = useSurfaceStore()
+const { features } = useAstralHost()
 const app = useAppStore()
 const { t } = useI18n()
 const state = computed(() => surface.workspaceFor(props.rootID))
@@ -32,6 +34,7 @@ const latestFile = computed(() => tabs.value.find((tab): tab is Extract<SurfaceT
 watch(currentFile, file => { if (file?.ref) lastFileKey.value = file.key }, { immediate: true, deep: true })
 const rootSession = computed(() => app.sessionViews[props.rootID] || app.sessions.find(session => session.id === props.rootID))
 const directoryTarget = computed(() => {
+  if (!features.files) return
   const file = currentFile.value?.ref ? currentFile.value : latestFile.value
   if (file?.ref) return { source: file.ref, sessionID: file.sessionID }
   const session = rootSession.value
@@ -188,6 +191,7 @@ function escape(event: KeyboardEvent) {
           <Bot />
         </Button>
         <Button
+          v-if="features.files"
           ref="fileButton"
           size="small"
           variant="ghost"

@@ -29,14 +29,25 @@ const connectionConfig = useAstralConnection()
 const { sdk } = connectionConfig
 const nav = useAstralNavigation()
 const host = useAstralHost()
+const { features } = host
 const app = useAppStore()
 const route = useRoute()
 const { t } = useI18n()
 const action = useAction()
 const { copy } = useClipboard()
 const saves = useSettingsSave()
-const section = ref(typeof route.params.section === 'string' ? route.params.section : 'general')
-watch(() => route.path, path => { if (nav.inSettings(path)) section.value = typeof route.params.section === 'string' ? route.params.section : 'general' })
+function hasSection(page: string) {
+  if (page === 'computers') return features.computers
+  if (page === 'search') return features.search
+  if (page === 'security') return !host.identity
+  return true
+}
+function activeSection() {
+  const page = route.params.section
+  return typeof page === 'string' && hasSection(page) ? page : 'general'
+}
+const section = ref(activeSection())
+watch(() => route.path, path => { if (nav.inSettings(path)) section.value = activeSection() })
 const panes = { models: ModelsSettings, usage: defineAsyncComponent(() => import('../components/settings/usage/UsageSettings.vue')), computers: host.computers ?? ComputersSettings, agents: AgentsSettings, search: SearchSettings, storage: StorageSettings }
 const activeComponent = computed(() => panes[section.value as keyof typeof panes])
 const currentBot = computed(() => section.value === 'agents' ? app.agents.find(a => a.id === route.query.agent) : undefined)
@@ -69,7 +80,7 @@ watch(() => route.fullPath, async (next, previous) => {
 async function copyDiagnostics() { if (await copy(JSON.stringify({ version: app.data?.version, host: app.data?.host, computers: app.computers.map(c => ({ name: c.name, online: c.online, error: c.last_error })) }, null, 2))) action.success.value = t('copied') }
 const links = ([
   ['general', 'general', Settings2], ['appearance', 'appearance', Sun], ['models', 'models', SlidersHorizontal], ['usage', 'modelUsage', ChartNoAxesColumn], ['search', 'webSearch', Globe], ['computers', 'computers', Monitor], ['agents', 'agents', Bot], ['storage', 'storage', HardDrive], ['security', 'security', Shield], ['advanced', 'advanced', Terminal],
-] as const).filter(([path]) => !host.identity || path !== 'security')
+] as const).filter(([path]) => hasSection(path))
 watch(section, () => { action.success.value = ''; action.error.value = '' })
 const title = computed(() => links.find(l => l[0] === section.value)?.[1] || 'general')
 const desktop = Boolean(window.astralDesktop)
@@ -303,13 +314,13 @@ async function setPreference(patch: Parameters<typeof app.preferences>[0]) {
             </SettingsRow>
           </SettingsSection>
           <p
-            v-if="app.data?.host.local_error || app.data?.host.container_error"
+            v-if="features.computers && (app.data?.host.local_error || app.data?.host.container_error)"
             class="error-box"
           >
             {{ app.data.host.local_error || app.data.host.container_error }}
           </p>
           <RouterLink
-            v-if="app.data?.host.local_error || app.data?.host.container_error"
+            v-if="features.computers && (app.data?.host.local_error || app.data?.host.container_error)"
             :to="nav.settings('computers')"
             class="small"
           >

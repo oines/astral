@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralHost } from '../host'
 import { useAstralConnection } from '../connection'
 import { useAstralNavigation } from '../navigation'
 import { computed, nextTick, ref, watch } from 'vue'
@@ -29,6 +30,7 @@ const nav = useAstralNavigation()
 const props = defineProps<{ view: SessionView; live: boolean; allowModelReselect?: boolean }>()
 const showConnection = useDelayedPending(() => !props.live)
 const emit = defineEmits<{ compact: []; started: [id: string] }>()
+const { features } = useAstralHost()
 const app = useAppStore()
 const images = useImagePreviewStore()
 const surface = useSurfaceStore()
@@ -99,7 +101,7 @@ const temporaryDialogOpen = ref(false)
 const disconnectingID = ref('')
 
 function canQuote(sessionID: string) {
-  return !!sessionID && sessionID === draftKey && props.view.id === sessionID && isRootSession.value &&
+  return features.files && !!sessionID && sessionID === draftKey && props.view.id === sessionID && isRootSession.value &&
     !view.value.archived && !busy.value && !uploading.value && !queueBusy.value && !editing.value
 }
 function quoteFile(sessionID: string, file: PreviewFile) {
@@ -182,7 +184,7 @@ async function ensureSession() {
     draft.session = created
   }
   const session = draft.session
-  if (desired.computer_id && desired.computer_id !== session.computer_id) {
+  if (features.computers && desired.computer_id && desired.computer_id !== session.computer_id) {
     await request(selectComputer({ ...sdk, path: { id: session.id }, body: { computer_id: desired.computer_id } }))
     session.computer_id = desired.computer_id
   }
@@ -270,19 +272,19 @@ async function uploadFiles(selected: globalThis.File[]) {
 }
 function paste(event: ClipboardEvent) {
   const selected = Array.from(event.clipboardData?.files ?? [])
-  if (!selected.length || editing.value) return
+  if (!features.files || !selected.length || editing.value) return
   event.preventDefault()
   void uploadFiles(selected)
 }
 function dragFiles(event: DragEvent) {
-  if (!event.dataTransfer?.types.includes('Files') || editing.value) return
+  if (!features.files || !event.dataTransfer?.types.includes('Files') || editing.value) return
   event.preventDefault()
   event.dataTransfer.dropEffect = 'copy'
   fileDrag.value = true
 }
 function dropFiles(event: DragEvent) {
   fileDrag.value = false
-  if (!event.dataTransfer?.files.length || editing.value) return
+  if (!features.files || !event.dataTransfer?.files.length || editing.value) return
   event.preventDefault()
   void uploadFiles(Array.from(event.dataTransfer.files))
 }
@@ -536,7 +538,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
               :class="{ 'attachment-image': file.media_type.startsWith('image/') }"
             >
               <button
-                v-if="file.media_type.startsWith('image/')"
+                v-if="features.files && file.media_type.startsWith('image/')"
                 type="button"
                 class="attachment-preview-image"
                 :aria-label="t('previewImage', { name: fileName(file) })"
@@ -551,6 +553,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                 v-else
                 type="button"
                 class="attachment-preview-file"
+                :disabled="!features.files"
                 @click="previewAttachment(file)"
               ><File /><span>{{ fileName(file) }}</span></button>
               <button
@@ -568,6 +571,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
           </div>
           <div class="composer-input-row">
             <input
+              v-if="features.files"
               ref="pick"
               type="file"
               hidden
@@ -583,8 +587,8 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                 <button
                   type="button"
                   class="composer-add"
-                  :aria-label="t('attach')"
-                  :title="t('attach')"
+                  :aria-label="t(features.files ? 'attach' : 'common.more')"
+                  :title="t(features.files ? 'attach' : 'common.more')"
                 >
                   <Plus />
                 </button>
@@ -600,6 +604,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                 />
                 <template v-else>
                   <button
+                    v-if="features.files"
                     type="button"
                     class="menu-item"
                     :disabled="!view.computer_id || uploading || busy || Boolean(editing)"
@@ -689,6 +694,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
         <div class="composer-environment">
           <div class="composer-environment-left">
             <Popover
+              v-if="features.computers"
               side="top"
               :label="t('computer')"
             >

@@ -1,6 +1,6 @@
 import { useAstralConnection } from '../connection'
 import { useAstralNavigation } from '../navigation'
-import { useStorageKey } from '../host'
+import { useAstralHost, useStorageKey } from '../host'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import { useQuery, useQueryCache } from '@pinia/colada'
@@ -26,6 +26,7 @@ export const useAppStore = defineStore('app', () => {
   const { sdk } = connectionConfig
   const nav = useAstralNavigation()
   const storageKeyFor = useStorageKey()
+  const { features } = useAstralHost()
   const scheduleAPI = useScheduleAPI()
   const auth = useAuthStore()
   const manualCopyText = useManualCopyText()
@@ -40,7 +41,7 @@ export const useAppStore = defineStore('app', () => {
   const selectingModelIDs = ref(new Set<string>())
   const query = useQuery({ ...bootstrapQuery(sdk), enabled: () => authorized.value, staleTime: 15_000 })
   const sessionQuery = useQuery({ ...listSessionsQuery(sdk), enabled: () => authorized.value, staleTime: 5000 })
-  const computerQuery = useQuery({ ...listComputersQuery(sdk), enabled: () => authorized.value, staleTime: 5000 })
+  const computerQuery = features.computers ? useQuery({ ...listComputersQuery(sdk), enabled: () => authorized.value, staleTime: 5000 }) : undefined
   const cache = useQueryCache()
   const data = computed(() => query.data.value)
   const timezone = computed(() => data.value?.timezone.name || 'UTC')
@@ -61,7 +62,7 @@ export const useAppStore = defineStore('app', () => {
     if (data.value && !value.some(agent => agent.id === activeAgentID.value)) activeAgentID.value = value[0]?.id || ''
   }, { immediate: true })
   watch(activeAgentID, value => localStorage.setItem(storageKeyFor('astral:agent'), value))
-  const computers = computed(() => computerQuery.data.value ?? data.value?.computers ?? [])
+  const computers = computed(() => computerQuery ? computerQuery.data.value ?? data.value?.computers ?? [] : [])
   const models = computed(() => data.value?.models ?? [])
   const availableModels = computed(() => models.value.filter(model => model.available))
   const sessions = computed(() => (sessionQuery.data.value ?? data.value?.sessions ?? []).filter(session => !deletedSessions.value.has(session.id)).map(s => sessionWithMetadata(s, sessionViews.value[s.id])))
@@ -95,6 +96,7 @@ export const useAppStore = defineStore('app', () => {
   const schedulesError = ref('')
   let scheduleRequest = 0
   async function refreshSchedules() {
+    if (!features.schedules) return
     const generation = ++scheduleRequest
     try {
       const items = await scheduleAPI.list()
@@ -154,7 +156,7 @@ export const useAppStore = defineStore('app', () => {
     schedules.value = []
     schedulesReady.value = false
     schedulesError.value = ''
-    if (!value) return
+    if (!value || !features.schedules) return
     void refreshSchedules().catch(() => undefined)
     connectScheduleEvents()
   }, { immediate: true, flush: 'sync' })
@@ -164,8 +166,10 @@ export const useAppStore = defineStore('app', () => {
     if (!authorized.value || refreshing || document.visibilityState === 'hidden') return
     refreshing = true
     try {
-      const pending = [sessionQuery.refetch(), computerQuery.refetch()]
-      await Promise.allSettled(scheduleEventsReady ? pending : [...pending, refreshSchedules()])
+      const pending: Promise<unknown>[] = [sessionQuery.refetch()]
+      if (computerQuery) pending.push(computerQuery.refetch())
+      if (features.schedules && !scheduleEventsReady) pending.push(refreshSchedules())
+      await Promise.allSettled(pending)
     }
     finally { refreshing = false }
   }, 5000)

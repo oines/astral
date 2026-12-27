@@ -1,5 +1,6 @@
-import { hasInjectionContext, inject, type InjectionKey } from 'vue'
-import type { RouteRecordRaw } from 'vue-router'
+import { computed, hasInjectionContext, inject, type InjectionKey } from 'vue'
+import { useRoute, type RouteRecordRaw } from 'vue-router'
+import { useAstralHost } from './host'
 
 export interface AstralPaths {
   home: string
@@ -23,6 +24,19 @@ export const navigationKey: InjectionKey<ReturnType<typeof navigation>> = Symbol
 const defaults = navigation()
 export function useAstralNavigation() {
   return hasInjectionContext() ? inject(navigationKey, defaults) : defaults
+}
+
+// Keep navigation and the content pane in sync, including old deep links.
+export function useBotSettingsTab() {
+  const route = useRoute()
+  const { features } = useAstralHost()
+  const platform = computed(() => {
+    if (!features.channels) return ''
+    const { platform, tab } = route.query
+    return typeof platform === 'string' ? platform : tab === 'channels' ? 'telegram' : ''
+  })
+  const computersPage = computed(() => features.computers && route.query.tab === 'computers' && !platform.value)
+  return { platform, computersPage }
 }
 
 export function astralRoutes(paths: Partial<AstralPaths> = {}): RouteRecordRaw[] {

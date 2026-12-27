@@ -64,7 +64,7 @@ watch(() => app.data?.preferences.language, language => {
   </slot>
   <template v-else-if="app.data">
     <slot
-      v-if="!inSettings && (host.onboarding ? host.onboarding(app.data) : app.data.onboarding?.completed === false)"
+      v-if="!inSettings && (host.onboarding ? host.onboarding(app.data) : host.features.computers && app.data.onboarding?.completed === false)"
       name="onboarding"
     >
       <OnboardingPage />

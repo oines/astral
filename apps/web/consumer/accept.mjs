@@ -11,17 +11,19 @@ import { preview } from 'vite'
 function fixture() {
   const bots = new Map()
   const writes = []
+  const reads = []
   const streams = new Map()
   const official = { enabled: false, authenticated: true }
   const unexpected = []
   const model = { id: 'model', name: 'Test', available: true }
   const agent = { id: 'bot', revision: 1, default_model_id: model.id, allowed_computers: [] }
   bots.set('blue', { ...agent, name: 'Blue Bot' })
+  bots.set('green', { ...agent, name: 'Green Bot' })
   bots.set('official', { ...agent, name: 'Official Bot' })
   function middleware(req, res, next) {
     const { pathname } = new URL(req.url, 'http://localhost')
     const match = official.enabled && /^\/(api|auth)\//.test(pathname) ? [pathname, 'official', pathname]
-      : /^\/workspace\/(red|blue)(\/.*)/.exec(pathname)
+      : /^\/workspace\/(red|blue|green)(\/.*)/.exec(pathname)
     if (!match) {
       if (/^\/(api|auth)\//.test(pathname)) unexpected.push(pathname)
       return next()
@@ -57,6 +59,10 @@ function fixture() {
       res.writeHead(405).end()
       return
     }
+    reads.push(pathname)
+    if (workspace === 'blue' && /^\/api\/v1\/(schedules|wake-endpoints|computers|files|connections|search-providers|agents\/bot\/.*-tokens)(\/|$)/.test(path)) unexpected.push(pathname)
+    if (workspace === 'red' && (path.startsWith('/api/v1/wake-endpoints') || path.endsWith('/acp-tokens'))) unexpected.push(pathname)
+    if (workspace === 'green' && path.startsWith('/api/v1/schedules')) unexpected.push(pathname)
     if (workspace === 'official') {
       if (path === '/auth/status') return json({ configured: true, authenticated: official.authenticated, username: 'owner', methods: [] })
       if (path === '/api/v1/auth/events') return stream('connected', {})
@@ -91,7 +97,7 @@ function fixture() {
     if (path.startsWith('/api/v1/auth') || path.startsWith('/auth')) unexpected.push(pathname)
     return json([])
   }
-  return { middleware, unexpected, writes, streams, official }
+  return { middleware, unexpected, writes, reads, streams, official }
 }
 
 async function waitFor(check) {
@@ -110,6 +116,7 @@ export async function verifyBrowser(cwd) {
     browser = await chromium.launch(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: 'chrome' })
     const page = await browser.newPage()
     page.setDefaultTimeout(8000)
+    await page.clock.install()
     page.on('pageerror', error => { console.error(error); host.unexpected.push(error.message) })
     const base = `http://127.0.0.1:${server.httpServer.address().port}`
     await page.goto(base + '/talk/shared')
@@ -117,6 +124,7 @@ export async function verifyBrowser(cwd) {
     await page.locator('form input[required]').fill('My Bot')
     await page.getByRole('button', { name: 'Create Bot' }).click()
     await page.getByText('red transcript', { exact: true }).first().waitFor()
+    await waitFor(() => host.streams.has('/workspace/red/api/v1/schedules/events'))
     const red = '/workspace/red/api/v1/sessions/shared/events'
     const stale = host.streams.get(red)
     stale.write('event: resync\ndata: {"reason":"overflow"}\n\n')
@@ -129,9 +137,30 @@ export async function verifyBrowser(cwd) {
     assert.equal(await composer.inputValue(), '')
     assert.ok(host.streams.has('/workspace/blue/api/v1/sessions/shared/events'))
     await waitFor(() => ![...host.streams.keys()].some(path => path.startsWith('/workspace/red/')))
+    assert.equal(await page.locator('.computer-picker, .composer input[type=file], a[href="/schedules"]').count(), 0)
+    const blueReads = () => host.reads.filter(path => path === '/workspace/blue/api/v1/sessions').length
+    await waitFor(() => blueReads() > 0)
+    const before = blueReads()
+    await page.clock.fastForward(5100)
+    await waitFor(() => blueReads() > before)
+    await page.selectOption('#workspace', 'green')
+    await page.getByText('green transcript', { exact: true }).first().waitFor()
+    await waitFor(() => host.streams.has('/workspace/green/api/v1/wake-endpoints/events'))
+    await page.locator('.computer-picker').first().waitFor()
+    assert.equal(await page.locator('.composer input[type=file]').count(), 0)
+    await page.locator('a[href="/schedules"]').first().click()
+    await page.getByText('Event wake-ups', { exact: true }).waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Add task' }).count(), 0)
     await page.selectOption('#workspace', 'red')
-    await page.getByText('red transcript', { exact: true }).first().waitFor()
+    await page.getByRole('button', { name: 'Add task' }).first().waitFor()
+    assert.equal(await page.getByText('Event wake-ups', { exact: true }).count(), 0)
     await page.goto(base + '/manage/agents?agent=bot')
+    await waitFor(() => host.reads.includes('/workspace/red/api/v1/agents/bot/bot-api-tokens'))
+    await page.selectOption('#workspace', 'blue')
+    await page.locator('.bot-nav-identity').getByText('Blue Bot', { exact: true }).waitFor()
+    assert.equal(await page.locator('.external-access, .settings-nav-action').count(), 0)
+    await page.selectOption('#workspace', 'red')
+    await page.locator('.bot-nav-identity').getByText('My Bot', { exact: true }).waitFor()
     await page.getByRole('button', { name: 'Delete', exact: true }).click()
     await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click()
     await page.getByRole('button', { name: 'Create Bot' }).first().click()
@@ -144,6 +173,8 @@ export async function verifyBrowser(cwd) {
     host.official.enabled = true
     await page.goto(base + '/sessions/shared?standalone')
     await page.getByText('official transcript', { exact: true }).first().waitFor()
+    await waitFor(() => host.streams.has('/api/v1/schedules/events') && host.streams.has('/api/v1/wake-endpoints/events'))
+    await waitFor(() => host.reads.includes('/api/v1/computers'))
     host.official.authenticated = false
     host.streams.get('/api/v1/auth/events').write('event: revoked\ndata: {}\n\n')
     await page.locator('.login-screen input[type="password"]').waitFor()
@@ -155,7 +186,7 @@ export async function verifyBrowser(cwd) {
       ['POST', '/workspace/red/product/bots'],
     ])
     assert.deepEqual(host.unexpected, [])
-    console.log('Verified session, host onboarding, Bot operations, computer panel, SSE recovery, workspace replacement and standalone auth.')
+    console.log('Verified optional features, session, host onboarding, Bot operations, computer panel, SSE recovery, workspace replacement and standalone auth.')
   } finally {
     await browser?.close()
     server.httpServer.closeAllConnections()
