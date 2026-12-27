@@ -12,7 +12,7 @@ import (
 func (s *Store) ActiveConversationBinding(ctx context.Context, conversationID string) (domain.ConversationBinding, error) {
 	var binding domain.ConversationBinding
 	var data []byte
-	err := s.readDB.QueryRowContext(ctx, s.queries.conversationBinding, conversationID).Scan(&data)
+	err := s.scan(ctx, nil, s.queries.conversationBinding, []any{conversationID}, &data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return binding, nil
 	}

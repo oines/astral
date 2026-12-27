@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/oines/astral/internal/domain"
 )
 
@@ -29,6 +29,9 @@ func postgresPool(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	if err := MigratePostgres(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
 	return db
 }
 
@@ -36,7 +39,7 @@ func postgresNamespace(t *testing.T, pool *sql.DB) string {
 	t.Helper()
 	ns := "host-tests/" + rand.Text()
 	t.Cleanup(func() {
-		if _, err := pool.Exec("DROP SCHEMA IF EXISTS " + postgresSchema(ns) + " CASCADE"); err != nil {
+		if err := DeletePostgresNamespace(context.Background(), pool, ns); err != nil {
 			t.Error(err)
 		}
 	})
@@ -112,7 +115,7 @@ func TestPostgresWorkspaceIsolationAndReopen(t *testing.T) {
 		t.Fatal("local commit failed to notify watcher")
 	}
 	var sealed []byte
-	if err := pool.QueryRow("SELECT value FROM "+postgresSchema(a)+".secrets WHERE id=$1", secretID).Scan(&sealed); err != nil || bytes.Contains(sealed, []byte("private")) {
+	if err := first.scan(ctx, nil, postgresQueries.secret, []any{secretID}, &sealed); err != nil || bytes.Contains(sealed, []byte("private")) {
 		t.Fatalf("expected encrypted credential: %v", err)
 	}
 	mac := hmac.New(sha256.New, keyA)
@@ -149,11 +152,18 @@ func TestPostgresWorkspaceIsolationAndReopen(t *testing.T) {
 	if _, err := OpenPostgres(ctx, pool, a, keyA[:16]); err == nil {
 		t.Fatal("accepted short key")
 	}
-	if _, err := pool.Exec("UPDATE " + postgresSchema(a) + ".host_meta SET version=99"); err != nil {
+	if err := DeletePostgresNamespace(ctx, pool, a); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenPostgres(ctx, pool, a, keyA); err == nil {
-		t.Fatal("accepted unknown schema version")
+	if err := second.Get(ctx, "agents", "bot", &bot); err != nil || bot.Name != "second" {
+		t.Fatalf("sibling after deletion: %v %+v", err, bot)
+	}
+	first = open(a, keyB)
+	if err := first.Get(ctx, "agents", "bot", &bot); !domain.IsMissing(err) {
+		t.Fatalf("namespace not empty: %v", err)
+	}
+	if _, err := first.Secret(ctx, secretID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("prior secret still exists: %v", err)
 	}
 }
 
@@ -199,4 +209,151 @@ func TestConcurrentDocumentRevisions(t *testing.T) {
 			t.Fatalf("committed revision: %+v, %v", second, err)
 		}
 	})
+}
+
+func TestDeletingOnlyListsRecoveryWork(t *testing.T) {
+	RunStoreContract(t, func(t *testing.T, s *Store) {
+		ctx := t.Context()
+		for _, kind := range []string{"agents", "sessions"} {
+			for _, id := range []string{"z", "stay", "a"} {
+				meta := domain.Meta{ID: id}
+				data := map[string]any{}
+				if kind == "agents" {
+					data["deletion"] = id != "stay"
+				} else if id != "stay" {
+					data["deletion"] = map[string]string{"step": "pending"}
+				}
+				if err := s.Save(ctx, kind, &meta, data); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows, err := s.Deleting(ctx, kind)
+			if err != nil || len(rows) != 2 || rows[0].ID != "a" || rows[1].ID != "z" {
+				t.Fatalf("%s recovery: %v, %v", kind, rows, err)
+			}
+		}
+	})
+}
+
+func TestPostgresRuntimeScope(t *testing.T) {
+	ctx := t.Context()
+	pool := postgresPool(t)
+	pool.SetMaxOpenConns(1)
+	var admin, bypass bool
+	if err := pool.QueryRow("SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user").Scan(&admin, &bypass); err != nil {
+		t.Fatal(err)
+	}
+	if admin {
+		// CI uses an ephemeral server with a superuser. Exercise FORCE RLS
+		// through a disposable non-owner role without any DDL privileges.
+		role := "astral_host_test_" + strings.ToLower(rand.Text())
+		if _, err := pool.Exec("CREATE ROLE " + role + " NOLOGIN"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := pool.Exec("RESET ROLE; REVOKE ALL ON ALL TABLES IN SCHEMA astral_host FROM " + role + "; REVOKE USAGE ON SCHEMA astral_host FROM " + role + "; DROP ROLE " + role); err != nil {
+				t.Error(err)
+			}
+		})
+		if _, err := pool.Exec("GRANT USAGE ON SCHEMA astral_host TO " + role + "; GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA astral_host TO " + role + "; SET ROLE " + role); err != nil {
+			t.Fatal(err)
+		}
+	} else if bypass {
+		t.Skip("test needs a non-BYPASSRLS role or a disposable server with superuser access")
+	}
+
+	open := func() *Store {
+		s, err := OpenPostgres(ctx, pool, postgresNamespace(t, pool), make([]byte, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	}
+	a, b := open(), open()
+	for i, s := range []*Store{a, b} {
+		meta := domain.Meta{ID: "same"}
+		if err := s.Save(ctx, "agents", &meta, map[string]int{"value": i}); err != nil {
+			t.Fatal(err)
+		}
+		var got struct{ Value int }
+		if err := s.Get(ctx, "agents", "same", &got); err != nil || got.Value != i {
+			t.Fatalf("scope %d: %+v %v", i, got, err)
+		}
+		if err := s.View(ctx, func(r *ReadTx) error {
+			var n int
+			if err := r.tx.QueryRowContext(ctx, "SELECT count(*) FROM astral_host.documents").Scan(&n); err != nil {
+				return err
+			}
+			if n != 1 {
+				return fmt.Errorf("RLS exposed %d documents", n)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := a.Update(ctx, func(tx *Tx) error {
+		_, err := tx.tx.ExecContext(ctx, `INSERT INTO astral_host.documents(namespace_key,kind,id,revision,data)
+			VALUES(decode($1,'hex'),'agents','foreign',1,'{}')`, b.postgres.scope)
+		return err
+	})
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+		t.Fatalf("expected RLS rejection of another workspace: %v", err)
+	}
+
+	if records, err := b.List(ctx, "agents"); err != nil || len(records) != 1 {
+		t.Fatalf("after rollback: %v %v", records, err)
+	}
+	// A read batch, a write, and a rollback all used the same physical connection.
+	var unscoped int
+	if err := pool.QueryRow("SELECT count(*) FROM astral_host.documents").Scan(&unscoped); err != nil || unscoped != 0 {
+		t.Fatalf("unscoped read after pool reuse: %d %v", unscoped, err)
+	}
+	if _, err := pool.Exec(`INSERT INTO astral_host.documents(kind,id,revision,data) VALUES('agents','unscoped',1,'{}')`); err == nil {
+		t.Fatal("unscoped insert succeeded")
+	}
+}
+
+func TestPostgresObservationOrderIsLocalToWorkspace(t *testing.T) {
+	pool := postgresPool(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	open := func() *Store {
+		s, err := OpenPostgres(ctx, pool, postgresNamespace(t, pool), make([]byte, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	}
+	a, b := open(), open()
+	event := func(id string) domain.Observation {
+		return domain.Observation{ID: id, ConnectionID: "conn", ConversationID: "chat", ExternalEventID: id, Kind: "message.created", MessageID: id}
+	}
+	// While a writer is open in A, B can archive the very same IDs.
+	if err := a.Update(ctx, func(tx *Tx) error {
+		if inserted, err := tx.Archive(ctx, event("first")); err != nil || !inserted {
+			return fmt.Errorf("first A: %v %v", inserted, err)
+		}
+		if inserted, err := b.Archive(ctx, event("first")); err != nil || !inserted {
+			return fmt.Errorf("first B: %v %v", inserted, err)
+		}
+		if inserted, err := b.Archive(ctx, event("second")); err != nil || !inserted {
+			return fmt.Errorf("second B: %v %v", inserted, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if inserted, err := a.Archive(ctx, event("second")); err != nil || !inserted {
+		t.Fatalf("second A: %v %v", inserted, err)
+	}
+	for _, s := range []*Store{a, b} {
+		rows, err := s.Observations(ctx, "chat", 0, 10)
+		if err != nil || len(rows) != 2 || rows[0].Sequence != 1 || rows[1].Sequence != 2 {
+			t.Fatalf("IM order: %+v %v", rows, err)
+		}
+	}
 }

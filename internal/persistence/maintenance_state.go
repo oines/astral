@@ -31,18 +31,16 @@ func (s *Store) saveMaintenance(ctx context.Context, writer interface {
 	return err
 }
 func (s *Store) Maintenance(ctx context.Context, kind, id string, target any) error {
-	return s.maintenance(ctx, s.readDB, kind, id, target)
+	return s.maintenance(ctx, nil, kind, id, target)
 }
 
 func (tx *Tx) Maintenance(ctx context.Context, kind, id string, target any) error {
 	return tx.store.maintenance(ctx, tx.tx, kind, id, target)
 }
 
-func (s *Store) maintenance(ctx context.Context, reader interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, kind, id string, target any) error {
+func (s *Store) maintenance(ctx context.Context, tx *sql.Tx, kind, id string, target any) error {
 	var raw []byte
-	err := reader.QueryRowContext(ctx, s.queries.maintenance, kind, kind+":"+id).Scan(&raw)
+	err := s.scan(ctx, tx, s.queries.maintenance, []any{kind, kind + ":" + id}, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Missing(kind, id)
 	}
@@ -53,20 +51,19 @@ func (s *Store) maintenance(ctx context.Context, reader interface {
 }
 
 func (s *Store) PendingMaintenance(ctx context.Context, kind string) ([]json.RawMessage, error) {
-	rows, err := s.readDB.QueryContext(ctx, s.queries.pendingMaintenance, kind+":", kind+";", kind)
+	result := []json.RawMessage{}
+	err := s.each(ctx, nil, s.queries.pendingMaintenance, []any{kind + ":", kind + ";", kind}, func(row scanner) error {
+		var raw json.RawMessage
+		if err := row.Scan(&raw); err != nil {
+			return err
+		}
+		result = append(result, raw)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	result := []json.RawMessage{}
-	for rows.Next() {
-		var raw json.RawMessage
-		if err = rows.Scan(&raw); err != nil {
-			return nil, err
-		}
-		result = append(result, raw)
-	}
-	return result, rows.Err()
+	return result, nil
 }
 
 // DeleteMaintenance participates in the same transaction as resource removal.

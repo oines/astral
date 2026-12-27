@@ -6,6 +6,7 @@ type queries struct {
 	get                       string
 	version                   string
 	list                      string
+	deleting                  string
 	retained                  string
 	insertDocument            string
 	updateDocument            string

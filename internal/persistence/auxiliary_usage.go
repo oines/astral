@@ -137,20 +137,15 @@ func (s *Store) ScanAuxiliaryUsage(ctx context.Context, start, end time.Time, vi
 	if err := s.FlushAuxiliaryUsage(ctx); err != nil {
 		return err
 	}
-	rows, err := s.readDB.QueryContext(ctx, s.queries.scanAuxiliaryUsage, start.Unix(), end.Unix())
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
 	var slot int64
 	var src AuxiliarySource
 	var c domain.TokenCounts
-	for rows.Next() {
-		if err := rows.Scan(&slot, &src.AgentID, &src.SessionID, &src.ProfileID, &src.ProviderID, &src.ModelID, &src.Purpose,
+	return s.each(ctx, nil, s.queries.scanAuxiliaryUsage, []any{start.Unix(), end.Unix()}, func(row scanner) error {
+		if err := row.Scan(&slot, &src.AgentID, &src.SessionID, &src.ProfileID, &src.ProviderID, &src.ModelID, &src.Purpose,
 			&c.Requests, &c.ReportedRequests, &c.InputTokens, &c.OutputTokens, &c.CachedInputTokens, &c.CacheKnownInputTokens); err != nil {
 			return err
 		}
 		visit(time.Unix(slot, 0), src, c)
-	}
-	return rows.Err()
+		return nil
+	})
 }

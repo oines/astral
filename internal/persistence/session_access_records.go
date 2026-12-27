@@ -23,22 +23,21 @@ func (s *Store) SessionAccessRecords(ctx context.Context, botID string, ids []st
 		query = s.queries.sessionAncestors
 		args = append(args, string(encoded))
 	}
-	rows, err := s.readDB.QueryContext(ctx, query, args...)
+	var sessions []domain.Session
+	err := s.each(ctx, nil, query, args, func(row scanner) error {
+		var body []byte
+		if err := row.Scan(&body); err != nil {
+			return err
+		}
+		var session domain.Session
+		if err := json.Unmarshal(body, &session); err != nil {
+			return err
+		}
+		sessions = append(sessions, session)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var sessions []domain.Session
-	for rows.Next() {
-		var body []byte
-		if err = rows.Scan(&body); err != nil {
-			return nil, err
-		}
-		var session domain.Session
-		if err = json.Unmarshal(body, &session); err != nil {
-			return nil, err
-		}
-		sessions = append(sessions, session)
-	}
-	return sessions, rows.Err()
+	return sessions, nil
 }

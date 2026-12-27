@@ -21,26 +21,25 @@ type ArchiveInfo struct {
 }
 
 func (s *Store) ConversationStorageBytes(ctx context.Context) (map[string]int64, error) {
-	rows, err := s.readDB.QueryContext(ctx, s.queries.conversationSizes, PrunedObservation)
+	result := map[string]int64{}
+	err := s.each(ctx, nil, s.queries.conversationSizes, []any{PrunedObservation}, func(row scanner) error {
+		var id string
+		var size int64
+		if err := row.Scan(&id, &size); err != nil {
+			return err
+		}
+		result[id] = size
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	result := map[string]int64{}
-	for rows.Next() {
-		var id string
-		var size int64
-		if err = rows.Scan(&id, &size); err != nil {
-			return nil, err
-		}
-		result[id] = size
-	}
-	return result, rows.Err()
+	return result, nil
 }
 
 func (s *Store) ConversationArchiveInfo(ctx context.Context, id string) (ArchiveInfo, error) {
 	var result ArchiveInfo
-	err := s.readDB.QueryRowContext(ctx, s.queries.archiveInfo, id, PrunedObservation).Scan(&result.Count, &result.Bytes, &result.Oldest, &result.Newest)
+	err := s.scan(ctx, nil, s.queries.archiveInfo, []any{id, PrunedObservation}, &result.Count, &result.Bytes, &result.Oldest, &result.Newest)
 	if err != nil {
 		return result, err
 	}

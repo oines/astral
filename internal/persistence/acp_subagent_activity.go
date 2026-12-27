@@ -13,44 +13,39 @@ import (
 // identities and this cursor, never a replay of the earlier transitions.
 func (s *Store) SubagentActivityHeads(ctx context.Context, parent string) (domain.SubagentActivityPage, error) {
 	page := domain.SubagentActivityPage{Cursor: "0"}
-	rows, err := s.readDB.QueryContext(ctx, s.queries.activityHeads, SubagentActivityKind, parent, SubagentActivityKind, parent)
-	if err != nil {
-		return page, err
-	}
-	defer rows.Close()
-	for rows.Next() {
+	err := s.each(ctx, nil, s.queries.activityHeads, []any{SubagentActivityKind, parent, SubagentActivityKind, parent}, func(row scanner) error {
 		var revision uint64
 		var raw []byte
-		if err = rows.Scan(&revision, &raw); err != nil {
-			return page, err
+		if err := row.Scan(&revision, &raw); err != nil {
+			return err
 		}
 		var record struct {
 			Activity domain.SubagentActivity `json:"activity"`
 		}
-		if err = json.Unmarshal(raw, &record); err != nil {
-			return page, err
+		if err := json.Unmarshal(raw, &record); err != nil {
+			return err
 		}
 		page.Activities = append(page.Activities, record.Activity)
 		page.Cursor = strconv.FormatUint(revision, 10)
-	}
-	return page, rows.Err()
+		return nil
+	})
+	return page, err
 }
 
 // DirectSubagentIDs reads the current association records, including children
 // which have been registered but have not yet written a Run to the journal.
 func (s *Store) DirectSubagentIDs(ctx context.Context, parent, botID string) ([]string, error) {
-	rows, err := s.readDB.QueryContext(ctx, s.queries.directSubagentIDs, parent, botID)
+	var ids []string
+	err := s.each(ctx, nil, s.queries.directSubagentIDs, []any{parent, botID}, func(row scanner) error {
+		var id string
+		if err := row.Scan(&id); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return ids, nil
 }

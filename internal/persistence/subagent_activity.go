@@ -50,30 +50,26 @@ func (s *Store) SubagentActivities(ctx context.Context, parent, cursor string, l
 		page.Cursor = strconv.FormatUint(boundary, 10)
 	}
 	args = append(args, limit+1)
-	rows, err := s.readDB.QueryContext(ctx, query, args...)
-	if err != nil {
-		return page, err
-	}
-	defer rows.Close()
-	for rows.Next() {
+	err := s.each(ctx, nil, query, args, func(row scanner) error {
 		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
-			return page, err
+		if err := row.Scan(&raw); err != nil {
+			return err
 		}
 		var record struct {
 			Activity domain.SubagentActivity `json:"activity"`
 		}
 		if err := json.Unmarshal(raw, &record); err != nil {
-			return page, err
+			return err
 		}
 		if len(page.Activities) == limit {
 			page.NextCursor = strconv.FormatUint(page.Activities[len(page.Activities)-1].Sequence, 10)
-			break
+			return nil
 		}
 		page.Activities = append(page.Activities, record.Activity)
 		if !reverse || len(page.Activities) == 1 {
 			page.Cursor = strconv.FormatUint(record.Activity.Sequence, 10)
 		}
-	}
-	return page, rows.Err()
+		return nil
+	})
+	return page, err
 }

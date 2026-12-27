@@ -186,19 +186,14 @@ type Record struct {
 	Data     json.RawMessage `json:"data"`
 }
 
-type reader interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}
-
-func (s *Store) get(ctx context.Context, r reader, kind, id string, revision int64, target any) error {
+func (s *Store) get(ctx context.Context, tx *sql.Tx, kind, id string, revision int64, target any) error {
 	var data []byte
 	query, args := s.queries.get, []any{kind, id}
 	if revision > 0 {
 		query = s.queries.version
 		args = append(args, revision)
 	}
-	err := r.QueryRowContext(ctx, query, args...).Scan(&data)
+	err := s.scan(ctx, tx, query, args, &data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Missing(kind, id)
 	}
@@ -208,52 +203,41 @@ func (s *Store) get(ctx context.Context, r reader, kind, id string, revision int
 	return json.Unmarshal(data, target)
 }
 func (s *Store) Get(ctx context.Context, kind, id string, target any) error {
-	return s.get(ctx, s.readDB, kind, id, 0, target)
+	return s.get(ctx, nil, kind, id, 0, target)
 }
 func (s *Store) Version(ctx context.Context, kind, id string, revision int64, target any) error {
-	return s.get(ctx, s.readDB, kind, id, revision, target)
+	return s.get(ctx, nil, kind, id, revision, target)
 }
-func (s *Store) list(ctx context.Context, r reader, kind string) ([]Record, error) {
-	rows, err := r.QueryContext(ctx, s.queries.list, kind)
+
+func (s *Store) documents(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]Record, error) {
+	records := []Record{}
+	err := s.each(ctx, tx, query, args, func(row scanner) error {
+		var r Record
+		if err := row.Scan(&r.ID, &r.Revision, &r.Data); err != nil {
+			return err
+		}
+		records = append(records, r)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	return readDocuments(rows)
+	return records, nil
 }
 
-func readDocuments(rows *sql.Rows) ([]Record, error) {
-	defer rows.Close()
-	result := []Record{}
-	for rows.Next() {
-		var value Record
-		if err := rows.Scan(&value.ID, &value.Revision, &value.Data); err != nil {
-			return nil, err
-		}
-		result = append(result, value)
-	}
-	return result, rows.Err()
-}
 func (s *Store) List(ctx context.Context, kind string) ([]Record, error) {
-	return s.list(ctx, s.readDB, kind)
+	return s.documents(ctx, nil, s.queries.list, kind)
+}
+
+// Deleting returns only unfinished Bot or Session deletions for startup recovery.
+func (s *Store) Deleting(ctx context.Context, kind string) ([]Record, error) {
+	return s.documents(ctx, nil, s.queries.deleting, kind)
 }
 
 // Retained lists historical configuration as well as current documents for
 // permanent resource cleanup; it is not an API for restoring deleted records.
 func (s *Store) Retained(ctx context.Context, kind string) ([]Record, error) {
-	rows, err := s.readDB.QueryContext(ctx, s.queries.retained, kind, kind)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var result []Record
-	for rows.Next() {
-		var record Record
-		if err := rows.Scan(&record.ID, &record.Revision, &record.Data); err != nil {
-			return nil, err
-		}
-		result = append(result, record)
-	}
-	return result, rows.Err()
+	return s.documents(ctx, nil, s.queries.retained, kind, kind)
 }
 
 type Tx struct {
@@ -288,7 +272,7 @@ func (s *Store) Update(ctx context.Context, fn func(*Tx) error) error {
 	// callbacks. In particular, the order assigned to IM observations must
 	// agree with commit order or an inbox could skip a late commit.
 	if s.postgres != nil {
-		if _, err = tx.ExecContext(ctx, s.postgres.lockWriter); err != nil {
+		if _, err = tx.ExecContext(ctx, setWriter, s.postgres.scope); err != nil {
 			return err
 		}
 	}
@@ -308,7 +292,7 @@ func (tx *Tx) Get(ctx context.Context, kind, id string, target any) error {
 	return tx.store.get(ctx, tx.tx, kind, id, 0, target)
 }
 func (tx *Tx) List(ctx context.Context, kind string) ([]Record, error) {
-	return tx.store.list(ctx, tx.tx, kind)
+	return tx.store.documents(ctx, tx.tx, tx.store.queries.list, kind)
 }
 func (tx *Tx) Save(ctx context.Context, kind string, meta *domain.Meta, value any) error {
 	return tx.save(ctx, kind, meta, value, true)
@@ -425,7 +409,7 @@ func (s *Store) Secret(ctx context.Context, id string) (string, error) {
 		return "", nil
 	}
 	var sealed []byte
-	if err := s.readDB.QueryRowContext(ctx, s.queries.secret, id).Scan(&sealed); err != nil {
+	if err := s.scan(ctx, nil, s.queries.secret, []any{id}, &sealed); err != nil {
 		return "", err
 	}
 	if len(sealed) < s.cipher.NonceSize() {
@@ -527,24 +511,23 @@ func (s *Store) SearchObservations(ctx context.Context, conversation string, aft
 	if limit < 1 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.readDB.QueryContext(ctx, s.queries.searchObservations, conversation, after, PrunedObservation, query, query, limit)
+	result := []StoredObservation{}
+	err := s.each(ctx, nil, s.queries.searchObservations, []any{conversation, after, PrunedObservation, query, query, limit}, func(row scanner) error {
+		var item StoredObservation
+		var raw []byte
+		if err := row.Scan(&item.Sequence, &raw); err != nil {
+			return err
+		}
+		if err := json.Unmarshal(raw, &item.Observation); err != nil {
+			return err
+		}
+		result = append(result, item)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	result := []StoredObservation{}
-	for rows.Next() {
-		var item StoredObservation
-		var raw []byte
-		if err = rows.Scan(&item.Sequence, &raw); err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(raw, &item.Observation); err != nil {
-			return nil, err
-		}
-		result = append(result, item)
-	}
-	return result, rows.Err()
+	return result, nil
 }
 func (s *Store) SaveDelivery(ctx context.Context, d Delivery) error {
 	_, err := s.execKey(ctx, ChangeKey{Kind: "deliveries", ID: d.SessionID}, s.queries.saveDelivery,
@@ -558,7 +541,7 @@ var ErrDeliveryMissing = errors.New("delivery record not found")
 
 func (s *Store) Delivery(ctx context.Context, eventID string) (Delivery, error) {
 	var d Delivery
-	err := s.readDB.QueryRowContext(ctx, s.queries.delivery, eventID).Scan(&d.EventID, &d.SessionID, &d.State, &d.Error)
+	err := s.scan(ctx, nil, s.queries.delivery, []any{eventID}, &d.EventID, &d.SessionID, &d.State, &d.Error)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Delivery{}, ErrDeliveryMissing
 	}
@@ -576,40 +559,40 @@ func (tx *Tx) ClaimIntent(ctx context.Context, key, id string) (string, error) {
 
 func (s *Store) Intent(ctx context.Context, key string) (string, error) {
 	var id string
-	err := s.readDB.QueryRowContext(ctx, s.queries.intent, key).Scan(&id)
+	err := s.scan(ctx, nil, s.queries.intent, []any{key}, &id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", domain.Missing("send intent", key)
 	}
 	return id, err
 }
 func (s *Store) ObservationHead(ctx context.Context, conversation string) (int64, error) {
-	return s.observationHead(ctx, s.readDB, conversation)
+	return s.observationHead(ctx, nil, conversation)
 }
 func (tx *Tx) ObservationHead(ctx context.Context, conversation string) (int64, error) {
 	return tx.store.observationHead(ctx, tx.tx, conversation)
 }
-func (s *Store) observationHead(ctx context.Context, db reader, conversation string) (int64, error) {
+func (s *Store) observationHead(ctx context.Context, tx *sql.Tx, conversation string) (int64, error) {
 	var sequence int64
-	err := db.QueryRowContext(ctx, s.queries.observationHead, conversation).Scan(&sequence)
+	err := s.scan(ctx, tx, s.queries.observationHead, []any{conversation}, &sequence)
 	return sequence, err
 }
 
 func (s *Store) ObservationSequence(ctx context.Context, id string) (int64, error) {
-	return s.observationSequence(ctx, s.readDB, id)
+	return s.observationSequence(ctx, nil, id)
 }
 func (tx *Tx) ObservationSequence(ctx context.Context, id string) (int64, error) {
 	return tx.store.observationSequence(ctx, tx.tx, id)
 }
-func (s *Store) observationSequence(ctx context.Context, db reader, id string) (int64, error) {
+func (s *Store) observationSequence(ctx context.Context, tx *sql.Tx, id string) (int64, error) {
 	var sequence int64
-	err := db.QueryRowContext(ctx, s.queries.observationSequence, id).Scan(&sequence)
+	err := s.scan(ctx, tx, s.queries.observationSequence, []any{id}, &sequence)
 	return sequence, err
 }
 
 func (s *Store) Message(ctx context.Context, conversation, messageID string) (domain.Observation, error) {
 	var raw []byte
 	var event domain.Observation
-	err := s.readDB.QueryRowContext(ctx, s.queries.message, conversation, messageID).Scan(&raw)
+	err := s.scan(ctx, nil, s.queries.message, []any{conversation, messageID}, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return event, domain.Missing("message", messageID)
 	}
@@ -625,7 +608,7 @@ func (s *Store) MessageAttachment(ctx context.Context, conversation, messageID, 
 	// A received same-chat reply can carry source attachment metadata even if
 	// the original message predates our archive. It remains a quoted reference,
 	// never a fabricated message or an attachment owned by the reply itself.
-	err := s.readDB.QueryRowContext(ctx, s.queries.attachment, conversation, messageID, ref, conversation, messageID, ref).Scan(&raw)
+	err := s.scan(ctx, nil, s.queries.attachment, []any{conversation, messageID, ref, conversation, messageID, ref}, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return attachment, domain.Missing("attachment", ref)
 	}
@@ -637,7 +620,7 @@ func (s *Store) MessageAttachment(ctx context.Context, conversation, messageID, 
 func (s *Store) Observation(ctx context.Context, id string) (domain.Observation, error) {
 	var raw []byte
 	var event domain.Observation
-	err := s.readDB.QueryRowContext(ctx, s.queries.observation, id, PrunedObservation).Scan(&raw)
+	err := s.scan(ctx, nil, s.queries.observation, []any{id, PrunedObservation}, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return event, domain.Missing("observation", id)
 	}

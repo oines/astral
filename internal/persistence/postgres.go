@@ -7,29 +7,78 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+)
+
+const (
+	setNamespace = "SELECT set_config('astral.namespace_key',$1,true)"
+	// The IM inbox advances a durable sequence cursor. Its writers must see
+	// earlier commits before assigning a sequence or changing dependencies.
+	// Keep unrelated namespaces independent, including when sharing a pool.
+	setWriter = setNamespace + ", pg_advisory_xact_lock(hashtextextended('astral_host/'||$1,0))"
 )
 
 type postgresStore struct {
-	schema     string
-	lockWriter string
+	scope string
 }
 
-// postgresSchema uses a bounded identifier independent of user input syntax,
-// case folding and PostgreSQL's identifier truncation. No search_path changes
-// are made on shared connections.
-func postgresSchema(namespace string) string {
-	digest := sha256.Sum256([]byte(namespace))
-	return fmt.Sprintf("astral_host_%x", digest[:24])
+func postgresNamespaceKey(namespace string) (string, error) {
+	if strings.TrimSpace(namespace) == "" || !utf8.ValidString(namespace) || strings.IndexByte(namespace, 0) >= 0 {
+		return "", errors.New("invalid PostgreSQL workspace namespace")
+	}
+	key := sha256.Sum256([]byte(namespace))
+	return hex.EncodeToString(key[:]), nil
 }
 
-// OpenPostgres opens one Workspace in a pool owned by the caller. A Workspace
-// has a single running Host, which owns its in-process change subscriptions.
+// MigratePostgres installs the shared Host tables once per database. The
+// application can then use a separate role with only schema usage and DML.
+func MigratePostgres(ctx context.Context, pool *sql.DB) error {
+	if pool == nil {
+		return errors.New("missing PostgreSQL pool")
+	}
+	tx, err := pool.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('astral_host/migrate',0))"); err != nil {
+		return err
+	}
+	var exists bool
+	if err = tx.QueryRowContext(ctx, "SELECT to_regnamespace('astral_host') IS NOT NULL").Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		if _, err = tx.ExecContext(ctx, postgresSchemaV1); err != nil {
+			return err
+		}
+	}
+	var version int
+	if err = tx.QueryRowContext(ctx, "SELECT version FROM astral_host.format").Scan(&version); err != nil {
+		return err
+	}
+	if version != 1 {
+		return fmt.Errorf("unsupported PostgreSQL Host schema version %d", version)
+	}
+	return tx.Commit()
+}
+
+// OpenPostgres binds a workspace in a shared pgx stdlib pool. Migration is
+// separate. Each workspace has one running Host with local change subscriptions.
 func OpenPostgres(ctx context.Context, pool *sql.DB, namespace string, key []byte) (*Store, error) {
-	if pool == nil || strings.TrimSpace(namespace) == "" || len(key) != 32 {
-		return nil, errors.New("PostgreSQL Host storage requires a pool, namespace and 32-byte key")
+	if pool == nil || len(key) != 32 {
+		return nil, errors.New("PostgreSQL Host storage requires a pool and 32-byte key")
+	}
+	scope, err := postgresNamespaceKey(namespace)
+	if err != nil {
+		return nil, err
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -39,59 +88,94 @@ func OpenPostgres(ctx context.Context, pool *sql.DB, namespace string, key []byt
 	if err != nil {
 		return nil, err
 	}
-	pg := &postgresStore{schema: postgresSchema(namespace)}
-	pg.lockWriter = "SELECT pg_advisory_xact_lock(hashtextextended('" + pg.schema + "',0))"
-	if err := pg.prepare(ctx, pool, key); err != nil {
-		return nil, err
-	}
-	return &Store{writeDB: pool, readDB: pool, cipher: aead, cursorKey: rolloutCursorKey(key), postgres: pg, queries: postgresQueries(pg.schema)}, nil
-}
-
-func (p *postgresStore) prepare(ctx context.Context, pool *sql.DB, key []byte) error {
-	tx, err := pool.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	// Serialize first creation even if two callers race to open the namespace.
-	if _, err := tx.ExecContext(ctx, p.lockWriter); err != nil {
-		return err
-	}
+	pg := &postgresStore{scope: scope}
+	s := &Store{writeDB: pool, readDB: pool, cipher: aead, cursorKey: rolloutCursorKey(key), postgres: pg, queries: &postgresQueries}
 	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte("astral/host/postgres/key-check/v1/" + p.schema))
+	_, _ = mac.Write([]byte("astral/host/postgres/key-check/v1/" + scope))
 	check := mac.Sum(nil)
-	var exists bool
-	if err := tx.QueryRowContext(ctx, "SELECT to_regnamespace($1) IS NOT NULL", p.schema).Scan(&exists); err != nil {
-		return err
-	}
-	if !exists {
-		if _, err := tx.ExecContext(ctx, strings.ReplaceAll(postgresSchemaV1, "@", p.schema)); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO "+p.schema+".host_meta(version,key_check) VALUES(1,$1)", check); err != nil {
-			return err
-		}
-	} else {
+	err = s.Update(ctx, func(tx *Tx) error {
 		var version int
 		var stored []byte
-		if err := tx.QueryRowContext(ctx, "SELECT version,key_check FROM "+p.schema+".host_meta").Scan(&version, &stored); err != nil {
+		if err := tx.tx.QueryRowContext(ctx, `SELECT version, (SELECT key_check FROM astral_host.workspaces
+			WHERE namespace_key=astral_host.scope()) FROM astral_host.format`).Scan(&version, &stored); err != nil {
 			return err
 		}
 		if version != 1 {
 			return fmt.Errorf("unsupported PostgreSQL Host schema version %d", version)
 		}
+		if stored == nil {
+			_, err := tx.tx.ExecContext(ctx, "INSERT INTO astral_host.workspaces(key_check) VALUES($1)", check)
+			return err
+		}
 		if !hmac.Equal(stored, check) {
 			return errors.New("incorrect PostgreSQL Host key for this namespace")
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// DeletePostgresNamespace permanently deletes this workspace's Host rows.
+// Stop its runtime first. Core history has an independent lifecycle.
+func DeletePostgresNamespace(ctx context.Context, pool *sql.DB, namespace string) error {
+	if pool == nil {
+		return errors.New("missing PostgreSQL pool")
+	}
+	scope, err := postgresNamespaceKey(namespace)
+	if err != nil {
+		return err
+	}
+	tx, err := pool.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, setWriter, scope); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM astral_host.workspaces WHERE namespace_key=astral_host.scope()"); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
 
-// PostgresSchema identifies this handle's physical schema for administrative
-// accounting. SQLite handles have no PostgreSQL schema.
+// PostgresSchema is the shared schema for administrative accounting.
 func (s *Store) PostgresSchema() string {
 	if s.postgres != nil {
-		return s.postgres.schema
+		return "astral_host"
 	}
 	return ""
+}
+
+// A pgx batch runs in one implicit transaction. Bind scope and read in
+// a single round trip without keeping state on an idle pooled connection.
+// Scan within Raw so neither the driver nor borrowed rows can escape.
+func (s *Store) postgresRead(ctx context.Context, query string, args []any, read func(pgx.BatchResults) error) error {
+	c, err := s.readDB.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return c.Raw(func(driver any) (err error) {
+		conn, ok := driver.(*stdlib.Conn)
+		if !ok {
+			return errors.New("PostgreSQL Host storage requires pgx/v5/stdlib")
+		}
+		batch := &pgx.Batch{}
+		batch.Queue(setNamespace, s.postgres.scope)
+		batch.Queue(query, args...)
+		results := conn.Conn().SendBatch(ctx, batch)
+		defer func() {
+			if closeErr := results.Close(); err == nil {
+				err = closeErr
+			}
+		}()
+		if _, err := results.Exec(); err != nil {
+			return err
+		}
+		return read(results)
+	})
 }

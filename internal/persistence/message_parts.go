@@ -23,7 +23,7 @@ func (s *Store) MessagePartsSource(ctx context.Context, conversationID, messageI
 		return source, false, err
 	}
 	var raw []byte
-	err = s.readDB.QueryRowContext(ctx, s.queries.messageParts, conversationID, messageID).Scan(&raw)
+	err = s.scan(ctx, nil, s.queries.messageParts, []any{conversationID, messageID}, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return source, false, domain.Missing("message", messageID)
 	}

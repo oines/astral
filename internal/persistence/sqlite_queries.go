@@ -1,9 +1,12 @@
 package persistence
 
 var sqliteQueries = queries{
-	get:                `SELECT data FROM documents WHERE kind=? AND id=?`,
-	version:            `SELECT data FROM versions WHERE kind=? AND id=? AND revision=?`,
-	list:               `SELECT id,revision,data FROM documents WHERE kind=? ORDER BY id`,
+	get:     `SELECT data FROM documents WHERE kind=? AND id=?`,
+	version: `SELECT data FROM versions WHERE kind=? AND id=? AND revision=?`,
+	list:    `SELECT id,revision,data FROM documents WHERE kind=? ORDER BY id`,
+	deleting: `SELECT id,revision,data FROM documents WHERE kind=? AND
+		((kind='agents' AND json_extract(data,'$.deletion')=1) OR
+		(kind='sessions' AND json_extract(data,'$.deletion') IS NOT NULL)) ORDER BY id`,
 	retained:           `SELECT id,revision,data FROM documents WHERE kind=? UNION SELECT id,revision,data FROM versions WHERE kind=?`,
 	insertDocument:     `INSERT OR IGNORE INTO documents(kind,id,revision,data) VALUES(?,?,?,?)`,
 	updateDocument:     `UPDATE documents SET revision=?,data=? WHERE kind=? AND id=? AND revision=?`,
@@ -103,7 +106,7 @@ ORDER BY id`,
 WITH RECURSIVE bot_children(id, parent) AS MATERIALIZED (
   SELECT id, json_extract(data, '$.subagent_parent_id') FROM documents
   WHERE kind = 'sessions' AND json_extract(data, '$.agent_id') = ?
-    AND json_extract(data, '$.deletion') IS NULL AND COALESCE(json_extract(data, '$.archived'), 0) = 0
+	AND json_extract(data, '$.deletion') IS NULL AND COALESCE(json_extract(data, '$.archived'), 0) = 0
 ), subtree(id, depth) AS (
   SELECT ?, 0
   UNION ALL

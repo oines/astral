@@ -10,7 +10,7 @@ import (
 // numbers and only returns the identifier used as the reply target.
 func (s *Store) RecentInboundMessage(ctx context.Context, conversation string) (string, error) {
 	var id string
-	err := s.readDB.QueryRowContext(ctx, s.queries.recentInbound, conversation, conversation).Scan(&id)
+	err := s.scan(ctx, nil, s.queries.recentInbound, []any{conversation, conversation}, &id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

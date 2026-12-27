@@ -23,6 +23,11 @@ func (s *Store) View(ctx context.Context, fn func(*ReadTx) error) error {
 		return err
 	}
 	defer tx.Rollback()
+	if s.postgres != nil {
+		if _, err := tx.ExecContext(ctx, setNamespace, s.postgres.scope); err != nil {
+			return err
+		}
+	}
 	if err := fn(&ReadTx{tx: tx, store: s}); err != nil {
 		return err
 	}
@@ -34,7 +39,7 @@ func (r *ReadTx) Get(ctx context.Context, kind, id string, target any) error {
 }
 
 func (r *ReadTx) List(ctx context.Context, kind string) ([]Record, error) {
-	return r.store.list(ctx, r.tx, kind)
+	return r.store.documents(ctx, r.tx, r.store.queries.list, kind)
 }
 
 func (r *ReadTx) RequireActiveAgent(ctx context.Context, id string) error {
