@@ -198,7 +198,7 @@ func TestStorageFirstTriggerSurvivesFailedInitializationAndRetry(t *testing.T) {
 	if removed, err := restarted.ClearChatArchive(ctx, chat.ID); err != nil || removed != 0 {
 		t.Fatalf("pending trigger pruned: %d %v", removed, err)
 	}
-	if _, err = store.Delivery(ctx, event.ID); !errors.Is(err, sql.ErrNoRows) {
+	if _, err = store.Delivery(ctx, event.ID); !errors.Is(err, persistence.ErrDeliveryMissing) {
 		t.Fatalf("trigger already marked delivered: %v", err)
 	}
 	enabled = true

@@ -13,8 +13,8 @@ const SubagentActivityKind = "subagent_activity"
 // A journal belongs to its parent. Deleting just a child keeps those facts;
 // deleting the parent removes both the current record and its revisions.
 func (tx *Tx) PurgeSubagentActivities(ctx context.Context, parent string) error {
-	for _, table := range []string{"documents", "versions"} {
-		if _, err := tx.execKey(ctx, ChangeKey{Kind: SubagentActivityKind, ID: parent}, "DELETE FROM "+table+" WHERE kind=? AND id=?", SubagentActivityKind, parent); err != nil {
+	for _, query := range tx.store.queries.purgeRecords {
+		if _, err := tx.execKey(ctx, ChangeKey{Kind: SubagentActivityKind, ID: parent}, query, SubagentActivityKind, parent); err != nil {
 			return err
 		}
 	}
@@ -35,16 +35,17 @@ func (s *Store) SubagentActivities(ctx context.Context, parent, cursor string, l
 		}
 	}
 	limit = max(1, min(limit, 100))
-	query := "SELECT data FROM versions WHERE kind=? AND id=?"
+	query := s.queries.activityByParent
 	args := []any{SubagentActivityKind, parent}
 	if reverse {
 		if cursor != "" {
-			query += " AND revision<?"
+			query += s.queries.activityBefore
 			args = append(args, boundary)
+		} else {
+			query += s.queries.activityDescending
 		}
-		query += " ORDER BY revision DESC LIMIT ?"
 	} else {
-		query += " AND revision>? ORDER BY revision ASC LIMIT ?"
+		query += s.queries.activityAfter
 		args = append(args, boundary)
 		page.Cursor = strconv.FormatUint(boundary, 10)
 	}

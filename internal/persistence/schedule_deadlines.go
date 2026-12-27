@@ -14,17 +14,7 @@ type ScheduleDeadline struct {
 }
 
 func (s *Store) ScheduleDeadlines(ctx context.Context, zone string) ([]ScheduleDeadline, error) {
-	rows, err := s.readDB.QueryContext(ctx, `
-		SELECT id, CASE WHEN needs_review THEN NULL ELSE next_run_at END
-		FROM (
-			SELECT id,
-				COALESCE(json_type(data, '$.pending_delivery'), 'null') <> 'null'
-					OR (json_extract(data, '$.timing.kind') = 'cron'
-						AND COALESCE(json_extract(data, '$.calculated_timezone'), '') <> ?) AS needs_review,
-				CASE WHEN json_extract(data, '$.enabled') THEN json_extract(data, '$.next_run_at') END AS next_run_at
-			FROM documents WHERE kind = 'schedules'
-		)
-		WHERE needs_review OR next_run_at IS NOT NULL ORDER BY id`, zone)
+	rows, err := s.readDB.QueryContext(ctx, s.queries.scheduleDeadlines, zone)
 	if err != nil {
 		return nil, err
 	}

@@ -5,13 +5,7 @@ import "context"
 // BotSessionRecords loads only this Bot's non-private root sessions, or the
 // direct children of a parent already authorized by the caller.
 func (s *Store) BotSessionRecords(ctx context.Context, botID, parentID string) ([]Record, error) {
-	rows, err := s.readDB.QueryContext(ctx, `
-SELECT id, revision, data FROM documents
-WHERE kind = 'sessions' AND json_extract(data, '$.agent_id') = ?
-  AND COALESCE(json_extract(data, '$.subagent_parent_id'), '') = ?
-  AND (? <> '' OR COALESCE(json_extract(data, '$.private'), 0) = 0)
-  AND json_extract(data, '$.deletion') IS NULL
-ORDER BY id`, botID, parentID, parentID)
+	rows, err := s.readDB.QueryContext(ctx, s.queries.botSessions, botID, parentID, parentID)
 	if err != nil {
 		return nil, err
 	}
@@ -31,17 +25,7 @@ ORDER BY id`, botID, parentID, parentID)
 // before their children. The caller has already validated the root and holds
 // its tree lock. Private descendants have the same ownership as public ones.
 func (s *Store) SessionSubtreeIDs(ctx context.Context, botID, rootID string) ([]string, error) {
-	rows, err := s.readDB.QueryContext(ctx, `
-WITH RECURSIVE bot_children(id, parent) AS MATERIALIZED (
-  SELECT id, json_extract(data, '$.subagent_parent_id') FROM documents
-  WHERE kind = 'sessions' AND json_extract(data, '$.agent_id') = ?
-    AND json_extract(data, '$.deletion') IS NULL AND COALESCE(json_extract(data, '$.archived'), 0) = 0
-), subtree(id, depth) AS (
-  SELECT ?, 0
-  UNION ALL
-  SELECT child.id, parent.depth + 1 FROM subtree parent JOIN bot_children child ON child.parent = parent.id
-)
-SELECT id FROM subtree WHERE depth > 0 ORDER BY depth, id`, botID, rootID)
+	rows, err := s.readDB.QueryContext(ctx, s.queries.subtreeIDs, botID, rootID)
 	if err != nil {
 		return nil, err
 	}
@@ -68,18 +52,7 @@ type SessionDirectoryEntry struct {
 // a stored working directory. The caller can continue from the last ID even
 // if that session has since been deleted.
 func (s *Store) ListVisibleBotSessions(ctx context.Context, botID, cwd, afterID string, limit int) ([]SessionDirectoryEntry, error) {
-	rows, err := s.readDB.QueryContext(ctx, `
-SELECT id, json_extract(data, '$.cwd'), COALESCE(json_extract(data, '$.title'), '')
-FROM documents
-WHERE kind = 'sessions' AND id > ? AND json_extract(data, '$.agent_id') = ?
-  AND COALESCE(json_extract(data, '$.subagent_parent_id'), '') = ''
-  AND COALESCE(json_extract(data, '$.archived'), 0) = 0
-  AND COALESCE(json_extract(data, '$.private'), 0) = 0
-  AND json_extract(data, '$.deletion') IS NULL
-  AND json_extract(data, '$.cwd') <> ''
-  AND (? = '' OR json_extract(data, '$.cwd') = ?)
-ORDER BY id
-LIMIT ?`, afterID, botID, cwd, cwd, limit)
+	rows, err := s.readDB.QueryContext(ctx, s.queries.visibleSessions, afterID, botID, cwd, cwd, limit)
 	if err != nil {
 		return nil, err
 	}

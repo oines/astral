@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -23,6 +25,9 @@ type Store struct {
 	writeDB   *sql.DB
 	readDB    *sql.DB
 	cipher    cipher.AEAD
+	cursorKey []byte
+	postgres  *postgresStore
+	queries   *queries
 	Directory string
 	changes   changeSignal
 	usage     usageWriter
@@ -149,11 +154,29 @@ func Open(directory string) (*Store, error) {
 		_ = readDB.Close()
 		return fail(err)
 	}
-	return &Store{writeDB: writeDB, readDB: readDB, cipher: aead, Directory: directory}, nil
+	return &Store{writeDB: writeDB, readDB: readDB, cipher: aead, cursorKey: rolloutCursorKey(key), Directory: directory, queries: &sqliteQueries}, nil
+}
+
+// Derive this once from the Host key, independent of the backing database.
+// Keep the original domain label so existing pagination cursors survive upgrades.
+func rolloutCursorKey(key []byte) []byte {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte("astral/gateway/rollout-cursor/v1"))
+	return mac.Sum(nil)
+}
+
+func (s *Store) RolloutCursorKey() ([]byte, error) {
+	if len(s.cursorKey) != sha256.Size {
+		return nil, errors.New("invalid Host key for rollout pagination")
+	}
+	return append([]byte(nil), s.cursorKey...), nil
 }
 
 func (s *Store) Close() error {
 	s.usage.close()
+	if s.postgres != nil {
+		return nil // The embedding host owns the shared pool.
+	}
 	return errors.Join(s.readDB.Close(), s.writeDB.Close())
 }
 
@@ -168,11 +191,11 @@ type reader interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func get(ctx context.Context, r reader, kind, id string, revision int64, target any) error {
+func (s *Store) get(ctx context.Context, r reader, kind, id string, revision int64, target any) error {
 	var data []byte
-	query, args := "SELECT data FROM documents WHERE kind=? AND id=?", []any{kind, id}
+	query, args := s.queries.get, []any{kind, id}
 	if revision > 0 {
-		query = "SELECT data FROM versions WHERE kind=? AND id=? AND revision=?"
+		query = s.queries.version
 		args = append(args, revision)
 	}
 	err := r.QueryRowContext(ctx, query, args...).Scan(&data)
@@ -185,13 +208,13 @@ func get(ctx context.Context, r reader, kind, id string, revision int64, target 
 	return json.Unmarshal(data, target)
 }
 func (s *Store) Get(ctx context.Context, kind, id string, target any) error {
-	return get(ctx, s.readDB, kind, id, 0, target)
+	return s.get(ctx, s.readDB, kind, id, 0, target)
 }
 func (s *Store) Version(ctx context.Context, kind, id string, revision int64, target any) error {
-	return get(ctx, s.readDB, kind, id, revision, target)
+	return s.get(ctx, s.readDB, kind, id, revision, target)
 }
-func list(ctx context.Context, r reader, kind string) ([]Record, error) {
-	rows, err := r.QueryContext(ctx, "SELECT id,revision,data FROM documents WHERE kind=? ORDER BY id", kind)
+func (s *Store) list(ctx context.Context, r reader, kind string) ([]Record, error) {
+	rows, err := r.QueryContext(ctx, s.queries.list, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -211,13 +234,13 @@ func readDocuments(rows *sql.Rows) ([]Record, error) {
 	return result, rows.Err()
 }
 func (s *Store) List(ctx context.Context, kind string) ([]Record, error) {
-	return list(ctx, s.readDB, kind)
+	return s.list(ctx, s.readDB, kind)
 }
 
 // Retained lists historical configuration as well as current documents for
 // permanent resource cleanup; it is not an API for restoring deleted records.
 func (s *Store) Retained(ctx context.Context, kind string) ([]Record, error) {
-	rows, err := s.readDB.QueryContext(ctx, "SELECT id,revision,data FROM documents WHERE kind=? UNION SELECT id,revision,data FROM versions WHERE kind=?", kind, kind)
+	rows, err := s.readDB.QueryContext(ctx, s.queries.retained, kind, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +266,11 @@ type Tx struct {
 }
 
 func (s *Store) Update(ctx context.Context, fn func(*Tx) error) error {
-	tx, err := s.writeDB.BeginTx(ctx, nil)
+	var options *sql.TxOptions
+	if s.postgres != nil {
+		options = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	tx, err := s.writeDB.BeginTx(ctx, options)
 	if err != nil {
 		return err
 	}
@@ -257,6 +284,14 @@ func (s *Store) Update(ctx context.Context, fn func(*Tx) error) error {
 			}
 		}
 	}()
+	// A Workspace's writers must observe prior commits before running their
+	// callbacks. In particular, the order assigned to IM observations must
+	// agree with commit order or an inbox could skip a late commit.
+	if s.postgres != nil {
+		if _, err = tx.ExecContext(ctx, s.postgres.lockWriter); err != nil {
+			return err
+		}
+	}
 	if err = fn(unit); err != nil {
 		return err
 	}
@@ -270,9 +305,11 @@ func (s *Store) Update(ctx context.Context, fn func(*Tx) error) error {
 	return nil
 }
 func (tx *Tx) Get(ctx context.Context, kind, id string, target any) error {
-	return get(ctx, tx.tx, kind, id, 0, target)
+	return tx.store.get(ctx, tx.tx, kind, id, 0, target)
 }
-func (tx *Tx) List(ctx context.Context, kind string) ([]Record, error) { return list(ctx, tx.tx, kind) }
+func (tx *Tx) List(ctx context.Context, kind string) ([]Record, error) {
+	return tx.store.list(ctx, tx.tx, kind)
+}
 func (tx *Tx) Save(ctx context.Context, kind string, meta *domain.Meta, value any) error {
 	return tx.save(ctx, kind, meta, value, true)
 }
@@ -320,9 +357,9 @@ func (tx *Tx) save(ctx context.Context, kind string, meta *domain.Meta, value an
 	}
 	var result sql.Result
 	if previous.Revision == 0 {
-		result, err = tx.execKey(ctx, ChangeKey{Kind: kind, ID: meta.ID}, `INSERT OR IGNORE INTO documents(kind,id,revision,data) VALUES(?,?,?,?)`, kind, meta.ID, meta.Revision, data)
+		result, err = tx.execKey(ctx, ChangeKey{Kind: kind, ID: meta.ID}, tx.store.queries.insertDocument, kind, meta.ID, meta.Revision, data)
 	} else {
-		result, err = tx.execKey(ctx, ChangeKey{Kind: kind, ID: meta.ID}, `UPDATE documents SET revision=?,data=? WHERE kind=? AND id=? AND revision=?`, meta.Revision, data, kind, meta.ID, previous.Revision)
+		result, err = tx.execKey(ctx, ChangeKey{Kind: kind, ID: meta.ID}, tx.store.queries.updateDocument, meta.Revision, data, kind, meta.ID, previous.Revision)
 	}
 	if err != nil {
 		*meta = previous
@@ -338,7 +375,7 @@ func (tx *Tx) save(ctx context.Context, kind string, meta *domain.Meta, value an
 		return domain.Conflict("this record changed; reload it before saving")
 	}
 	if retainRevision {
-		if _, err = tx.execKey(ctx, ChangeKey{Kind: kind, ID: meta.ID}, "INSERT INTO versions(kind,id,revision,data) VALUES(?,?,?,?)", kind, meta.ID, meta.Revision, data); err != nil {
+		if _, err = tx.execKey(ctx, ChangeKey{Kind: kind, ID: meta.ID}, tx.store.queries.insertVersion, kind, meta.ID, meta.Revision, data); err != nil {
 			*meta = previous
 			return err
 		}
@@ -361,7 +398,7 @@ func (s *Store) SaveCurrent(ctx context.Context, kind string, meta *domain.Meta,
 	return s.Update(ctx, func(tx *Tx) error { return tx.SaveCurrent(ctx, kind, meta, value) })
 }
 func (tx *Tx) Delete(ctx context.Context, kind, id string, revision int64) error {
-	result, err := tx.execKey(ctx, ChangeKey{Kind: kind, ID: id}, "DELETE FROM documents WHERE kind=? AND id=? AND revision=?", kind, id, revision)
+	result, err := tx.execKey(ctx, ChangeKey{Kind: kind, ID: id}, tx.store.queries.deleteDocument, kind, id, revision)
 	if err != nil {
 		return err
 	}
@@ -380,7 +417,7 @@ func (tx *Tx) Purge(ctx context.Context, kind, id string, revision int64) error 
 	if err := tx.Delete(ctx, kind, id, revision); err != nil {
 		return err
 	}
-	_, err := tx.execKey(ctx, ChangeKey{Kind: kind, ID: id}, "DELETE FROM versions WHERE kind=? AND id=?", kind, id)
+	_, err := tx.execKey(ctx, ChangeKey{Kind: kind, ID: id}, tx.store.queries.deleteVersions, kind, id)
 	return err
 }
 func (s *Store) Secret(ctx context.Context, id string) (string, error) {
@@ -388,7 +425,7 @@ func (s *Store) Secret(ctx context.Context, id string) (string, error) {
 		return "", nil
 	}
 	var sealed []byte
-	if err := s.readDB.QueryRowContext(ctx, "SELECT value FROM secrets WHERE id=?", id).Scan(&sealed); err != nil {
+	if err := s.readDB.QueryRowContext(ctx, s.queries.secret, id).Scan(&sealed); err != nil {
 		return "", err
 	}
 	if len(sealed) < s.cipher.NonceSize() {
@@ -404,7 +441,7 @@ func (tx *Tx) PutSecret(ctx context.Context, value string) (string, error) {
 		return "", err
 	}
 	sealed := tx.store.cipher.Seal(nonce, nonce, []byte(value), []byte(id))
-	_, err := tx.execKey(ctx, ChangeKey{Kind: "secrets", ID: id}, "INSERT INTO secrets(id,value) VALUES(?,?)", id, sealed)
+	_, err := tx.execKey(ctx, ChangeKey{Kind: "secrets", ID: id}, tx.store.queries.putSecret, id, sealed)
 	return id, err
 }
 
@@ -413,7 +450,7 @@ func (tx *Tx) DeleteSecret(ctx context.Context, id string) error {
 	if id == "" {
 		return nil
 	}
-	_, err := tx.execKey(ctx, ChangeKey{Kind: "secrets", ID: id}, "DELETE FROM secrets WHERE id=?", id)
+	_, err := tx.execKey(ctx, ChangeKey{Kind: "secrets", ID: id}, tx.store.queries.deleteSecret, id)
 	return err
 }
 
@@ -437,7 +474,7 @@ func (s *Store) rotateSecret(ctx context.Context, writer interface {
 		return err
 	}
 	sealed := s.cipher.Seal(nonce, nonce, []byte(value), []byte(id))
-	result, err := writer.ExecContext(ctx, "UPDATE secrets SET value=? WHERE id=?", sealed, id)
+	result, err := writer.ExecContext(ctx, s.queries.rotateSecret, sealed, id)
 	if err != nil {
 		return err
 	}
@@ -463,19 +500,19 @@ type StoredObservation struct {
 }
 
 func (s *Store) Archive(ctx context.Context, event domain.Observation) (bool, error) {
-	return archive(ctx, changeWriter{exec: s.execKey, key: ChangeKey{Kind: "observations", ID: event.ConversationID}}, event)
+	return s.archive(ctx, changeWriter{exec: s.execKey, key: ChangeKey{Kind: "observations", ID: event.ConversationID}}, event)
 }
 func (tx *Tx) Archive(ctx context.Context, event domain.Observation) (bool, error) {
-	return archive(ctx, changeWriter{exec: tx.execKey, key: ChangeKey{Kind: "observations", ID: event.ConversationID}}, event)
+	return tx.store.archive(ctx, changeWriter{exec: tx.execKey, key: ChangeKey{Kind: "observations", ID: event.ConversationID}}, event)
 }
-func archive(ctx context.Context, db interface {
+func (s *Store) archive(ctx context.Context, db interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, event domain.Observation) (bool, error) {
 	raw, err := json.Marshal(event)
 	if err != nil {
 		return false, err
 	}
-	result, err := db.ExecContext(ctx, "INSERT OR IGNORE INTO observations(id,connection_id,conversation_id,external_id,payload) VALUES(?,?,?,?,?)", event.ID, event.ConnectionID, event.ConversationID, event.ExternalEventID, raw)
+	result, err := db.ExecContext(ctx, s.queries.archive, event.ID, event.ConnectionID, event.ConversationID, event.ExternalEventID, raw)
 	if err != nil {
 		return false, err
 	}
@@ -490,7 +527,7 @@ func (s *Store) SearchObservations(ctx context.Context, conversation string, aft
 	if limit < 1 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.readDB.QueryContext(ctx, "SELECT sequence,payload FROM observations WHERE conversation_id=? AND sequence>? AND COALESCE(json_extract(payload,'$.kind'),'')<>? AND (?='' OR instr(lower(json_extract(payload,'$.text')),lower(?))>0) ORDER BY sequence LIMIT ?", conversation, after, PrunedObservation, query, query, limit)
+	rows, err := s.readDB.QueryContext(ctx, s.queries.searchObservations, conversation, after, PrunedObservation, query, query, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -510,62 +547,69 @@ func (s *Store) SearchObservations(ctx context.Context, conversation string, aft
 	return result, rows.Err()
 }
 func (s *Store) SaveDelivery(ctx context.Context, d Delivery) error {
-	_, err := s.execKey(ctx, ChangeKey{Kind: "deliveries", ID: d.SessionID}, `INSERT INTO deliveries(event_id,session_id,state,error) VALUES(?,?,?,?)
-ON CONFLICT(event_id) DO UPDATE SET state=excluded.state,error=excluded.error WHERE deliveries.session_id=excluded.session_id`,
+	_, err := s.execKey(ctx, ChangeKey{Kind: "deliveries", ID: d.SessionID}, s.queries.saveDelivery,
 		d.EventID, d.SessionID, d.State, d.Error)
 	return err
 }
+
+// ErrDeliveryMissing distinguishes a pending or excluded archived event from
+// a missing observation. Its presentation is determined by the IM service.
+var ErrDeliveryMissing = errors.New("delivery record not found")
+
 func (s *Store) Delivery(ctx context.Context, eventID string) (Delivery, error) {
 	var d Delivery
-	err := s.readDB.QueryRowContext(ctx, "SELECT event_id,session_id,state,error FROM deliveries WHERE event_id=?", eventID).Scan(&d.EventID, &d.SessionID, &d.State, &d.Error)
+	err := s.readDB.QueryRowContext(ctx, s.queries.delivery, eventID).Scan(&d.EventID, &d.SessionID, &d.State, &d.Error)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Delivery{}, ErrDeliveryMissing
+	}
 	return d, err
 }
 func (tx *Tx) ClaimIntent(ctx context.Context, key, id string) (string, error) {
-	_, err := tx.execKey(ctx, ChangeKey{Kind: "outbox_keys", ID: key}, "INSERT OR IGNORE INTO outbox_keys(intent_key,outbox_id) VALUES(?,?)", key, id)
+	_, err := tx.execKey(ctx, ChangeKey{Kind: "outbox_keys", ID: key}, tx.store.queries.intentClaim, key, id)
 	if err != nil {
 		return "", err
 	}
 	var existing string
-	err = tx.tx.QueryRowContext(ctx, "SELECT outbox_id FROM outbox_keys WHERE intent_key=?", key).Scan(&existing)
+	err = tx.tx.QueryRowContext(ctx, tx.store.queries.intent, key).Scan(&existing)
 	return existing, err
 }
 
 func (s *Store) Intent(ctx context.Context, key string) (string, error) {
 	var id string
-	err := s.readDB.QueryRowContext(ctx, "SELECT outbox_id FROM outbox_keys WHERE intent_key=?", key).Scan(&id)
+	err := s.readDB.QueryRowContext(ctx, s.queries.intent, key).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", domain.Missing("send intent", key)
 	}
 	return id, err
 }
 func (s *Store) ObservationHead(ctx context.Context, conversation string) (int64, error) {
-	return observationHead(ctx, s.readDB, conversation)
+	return s.observationHead(ctx, s.readDB, conversation)
 }
 func (tx *Tx) ObservationHead(ctx context.Context, conversation string) (int64, error) {
-	return observationHead(ctx, tx.tx, conversation)
+	return tx.store.observationHead(ctx, tx.tx, conversation)
 }
-func observationHead(ctx context.Context, db reader, conversation string) (int64, error) {
+func (s *Store) observationHead(ctx context.Context, db reader, conversation string) (int64, error) {
 	var sequence int64
-	err := db.QueryRowContext(ctx, "SELECT COALESCE(MAX(sequence),0) FROM observations WHERE conversation_id=?", conversation).Scan(&sequence)
+	err := db.QueryRowContext(ctx, s.queries.observationHead, conversation).Scan(&sequence)
 	return sequence, err
 }
 
 func (s *Store) ObservationSequence(ctx context.Context, id string) (int64, error) {
-	return observationSequence(ctx, s.readDB, id)
+	return s.observationSequence(ctx, s.readDB, id)
 }
 func (tx *Tx) ObservationSequence(ctx context.Context, id string) (int64, error) {
-	return observationSequence(ctx, tx.tx, id)
+	return tx.store.observationSequence(ctx, tx.tx, id)
 }
-func observationSequence(ctx context.Context, db reader, id string) (int64, error) {
+func (s *Store) observationSequence(ctx context.Context, db reader, id string) (int64, error) {
 	var sequence int64
-	err := db.QueryRowContext(ctx, "SELECT sequence FROM observations WHERE id=?", id).Scan(&sequence)
+	err := db.QueryRowContext(ctx, s.queries.observationSequence, id).Scan(&sequence)
 	return sequence, err
 }
 
 func (s *Store) Message(ctx context.Context, conversation, messageID string) (domain.Observation, error) {
 	var raw []byte
 	var event domain.Observation
-	err := s.readDB.QueryRowContext(ctx, "SELECT payload FROM observations WHERE conversation_id=? AND json_extract(payload,'$.message_id')=? AND json_extract(payload,'$.kind') IN ('message.created','message.edited','message.deleted') ORDER BY sequence DESC LIMIT 1", conversation, messageID).Scan(&raw)
+	err := s.readDB.QueryRowContext(ctx, s.queries.message, conversation, messageID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return event, domain.Missing("message", messageID)
 	}
@@ -581,17 +625,7 @@ func (s *Store) MessageAttachment(ctx context.Context, conversation, messageID, 
 	// A received same-chat reply can carry source attachment metadata even if
 	// the original message predates our archive. It remains a quoted reference,
 	// never a fabricated message or an attachment owned by the reply itself.
-	err := s.readDB.QueryRowContext(ctx, `WITH own AS MATERIALIZED (
-	SELECT o.sequence,a.value FROM observations o,json_each(o.payload,'$.attachments') a
-	WHERE o.conversation_id=? AND json_extract(o.payload,'$.message_id')=? AND json_extract(a.value,'$.ref')=?
-	ORDER BY o.sequence DESC LIMIT 1
-), reply AS (
-	SELECT a.value FROM observations o,json_each(o.payload,'$.reply_attachments') a
-	WHERE o.conversation_id=? AND o.sequence>coalesce((SELECT sequence FROM own),0)
-	AND json_extract(o.payload,'$.reply_id')=? AND json_extract(a.value,'$.ref')=?
-	ORDER BY o.sequence DESC LIMIT 1
-)
-SELECT value FROM reply UNION ALL SELECT value FROM own LIMIT 1`, conversation, messageID, ref, conversation, messageID, ref).Scan(&raw)
+	err := s.readDB.QueryRowContext(ctx, s.queries.attachment, conversation, messageID, ref, conversation, messageID, ref).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return attachment, domain.Missing("attachment", ref)
 	}
@@ -603,7 +637,7 @@ SELECT value FROM reply UNION ALL SELECT value FROM own LIMIT 1`, conversation, 
 func (s *Store) Observation(ctx context.Context, id string) (domain.Observation, error) {
 	var raw []byte
 	var event domain.Observation
-	err := s.readDB.QueryRowContext(ctx, "SELECT payload FROM observations WHERE id=? AND COALESCE(json_extract(payload,'$.kind'),'')<>?", id, PrunedObservation).Scan(&raw)
+	err := s.readDB.QueryRowContext(ctx, s.queries.observation, id, PrunedObservation).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return event, domain.Missing("observation", id)
 	}

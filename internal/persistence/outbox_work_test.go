@@ -88,14 +88,13 @@ func TestOutboxWorkExcludesAcceptedWithoutSchemaOrReadWrites(t *testing.T) {
 }
 
 func TestOutboxWorkRetainsAllDependencyStatusesAndTransitions(t *testing.T) {
-	s, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	RunStoreContract(t, checkOutboxWorkRetainsAllDependencyStatusesAndTransitions)
+}
+
+func checkOutboxWorkRetainsAllDependencyStatusesAndTransitions(t *testing.T, s *Store) {
 	for _, status := range []string{"pending", "dispatching", "failed", "blocked", "unknown", "future-status", "accepted"} {
 		r := domain.Outbox{Meta: domain.Meta{ID: status}, Status: status}
-		if err = s.Save(t.Context(), "outbox", &r.Meta, &r); err != nil {
+		if err := s.Save(t.Context(), "outbox", &r.Meta, &r); err != nil {
 			t.Fatal(err)
 		}
 	}

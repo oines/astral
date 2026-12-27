@@ -16,11 +16,7 @@ type ProcessOutputSummary struct {
 // ProcessOutputSummaries leaves the terminal body on disk until requested by
 // execution ID. Test the encoded value so an initial NUL still counts as output.
 func (s *Store) ProcessOutputSummaries(ctx context.Context, sessionID string) ([]ProcessOutputSummary, error) {
-	rows, err := s.readDB.QueryContext(ctx, `SELECT coalesce(json_extract(data,'$.execution_id'),''),
-		json_extract(data,'$.exit_code'),coalesce(data -> '$.error','""'),
-		coalesce(json_type(data,'$.output')='text' AND (data -> '$.output')<>'""',0),
-		coalesce(json_extract(data,'$.truncated'),0)
-		FROM documents WHERE kind='process_outputs' AND json_extract(data,'$.session_id')=? ORDER BY id`, sessionID)
+	rows, err := s.readDB.QueryContext(ctx, s.queries.processSummaries, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -43,8 +39,7 @@ func (s *Store) ProcessOutputSummaries(ctx context.Context, sessionID string) ([
 // Include legacy process_handles so deleting a pre-upgrade Session removes
 // its stored bindings as well as its command output.
 func (tx *Tx) PurgeSessionProcesses(ctx context.Context, sessionID string) error {
-	rows, err := tx.tx.QueryContext(ctx, `SELECT kind,id,revision FROM documents
-		WHERE kind IN ('process_outputs','process_handles') AND json_extract(data,'$.session_id')=?`, sessionID)
+	rows, err := tx.tx.QueryContext(ctx, tx.store.queries.sessionProcesses, sessionID)
 	if err != nil {
 		return err
 	}

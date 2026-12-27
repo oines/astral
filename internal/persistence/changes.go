@@ -106,6 +106,15 @@ func changedRows(result sql.Result, err error) bool {
 }
 
 func (s *Store) execKey(ctx context.Context, key ChangeKey, query string, args ...any) (sql.Result, error) {
+	if s.postgres != nil {
+		var result sql.Result
+		err := s.Update(ctx, func(tx *Tx) error {
+			var err error
+			result, err = tx.execKey(ctx, key, query, args...)
+			return err
+		})
+		return result, err
+	}
 	result, err := s.writeDB.ExecContext(ctx, query, args...)
 	if changedRows(result, err) {
 		if key.Kind == "" {

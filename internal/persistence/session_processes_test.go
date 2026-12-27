@@ -7,11 +7,10 @@ import (
 )
 
 func TestProcessOutputSummaryKeepsEmbeddedNUL(t *testing.T) {
-	store, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	RunStoreContract(t, checkProcessOutputSummaryKeepsEmbeddedNUL)
+}
+
+func checkProcessOutputSummaryKeepsEmbeddedNUL(t *testing.T, store *Store) {
 	record := struct {
 		domain.Meta
 		SessionID   string `json:"session_id"`
@@ -19,7 +18,7 @@ func TestProcessOutputSummaryKeepsEmbeddedNUL(t *testing.T) {
 		Output      string `json:"output"`
 		Error       string `json:"error"`
 	}{Meta: domain.Meta{ID: "execution"}, SessionID: "session", ExecutionID: "execution", Output: "\x00", Error: "error\x00detail"}
-	if err = store.Save(t.Context(), "process_outputs", &record.Meta, &record); err != nil {
+	if err := store.Save(t.Context(), "process_outputs", &record.Meta, &record); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := store.ProcessOutputSummaries(t.Context(), record.SessionID)
@@ -29,11 +28,10 @@ func TestProcessOutputSummaryKeepsEmbeddedNUL(t *testing.T) {
 }
 
 func TestPurgeSessionProcessesIncludesLegacyHandles(t *testing.T) {
-	store, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	RunStoreContract(t, checkPurgeSessionProcessesIncludesLegacyHandles)
+}
+
+func checkPurgeSessionProcessesIncludesLegacyHandles(t *testing.T, store *Store) {
 	for _, id := range []string{"removed", "kept"} {
 		legacy := struct {
 			domain.Meta

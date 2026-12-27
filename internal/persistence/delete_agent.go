@@ -9,7 +9,7 @@ import (
 
 // PurgeSessionDeliveries removes routes after Core and Recall have been erased.
 func (tx *Tx) PurgeSessionDeliveries(ctx context.Context, id string) error {
-	if _, err := tx.exec(ctx, "DELETE FROM auxiliary_usage WHERE session_id=?", id); err != nil {
+	if _, err := tx.exec(ctx, tx.store.queries.purgeSessionUsage, id); err != nil {
 		return err
 	}
 	if err := tx.DeleteMaintenance(ctx, "session_archive", id); err != nil {
@@ -21,7 +21,7 @@ func (tx *Tx) PurgeSessionDeliveries(ctx context.Context, id string) error {
 	if err := tx.purgeSessionOperations(ctx, id, "im_inbox_pause", "im_inbox_resume", "im_direct_handoff"); err != nil {
 		return err
 	}
-	_, err := tx.exec(ctx, "DELETE FROM deliveries WHERE session_id=?", id)
+	_, err := tx.exec(ctx, tx.store.queries.purgeSessionDeliveries, id)
 	return err
 }
 
@@ -29,7 +29,7 @@ func (tx *Tx) PurgeSessionDeliveries(ctx context.Context, id string) error {
 // accounts previously deleted from the current configuration. Ownership is
 // collected before deleting records so retained receipts cannot become orphans.
 func (tx *Tx) PurgeAgentData(ctx context.Context, agentID string) error {
-	if _, err := tx.exec(ctx, "DELETE FROM auxiliary_usage WHERE agent_id=?", agentID); err != nil {
+	if _, err := tx.exec(ctx, tx.store.queries.purgeAgentUsage, agentID); err != nil {
 		return err
 	}
 	type document struct {
@@ -37,17 +37,9 @@ func (tx *Tx) PurgeAgentData(ctx context.Context, agentID string) error {
 		agent, connection, conversation, binding string
 		credentials                              []string
 	}
-	// Keep large message and prompt fields inside SQLite. Credential names
+	// Keep large message and prompt fields inside the database. Credential names
 	// include provider-specific *_credential_id fields on retained revisions.
-	const projection = `SELECT kind,id,
-		CASE json_type(data,'$.agent_id') WHEN 'text' THEN json_extract(data,'$.agent_id') ELSE '' END,
-		CASE json_type(data,'$.connection_id') WHEN 'text' THEN json_extract(data,'$.connection_id') ELSE '' END,
-		CASE json_type(data,'$.conversation_id') WHEN 'text' THEN json_extract(data,'$.conversation_id') ELSE '' END,
-		CASE json_type(data,'$.binding_id') WHEN 'text' THEN json_extract(data,'$.binding_id') ELSE '' END,
-		(SELECT json_group_array(atom) FROM json_each(data)
-			WHERE type='text' AND (key='credential_id' OR substr(key,-14)='_credential_id'))
-		FROM `
-	rows, err := tx.tx.QueryContext(ctx, projection+"documents UNION ALL "+projection+"versions")
+	rows, err := tx.tx.QueryContext(ctx, tx.store.queries.agentOwnership)
 	if err != nil {
 		return err
 	}
@@ -109,10 +101,10 @@ func (tx *Tx) PurgeAgentData(ctx context.Context, agentID string) error {
 		}
 	}
 	for id := range connections {
-		if _, err = tx.exec(ctx, "DELETE FROM deliveries WHERE event_id IN (SELECT id FROM observations WHERE connection_id=?)", id); err != nil {
+		if _, err = tx.exec(ctx, tx.store.queries.purgeConnectionDeliveries, id); err != nil {
 			return err
 		}
-		if _, err = tx.exec(ctx, "DELETE FROM observations WHERE connection_id=?", id); err != nil {
+		if _, err = tx.exec(ctx, tx.store.queries.purgeObservations, id); err != nil {
 			return err
 		}
 	}
@@ -124,8 +116,8 @@ func (tx *Tx) PurgeAgentData(ctx context.Context, agentID string) error {
 		if d.kind == "outbox" {
 			outboxIDs = append(outboxIDs, d.id)
 		}
-		for _, table := range []string{"documents", "versions"} {
-			if _, err = tx.exec(ctx, "DELETE FROM "+table+" WHERE kind=? AND id=?", d.kind, d.id); err != nil {
+		for _, query := range tx.store.queries.purgeRecords {
+			if _, err = tx.exec(ctx, query, d.kind, d.id); err != nil {
 				return err
 			}
 		}
@@ -136,7 +128,7 @@ func (tx *Tx) PurgeAgentData(ctx context.Context, agentID string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.exec(ctx, "DELETE FROM outbox_keys WHERE outbox_id IN (SELECT value FROM json_each(?))", string(ids)); err != nil {
+		if _, err := tx.exec(ctx, tx.store.queries.purgeOutboxKeys, string(ids)); err != nil {
 			return err
 		}
 	}
@@ -147,7 +139,7 @@ func (tx *Tx) PurgeAgentData(ctx context.Context, agentID string) error {
 			}
 		}
 	}
-	_, err = tx.exec(ctx, "DELETE FROM operations WHERE json_extract(data,'$.agent_id')=?", agentID)
+	_, err = tx.exec(ctx, tx.store.queries.purgeAgentOperations, agentID)
 	return err
 }
 
@@ -175,7 +167,7 @@ func (tx *Tx) PurgeUnownedWeixinWire(ctx context.Context, id string) error {
 	if err := tx.Get(ctx, "weixin_wire", id, &current); err != nil {
 		return err
 	}
-	rows, err := tx.tx.QueryContext(ctx, "SELECT data FROM documents WHERE kind='weixin_wire' AND id=? UNION SELECT data FROM versions WHERE kind='weixin_wire' AND id=?", id, id)
+	rows, err := tx.tx.QueryContext(ctx, tx.store.queries.weixinWire, id, id)
 	if err != nil {
 		return err
 	}
@@ -211,7 +203,7 @@ func (tx *Tx) PurgeUnownedWeixinWire(ctx context.Context, id string) error {
 	}
 	for credential := range credentials {
 		var references int
-		if err = tx.tx.QueryRowContext(ctx, "SELECT count(*) FROM (SELECT data FROM documents UNION ALL SELECT data FROM versions) WHERE json_extract(data,'$.credential_id')=? OR json_extract(data,'$.headers_credential_id')=?", credential, credential).Scan(&references); err != nil {
+		if err = tx.tx.QueryRowContext(ctx, tx.store.queries.weixinReferences, credential, credential).Scan(&references); err != nil {
 			return err
 		}
 		if references == 0 {
