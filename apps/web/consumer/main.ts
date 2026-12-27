@@ -6,7 +6,7 @@ import '@astral/web/style.css'
 import Shell from './Shell.vue'
 
 const features: Record<string, AstralOptions['features']> = {
-  red: { wakeEndpoints: false, acpTokens: false },
+  red: { wakeEndpoints: false, acpTokens: false, selectComputer: false, inlineFileImages: false },
   blue: { schedules: false, wakeEndpoints: false, computers: false, diagnostics: false, channels: false, search: false, botTokens: false, acpTokens: false },
   green: { schedules: false, files: false },
 }

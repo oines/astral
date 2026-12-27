@@ -19,8 +19,9 @@ createAstralApp().mount('#app')
 
 - 用 `createAstralApp({ root, router, paths })` 组装应用，或者在自己的 Vue 实例挂载前调用一次 `installAstral(app, options)`。安装函数创建独立的 Pinia、查询缓存和 i18n，安装指定的路由器。宿主传入的路由器由宿主管理。
 - `paths` 指定首页、会话、定时任务与设置路径。自定义路由可直接挂载 `ChatPage`，默认读取 `:id`，也可传入 `session-id`。`SettingsPage` 读取 `:section`。页面分别提供 `sidebar` 和 `navigation` 插槽。电脑管理面板可由 `computers` 组件替换。
-- 通过 `features` 选择内置视图和自动请求。各项默认开启。比如 `features: { wakeEndpoints: false }` 保留定时任务，关闭事件唤醒的入口和订阅。再关闭 `schedules` 会隐藏整个计划页。关闭 `computers` 会停止刷新电脑列表，隐藏电脑选择和管理，并跳过需要选择电脑的默认引导。自定义 `onboarding` 仍有效。
-- `files` 默认跟随 `computers`，也可以单独设置。关闭后无法通过内置界面上传或预览电脑文件，聊天记录中的历史图片仍可查看。Bot 设置可分别关闭 `channels`、`search`、`botTokens` 和 `acpTokens`。
+- 通过 `features` 选择内置视图和自动请求。各项默认开启。比如 `features: { wakeEndpoints: false }` 保留定时任务，关闭事件唤醒的入口和订阅。再关闭 `schedules` 会隐藏整个计划页。Bot 设置可分别关闭 `channels`、`search`、`botTokens` 和 `acpTokens`。
+- `selectComputer` 与 `files` 默认跟随 `computers`，可单独设置。关闭 `selectComputer` 后，聊天使用服务端选定的电脑，仍能上传附件。关闭 `computers` 会隐藏电脑管理并跳过默认引导，自定义 `onboarding` 仍有效。仅保留聊天中的电脑选择时，使用 `features: { computers: false, selectComputer: true }`，服务端要开放 `Routes.Computers` 和 `Routes.SelectComputer`。两个选项都关闭时停止刷新电脑列表。
+- 关闭 `files` 会停用电脑文件上传、浏览与预览，聊天记录中已保存的历史图片仍可查看。要保留文件功能但避免打开聊天就从电脑读取图片，使用 `features: { inlineFileImages: false }`，用户点击预览时再读取原图。
 - 服务端未开启 `Routes.Diagnostics` 时，传入 `features: { diagnostics: false }` 隐藏会话菜单和归档页面中的导出入口。这些选项只控制前端，宿主仍需在服务端选择开放的接口并校验权限。
 - 已完成外部认证时传入 `identity: { user, workspace }`，并用 `onUnauthorized` 或 `AstralRoot` 的 `signed-out` 插槽处理会话失效。身份标识只用于区分前端状态。服务端应独立识别请求身份、授权工作区和开放的操作。
 - `onboarding(bootstrap)` 返回 true 时展示 `AstralRoot` 的 `onboarding` 插槽。`BotForm` 仅提交表单数据，宿主处理 `submit` 和 `cancel`。复用设置页时可提供 `createBot(input)` 与 `deleteBot(bot)`，由宿主决定怎样提交，未替换的操作沿用官方接口。

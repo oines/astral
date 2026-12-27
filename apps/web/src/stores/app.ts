@@ -41,7 +41,7 @@ export const useAppStore = defineStore('app', () => {
   const selectingModelIDs = ref(new Set<string>())
   const query = useQuery({ ...bootstrapQuery(sdk), enabled: () => authorized.value, staleTime: 15_000 })
   const sessionQuery = useQuery({ ...listSessionsQuery(sdk), enabled: () => authorized.value, staleTime: 5000 })
-  const computerQuery = features.computers ? useQuery({ ...listComputersQuery(sdk), enabled: () => authorized.value, staleTime: 5000 }) : undefined
+  const computerQuery = features.computers || features.selectComputer ? useQuery({ ...listComputersQuery(sdk), enabled: () => authorized.value, staleTime: 5000 }) : undefined
   const cache = useQueryCache()
   const data = computed(() => query.data.value)
   const timezone = computed(() => data.value?.timezone.name || 'UTC')

@@ -8,6 +8,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import type { ModelSelection } from '../lib/model-reasoning'
 import type { SessionView } from '../lib/types'
 import type { QuoteTarget } from '../lib/file-quote'
+import { hostKey, resolveHost } from '../host'
 import Composer from './Composer.vue'
 
 const fixture = vi.hoisted(() => ({
@@ -407,6 +408,33 @@ describe('Composer Computer management entry', () => {
     fixture.app.agents = [{ id: 'other-bot', name: 'Other Bot', allowed_computers: [] }, { id: agentID, name: 'Current Bot', allowed_computers: allowed }]
     fixture.app.computers = [{ id: 'computer-1', name: 'Current Computer', online: true, revoked: false }]
   }
+
+  it('keeps an embedded session on the server-selected Computer when switching is disabled', async () => {
+    computersFor('agent')
+    fixture.app.models = [{ id: 'model', available: true }]
+    const home = { ...view(false), id: '', status: 'idle', profile_id: 'model', model_available: true, computer_id: 'computer-1' }
+    fixture.createSession.mockResolvedValueOnce({ data: { ...home, id: 'created', computer_id: 'assigned' } })
+    const app = createSSRApp(Composer, { live: true, view: home })
+    app.provide(hostKey, resolveHost({ features: { selectComputer: false } }))
+    const html = await renderToString(app)
+    expect(html).not.toContain('computer-picker')
+    expect(html).toContain('type="file"')
+    fixture.handlers!.composerText = 'Use the assigned computer'
+    await fixture.send!()
+    expect(fixture.selectComputer).not.toHaveBeenCalled()
+    expect(fixture.submitInput).toHaveBeenCalledWith({ path: { id: 'created' }, body: expect.anything() })
+  })
+
+  it('allows Computer selection without enrollment or management', async () => {
+    computersFor('agent')
+    const app = createSSRApp(Composer, { live: true, view: view(false) })
+    app.provide(hostKey, resolveHost({ features: { computers: false, selectComputer: true } }))
+    const html = await renderToString(app)
+    expect(computerMenuButtons()).toHaveLength(1)
+    expect(html).not.toContain('temporaryComputer.action')
+    expect(html).not.toContain('manageComputers')
+    expect(html).not.toContain('type="file"')
+  })
 
   it.each(['running', 'stopping', 'compacting'])('keeps management reachable during %s while only Computer switching is disabled', async status => {
     computersFor('current-bot')

@@ -9,12 +9,13 @@ export interface HostIdentity {
 }
 
 const defaults = {
-  schedules: true, wakeEndpoints: true, computers: true, files: true, diagnostics: true,
+  schedules: true, wakeEndpoints: true, computers: true, selectComputer: true,
+  files: true, inlineFileImages: true, diagnostics: true,
   channels: true, search: true, botTokens: true, acpTokens: true,
 }
 
 export interface AstralHost {
-  /** Built-in views and their subscriptions. Files follow computers unless explicitly set. */
+  /** Built-in views and their subscriptions. Files and session selection follow computers unless explicitly set. */
   features?: Partial<typeof defaults>
   identity?: HostIdentity
   onUnauthorized?: () => void
@@ -27,6 +28,7 @@ export interface AstralHost {
 
 export function resolveHost(host: AstralHost) {
   const features = { ...defaults, ...host.features }
+  features.selectComputer = host.features?.selectComputer ?? features.computers
   features.files = host.features?.files ?? features.computers
   return { ...host, features }
 }

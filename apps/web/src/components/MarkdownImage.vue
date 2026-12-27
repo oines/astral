@@ -4,6 +4,7 @@ import { useAstralConnection } from '../connection'
 import { computed, inject } from 'vue'
 import { ImageNode, type ImageNodeProps } from 'markstream-vue'
 import { useI18n } from 'vue-i18n'
+import { File } from '@astral/icons'
 import { markdownSource } from '../lib/markdown'
 import { quoteTarget } from '../lib/file-quote'
 import { replyImage } from '../lib/reply-image'
@@ -25,7 +26,7 @@ function imageURL() {
   if (src.startsWith('astral-file:')) return reference.value?.src ?? ''
   // Raw relative/same-origin API URLs in untrusted Markdown must not initiate
   // authenticated file reads. Uploaded attachments render outside Markdown.
-  if (!source?.value.assistantReply) {
+  if (!source?.value.assistantReply || !features.files || !features.inlineFileImages) {
     const base = typeof window === 'undefined' ? 'http://localhost' : window.location.href
     try {
       const url = new URL(src, base)
@@ -52,6 +53,14 @@ function open(event: Event) {
 </script>
 <template>
   <span v-if="!node.src">{{ node.alt }}</span>
+  <button
+    v-else-if="reference && !features.inlineFileImages"
+    type="button"
+    class="file-chip"
+    @click="open"
+  >
+    <File /><span>{{ node.alt || t('imagePreviewTitle') }}</span>
+  </button>
   <span
     v-else
     @click.capture="open"

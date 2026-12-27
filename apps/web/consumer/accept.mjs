@@ -60,6 +60,12 @@ function fixture() {
       return
     }
     reads.push(pathname)
+    if (path.endsWith('/files/directory')) unexpected.push(pathname)
+    if (path.startsWith('/api/v1/files/')) {
+      if (workspace !== 'red') unexpected.push(pathname)
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>')
+      return
+    }
     if (workspace === 'blue' && /^\/api\/v1\/(schedules|wake-endpoints|computers|files|connections|search-providers|agents\/bot\/.*-tokens)(\/|$)/.test(path)) unexpected.push(pathname)
     if (workspace === 'red' && (path.startsWith('/api/v1/wake-endpoints') || path.endsWith('/acp-tokens'))) unexpected.push(pathname)
     if (workspace === 'green' && path.startsWith('/api/v1/schedules')) unexpected.push(pathname)
@@ -84,9 +90,13 @@ function fixture() {
     if (path === '/api/v1/schedules/events') return stream('schedules', [])
     if (path === '/api/v1/wake-endpoints/events') return stream('wake-endpoints', [])
     if (path === '/api/v1/sessions/shared/events') {
+      const examples = workspace === 'official' ? '' : [
+        '', '', '![Report](astral-file://pc/report)', '',
+        '```jsx live', '<Image src="astral-file://pc/chart" alt="Chart" />', '```',
+      ].join('\n')
       const entry = {
         id: 'entry', session_id: view.id, kind: 'message', sequence: 1, time: view.created_at,
-        message: { role: 'assistant', content: [{ type: 'text', text: workspace + ' transcript' }] },
+        message: { role: 'assistant', content: [{ type: 'text', text: workspace + ' transcript' + examples }] },
       }
       return stream('snapshot', {
         epoch: 'test', view, history: { entries: [entry] }, trace: { entries: [] },
@@ -130,9 +140,21 @@ export async function verifyBrowser(cwd) {
     stale.write('event: resync\ndata: {"reason":"overflow"}\n\n')
     await waitFor(() => host.streams.has(red) && host.streams.get(red) !== stale)
     const composer = page.locator('.composer textarea').first()
+    assert.equal(await page.locator('.computer-picker').count(), 0)
+    await page.locator('.composer input[type=file]').waitFor({ state: 'attached' })
+    await page.getByRole('button', { name: 'Chart' }).first().waitFor()
+    const report = page.getByRole('button', { name: 'Report', exact: true }).first()
+    await report.waitFor()
+    assert.equal(host.reads.some(path => path.includes('/files/')), false)
+    await report.click()
+    await waitFor(() => host.reads.includes('/workspace/red/api/v1/files/report/content'))
+    await page.keyboard.press('Escape')
     await composer.fill('private draft')
     await page.selectOption('#workspace', 'blue')
     await page.getByText('blue transcript', { exact: true }).first().waitFor()
+    const chart = page.getByRole('button', { name: 'Chart', exact: true }).first()
+    await chart.waitFor()
+    assert.ok(await chart.isDisabled())
     assert.equal(await page.getByText('red transcript', { exact: true }).count(), 0)
     assert.equal(await composer.inputValue(), '')
     assert.ok(host.streams.has('/workspace/blue/api/v1/sessions/shared/events'))

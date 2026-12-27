@@ -51,6 +51,7 @@ const textarea = ref<HTMLTextAreaElement>()
 const mode = ref(app.data?.preferences.running_input || 'follow_up')
 type Pending = SessionView['pending'][number]
 function fileName(file: FileRef) { return file.display_name.trim() || filePathName(file.path).trim() || t('workspaceFile') }
+function inlineImage(file: FileRef) { return features.files && features.inlineFileImages && file.media_type.startsWith('image/') }
 const pendingRows = computed(() => view.value.pending?.map(pending => {
   const { display_text, files } = pending.metadata
   const label = display_text.trim() || files?.map(fileName).join(locale.value === 'zh' ? '、' : ', ')
@@ -184,7 +185,7 @@ async function ensureSession() {
     draft.session = created
   }
   const session = draft.session
-  if (features.computers && desired.computer_id && desired.computer_id !== session.computer_id) {
+  if (features.selectComputer && desired.computer_id && desired.computer_id !== session.computer_id) {
     await request(selectComputer({ ...sdk, path: { id: session.id }, body: { computer_id: desired.computer_id } }))
     session.computer_id = desired.computer_id
   }
@@ -535,10 +536,10 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
               v-for="(file, i) in attachments"
               :key="file.id"
               class="attachment-chip"
-              :class="{ 'attachment-image': file.media_type.startsWith('image/') }"
+              :class="{ 'attachment-image': inlineImage(file) }"
             >
               <button
-                v-if="features.files && file.media_type.startsWith('image/')"
+                v-if="inlineImage(file)"
                 type="button"
                 class="attachment-preview-image"
                 :aria-label="t('previewImage', { name: fileName(file) })"
@@ -694,7 +695,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
         <div class="composer-environment">
           <div class="composer-environment-left">
             <Popover
-              v-if="features.computers"
+              v-if="features.selectComputer && (features.computers || computers.length)"
               side="top"
               :label="t('computer')"
             >
@@ -746,7 +747,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                     <Check v-if="view.computer_id === c.id" />
                   </button>
                   <button
-                    v-if="c.temporary && !view.archived"
+                    v-if="features.computers && c.temporary && !view.archived"
                     type="button"
                     class="computer-menu-disconnect"
                     :disabled="disconnectingID === c.id"
@@ -755,9 +756,12 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                     {{ t('temporaryComputer.disconnect') }}
                   </button>
                 </div>
-                <hr class="separator">
+                <hr
+                  v-if="features.computers"
+                  class="separator"
+                >
                 <button
-                  v-if="isRootSession && !view.archived"
+                  v-if="features.computers && isRootSession && !view.archived"
                   type="button"
                   class="menu-item"
                   @click="temporaryDialogOpen = true; close()"
@@ -765,6 +769,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                   <Terminal />{{ t('temporaryComputer.action') }}
                 </button>
                 <RouterLink
+                  v-if="features.computers"
                   class="menu-item"
                   :to="{ path: nav.settings('agents'), query: { agent: view.agent_id, tab: 'computers' } }"
                   @click="close()"
