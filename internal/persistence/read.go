@@ -16,7 +16,7 @@ func (s *Store) scan(ctx context.Context, tx *sql.Tx, query string, args []any, 
 	if s.postgres == nil {
 		return s.readDB.QueryRowContext(ctx, query, args...).Scan(dest...)
 	}
-	return s.postgresRead(ctx, query, args, func(b pgx.BatchResults) error {
+	return s.postgresBatch(ctx, setNamespace, query, args, func(b pgx.BatchResults) error {
 		return b.QueryRow().Scan(dest...)
 	})
 }
@@ -27,7 +27,7 @@ type scanner interface {
 
 func (s *Store) each(ctx context.Context, tx *sql.Tx, query string, args []any, visit func(scanner) error) error {
 	if tx == nil && s.postgres != nil {
-		return s.postgresRead(ctx, query, args, func(b pgx.BatchResults) error {
+		return s.postgresBatch(ctx, setNamespace, query, args, func(b pgx.BatchResults) error {
 			rows, err := b.Query()
 			if err != nil {
 				return err

@@ -18,12 +18,14 @@ import (
 const legacyHostPromptHeading = "Use spawn_agent proactively for long-running work, independent investigations and work that can proceed in parallel."
 const sessionIdentityHeading = "Current Astral Session identity:"
 const identityInstruction = `Use the latest Host message headed "` + sessionIdentityHeading + `" for your role, session ID and API targets, even when the shared system prompt names the root session.`
-const sendMessageClause = " or call send_message"
-const hostPromptHeading = identityInstruction + " Only the root may spawn subagents" + sendMessageClause + ". Use agent_control only for your own direct children."
+const delegationHeading = identityInstruction + " Only the root may spawn subagents"
+const controlInstruction = ". Use agent_control only for your own direct children."
+const hostPromptHeading = delegationHeading + " or call send_message" + controlInstruction
 
-const coordinationInstructions = hostPromptHeading + `
+const progressInstructions = `
 Subagent progress reports reach the parent without waking it. A natural run end or failure reactivates an idle parent. Check the report for the actual outcome.
 `
+const coordinationInstructions = hostPromptHeading + progressInstructions
 
 const environmentInstructions = `Use the latest "` + environmentSnapshotHeading + `" and subsequent updates. Each update replaces only the fields it names. Environment and <current_time> messages are informational. Use event timestamps and the configured timezone. <current_time> records the time of the Host update.`
 const computerBasics = environmentInstructions + `
@@ -41,14 +43,16 @@ const selectedEnvironmentInstructions = `Use current_computer.instructions only 
 
 const commonSystemPrompt = coordinationInstructions + computerInstructions
 
+const webReplyInstructions = "\nThe root replies directly on Astral Web."
 const webFileInstructions = " Share reviewable drafts as file or image links while work continues. Keep versions separate for comparison."
-const webSystemPrompt = commonSystemPrompt + "\nThe root replies directly on Astral Web." + webFileInstructions
+const webSystemPrompt = commonSystemPrompt + webReplyInstructions + webFileInstructions
 
 const imPromptHeading = "For a user-facing root Session bound to an IM chat,"
 
-const imSystemPrompt = commonSystemPrompt + "\n" + imPromptHeading + ` text you output directly is shown only on the web page; the user in the IM chat cannot see it. Use send_message to send replies to that chat. The system supplies the bound destination. Messages identify their source and author. IM observations are passive context; an IM trigger asks you to handle the referenced message. Finishing without send_message sends nothing to the IM chat.
+const imReplyInstructions = "\n" + imPromptHeading + ` text you output directly is shown only on the web page; the user in the IM chat cannot see it. Use send_message to send replies to that chat. The system supplies the bound destination. Messages identify their source and author. IM observations are passive context; an IM trigger asks you to handle the referenced message. Finishing without send_message sends nothing to the IM chat.
 Each IM observation's conversation-id identifies its historical source; the current binding does not change the source of earlier observations.
 ` + messages.ChatMetadataNotice + "\n" + messages.ReactionContextNotice
+const imSystemPrompt = commonSystemPrompt + imReplyInstructions
 
 const personaSeparator = "\n\n"
 const identityHeading = "Current Astral identity:\n"
@@ -128,11 +132,10 @@ func (r *runtime) currentSystemPrompt(ctx context.Context, hostPrompt string) (s
 		if connection.AgentID != r.agentID {
 			return "", domain.Forbidden("chat account belongs to another Bot")
 		}
-		hostPrompt = imSystemPrompt + personaSeparator + messages.ChatContext(connection, conversation)
+		hostPrompt = r.activeInstructions(true) + personaSeparator + messages.ChatContext(connection, conversation)
 	} else {
-		hostPrompt = webSystemPrompt
+		hostPrompt = r.activeInstructions(false)
 	}
-	hostPrompt = r.activeInstructions(hostPrompt)
 	hostPrompt += personaSeparator + identityHeading + string(encode(identity))
 	if resolve := r.application.Instructions; resolve != nil {
 		instructions, err := resolve(ctx)
@@ -148,20 +151,36 @@ func (r *runtime) currentSystemPrompt(ctx context.Context, hostPrompt string) (s
 
 // Keep the identity marker even for a child with no delegation tools.
 // Core's frozen prompt is also used to distinguish main calls from summaries.
-func (r *runtime) activeInstructions(prompt string) string {
-	if !r.usesComputers() || r.application.OmitComputerInstructions {
-		prompt = strings.TrimSuffix(prompt, webFileInstructions)
-		prompt = strings.Replace(prompt, computerInstructions, environmentInstructions, 1)
-	} else if r.service.options.DescribeComputer != nil {
-		prompt = strings.Replace(prompt, defaultDiscoveryInstructions, selectedEnvironmentInstructions, 1)
+func (r *runtime) activeInstructions(im bool) string {
+	// Keep the full standalone variants as constants on the request path.
+	computer := r.usesComputers() && !r.application.OmitComputerInstructions
+	delegation := r.usesSubagents()
+	channels := r.service.options.Services.Channels
+	if computer && r.service.options.DescribeComputer == nil && delegation && channels {
+		if im {
+			return imSystemPrompt
+		}
+		return webSystemPrompt
 	}
-	if !r.usesSubagents() {
-		return identityInstruction + "\n" + strings.TrimPrefix(prompt, coordinationInstructions)
+	coordination := identityInstruction + "\n"
+	if delegation {
+		coordination = coordinationInstructions
+		if !channels {
+			coordination = delegationHeading + controlInstruction + progressInstructions
+		}
 	}
-	if !r.service.options.Services.Channels {
-		prompt = strings.Replace(prompt, sendMessageClause, "", 1)
+	environment, reply := environmentInstructions, webReplyInstructions
+	if computer {
+		environment = computerInstructions
+		if r.service.options.DescribeComputer != nil {
+			environment = computerBasics + selectedEnvironmentInstructions + computerAPIInstructions
+		}
+		reply = webReplyInstructions + webFileInstructions
 	}
-	return prompt
+	if im {
+		reply = imReplyInstructions
+	}
+	return coordination + environment + reply
 }
 
 func (r *runtime) prefixSourceID() string {

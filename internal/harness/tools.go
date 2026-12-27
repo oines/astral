@@ -52,7 +52,8 @@ func (r *runtime) hostTools() []core.Tool {
 					return core.ToolExecution{}, notExecuted("invalid_computer", err)
 				}
 				r.mu.Lock()
-				b, err := r.selectComputer(ctx, args.ComputerID, args.CWD)
+				// The tool result includes the real AgentHome, Shell and API URL.
+				b, err := r.selectComputer(ctx, args.ComputerID, args.CWD, true)
 				r.mu.Unlock()
 				if err != nil {
 					return core.ToolExecution{}, notExecuted("computer_selection", err)

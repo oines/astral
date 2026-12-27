@@ -3347,7 +3347,12 @@ export type UnbindConversationResponse = UnbindConversationResponses[keyof Unbin
 export type BootstrapData = {
     body?: never;
     path?: never;
-    query?: never;
+    query?: {
+        /**
+         * Return empty session and computer directories when the client loads them separately.
+         */
+        compact?: boolean;
+    };
     url: '/api/v1/bootstrap';
 };
 

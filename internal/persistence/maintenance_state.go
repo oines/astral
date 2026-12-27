@@ -31,6 +31,9 @@ func (s *Store) saveMaintenance(ctx context.Context, writer interface {
 	return err
 }
 func (s *Store) Maintenance(ctx context.Context, kind, id string, target any) error {
+	if s.postgres != nil && hotMaintenance(kind) {
+		return s.hotDocument(ctx, documentKey{ChangeKey: ChangeKey{Kind: kind, ID: id}}, target)
+	}
 	return s.maintenance(ctx, nil, kind, id, target)
 }
 
@@ -73,7 +76,8 @@ func (tx *Tx) DeleteMaintenance(ctx context.Context, kind, id string) error {
 }
 
 func (s *Store) DeleteMaintenance(ctx context.Context, kind, id string) error {
-	return s.Update(ctx, func(tx *Tx) error { return tx.DeleteMaintenance(ctx, kind, id) })
+	_, err := s.execKey(ctx, ChangeKey{Kind: kind, ID: id}, s.queries.deleteMaintenance, kind, kind+":"+id)
+	return err
 }
 
 func (tx *Tx) purgeSessionOperations(ctx context.Context, id string, kinds ...string) error {

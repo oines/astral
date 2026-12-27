@@ -13,18 +13,15 @@ import (
 	"github.com/oines/astral/internal/transport"
 )
 
-func (a *API) RegisterFiles() {
+func (a *API) RegisterAttachments() {
 	a.stream("/files/{id}/content", "fileContent", "application/octet-stream", a.fileContent, sessionQueryID)
 	const attachmentPath = "/sessions/{id}/attachments"
-	upload := httpcontract.Operation{Method: "POST", Path: "/api/v1" + attachmentPath, ID: "uploadAttachment", Tag: "Files", Auth: true, Response: reflect.TypeFor[UploadedAttachment](),
+	upload := httpcontract.Operation{Method: "POST", Path: "/api/v1" + attachmentPath, ID: "uploadAttachment", BinaryInput: true, Tag: "Files", Auth: true, Response: reflect.TypeFor[UploadedAttachment](),
 		Query: []httpcontract.Parameter{{Name: "name", Required: true}, {Name: "computer_id"}}}
 	a.Contract.Describe(upload)
 	a.mux.HandleFunc("POST "+upload.Path, a.upload)
-	a.Contract.Describe(a.botRawRoute(upload, a.upload, sessionPathID))
-	for _, path := range []string{upload.Path, BotAPIPrefix + attachmentPath} {
-		a.Contract.Paths[path].(map[string]any)["post"].(map[string]any)["requestBody"] = map[string]any{
-			"required": true, "content": map[string]any{"application/octet-stream": map[string]any{"schema": map[string]any{"type": "string", "format": "binary"}}},
-		}
+	if a.botMux != nil {
+		a.Contract.Describe(a.botRawRoute(upload, a.upload, sessionPathID))
 	}
 
 	sessionParameter := httpcontract.Parameter{Name: "session_id", Required: true, Description: "Session whose Bot owns or is allowed to access this file."}
@@ -47,7 +44,10 @@ func (a *API) RegisterFiles() {
 		// Computer or require that a historical Computer is still available.
 		return ref, nil
 	}, sessionParameter)
+}
 
+func (a *API) RegisterFiles() {
+	sessionParameter := httpcontract.Parameter{Name: "session_id", Required: true, Description: "Session whose Bot owns or is allowed to access this file."}
 	sharedBotRoute[httpcontract.Empty, computers.DirectoryPage](a, "GET", "/computers/{id}/files/directory", "listComputerDirectory", "Files", func(r *http.Request, _ httpcontract.Empty) (computers.DirectoryPage, error) {
 		session, err := a.fileBrowserSession(r, r.URL.Query().Get("session_id"))
 		if err != nil {
@@ -88,7 +88,9 @@ func (a *API) RegisterFiles() {
 	}
 	a.Contract.DescribeContent(op)
 	a.mux.HandleFunc("GET "+content, a.computerFileContent)
-	a.Contract.DescribeContent(a.botRawRoute(op, a.computerFileContent, sessionPathID))
+	if a.botMux != nil {
+		a.Contract.DescribeContent(a.botRawRoute(op, a.computerFileContent, sessionPathID))
+	}
 }
 
 func (a *API) fileBrowserSession(r *http.Request, id string) (domain.Session, error) {

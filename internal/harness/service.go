@@ -28,6 +28,7 @@ import (
 )
 
 type Options struct {
+	Lifetime         context.Context
 	Services         schema.Services
 	ConfigureSession schema.ConfigureSession
 	DescribeComputer schema.DescribeComputer
@@ -67,11 +68,13 @@ type Service struct {
 	closed                  bool
 	changes                 chan string
 	sessionChanges          sessionChangeSignal
+	directoryRevision       atomic.Uint64
 	workers                 sync.WaitGroup
 	reaperDone              chan struct{}
 	treeLocks               keylock.Locks
 	modelPriorityRuns       keylock.Locks
 	subagentWake            chan struct{}
+	subagentIdle            chan chan bool
 	subagentWakeMu          sync.Mutex
 	subagentDirty           map[string]struct{}
 	subagentRescan          bool
@@ -104,7 +107,7 @@ type runtime struct {
 	lastActive               atomic.Int64
 	runtimeUsers             atomic.Int64
 	passiveInputs            map[*passiveAdmission]struct{}
-	compacting               int
+	compacting               atomic.Int32
 	activateAfterMaintenance atomic.Bool
 	preparingInputs          keylock.Locks
 	core                     atomic.Pointer[core.Session]
@@ -147,11 +150,15 @@ func New(store *persistence.Store, coreStore core.Store, models *modelbridge.Bri
 // Assemble wires services without starting workers. The rebuildable index has a
 // workspace-local directory even when history lives in PostgreSQL.
 func Assemble(store *persistence.Store, coreStore core.Store, models *modelbridge.Bridge, hub *computers.Hub, directory string, opts Options) *Service {
-	ctx, cancel := context.WithCancel(context.Background())
+	life := opts.Lifetime
+	if life == nil {
+		life = context.Background()
+	}
+	ctx, cancel := context.WithCancel(life)
 	s := &Service{options: opts, Store: store, CoreStore: coreStore, Models: models, Hub: hub,
 		Files: &filestream.Service{Store: store, Hub: hub}, Search: &search.Service{Store: store},
 		Recall:    recall.New(store, coreStore, directory),
-		RuntimeID: domain.ID("server"), wakeStartedAt: time.Now(), ctx: ctx, cancel: cancel, runtimes: map[string]*runtime{}, changes: make(chan string, 256), subagentWake: make(chan struct{}, 1),
+		RuntimeID: domain.ID("server"), wakeStartedAt: time.Now(), ctx: ctx, cancel: cancel, runtimes: map[string]*runtime{}, changes: make(chan string, 256), subagentWake: make(chan struct{}, 1), subagentIdle: make(chan chan bool),
 		modelFallbackProbes:  map[string]*modelFallbackProbe{},
 		modelFallbackUpdates: map[string]modelFallbackScheduleUpdate{}, modelFallbackWake: make(chan struct{}, 1)}
 	s.Timezone = timezone.New(store)
@@ -164,6 +171,7 @@ func Assemble(store *persistence.Store, coreStore core.Store, models *modelbridg
 			s.WakeEndpoints.SetComputerURLResolver(hub.ComputerEventURL)
 		}
 	}
+	s.configureDelivery()
 	if hub != nil {
 		hub.AcquireComputer = opts.AcquireComputer
 		hub.OnTemporaryConnected = s.handleTemporaryComputerConnected
@@ -185,7 +193,12 @@ func (s *Service) StartWorkers() {
 	}
 }
 func (s *Service) Changes() <-chan string { return s.changes }
+
+// DirectoryRevision covers transient status as well as durable Core commits.
+func (s *Service) DirectoryRevision() uint64 { return s.directoryRevision.Load() }
+
 func (s *Service) notify(id string) {
+	s.directoryRevision.Add(1)
 	s.sessionChanges.notify(id)
 	// Host operations notify after Core releases its Run/maintenance state.
 	// Store commit notifications alone can precede that final idle boundary.
@@ -309,15 +322,11 @@ func (r *runtime) initialize(ctx context.Context) (err error) {
 	if agent.Deletion {
 		return domain.Missing("Bot", agent.ID)
 	}
-	if configure := s.options.ConfigureSession; configure != nil {
-		r.application, err = configure(ctx, schema.SessionScope{BotID: agent.ID, SessionID: r.id, RootSessionID: r.prefixRootID})
+	if setup := r.creationSetup(ctx); setup != nil {
+		r.application, r.applicationTools = setup.config, setup.tools
+	} else if s.options.ConfigureSession != nil {
+		r.application, r.applicationTools, err = s.configureApplication(ctx, schema.SessionScope{BotID: agent.ID, SessionID: r.id, RootSessionID: r.prefixRootID})
 		if err != nil {
-			return err
-		}
-		if r.application.CollectContext != nil && r.application.CollectContextReadOnly != nil {
-			return domain.Invalid("configure only one context collector")
-		}
-		if r.applicationTools, err = r.resolveTools(ctx); err != nil {
 			return err
 		}
 	}
@@ -552,6 +561,13 @@ func (s *Service) createSession(ctx context.Context, agentID, title, id, source 
 		record.Title = "New session"
 		record.TitleSource = domain.TitleDefault
 	}
+	initCtx := ctx
+	if !reuse {
+		initCtx, err = s.prepareCreation(ctx, agent, record)
+		if err != nil {
+			return domain.Session{}, err
+		}
+	}
 	if err = s.Store.Update(ctx, func(tx *persistence.Tx) error {
 		if err := availableAgent(ctx, tx, agentID); err != nil {
 			return err
@@ -572,7 +588,7 @@ func (s *Service) createSession(ctx context.Context, agentID, title, id, source 
 	}); err != nil {
 		return record, err
 	}
-	err = s.InitializeSession(ctx, record.ID)
+	err = s.InitializeSession(initCtx, record.ID)
 	if err == nil {
 		err = s.Store.Get(ctx, "sessions", record.ID, &record)
 		s.notify(record.ID)

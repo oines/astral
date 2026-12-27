@@ -100,23 +100,29 @@ func newScaledPostgres(t *testing.T, dsn string) *scaledPostgres {
 		}
 	}()
 
+	if err = postgres.Initialize(t.Context(), pool); err != nil {
+		t.Fatal(err)
+	}
+	if err = persistence.MigratePostgres(t.Context(), pool); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx := context.Background()
+		if err := postgres.DeleteNamespace(ctx, pool, p.name); err != nil {
+			t.Error(err)
+		}
+		if err := persistence.DeletePostgresNamespace(ctx, pool, p.name); err != nil {
+			t.Error(err)
+		}
+	})
 	p.host, err = persistence.OpenPostgres(t.Context(), pool, p.name, make([]byte, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	drop := func(schema string) {
-		t.Cleanup(func() {
-			if _, err := p.observer.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	drop(p.host.PostgresSchema())
 	p.history, err = postgres.Open(t.Context(), pool, p.name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	drop(p.history.Schema())
 	return p
 }
 
@@ -126,12 +132,20 @@ func (p *scaledPostgres) snapshot(t *testing.T) map[string]any {
 	t.Helper()
 	ctx := t.Context()
 	var host, history, wal, count, refs, payload int64
-	err := p.observer.QueryRowContext(ctx, `SELECT
+	tx, err := p.observer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "SELECT set_config('astral.namespace_key',encode(sha256(convert_to($1::text,'UTF8')),'hex'),true)", p.name); err != nil {
+		t.Fatal(err)
+	}
+	err = tx.QueryRowContext(ctx, `SELECT
 		(SELECT SUM(pg_total_relation_size(oid))::bigint FROM pg_class WHERE relnamespace=to_regnamespace($1) AND relkind IN ('r','S')),
 		(SELECT SUM(pg_total_relation_size(oid))::bigint FROM pg_class WHERE relnamespace=to_regnamespace($2) AND relkind IN ('r','S')),
 		pg_wal_lsn_diff(pg_current_wal_insert_lsn(),'0/0')::bigint,
 		count(*),COALESCE(SUM(refs),0)::bigint,COALESCE(SUM(octet_length(data)),0)::bigint
-		FROM `+p.history.Schema()+".payloads", p.host.PostgresSchema(), p.history.Schema()).Scan(&host, &history, &wal, &count, &refs, &payload)
+		FROM astral_core.payloads WHERE namespace_key=sha256(convert_to($3::text,'UTF8'))`, "astral_host", "astral_core", p.name).Scan(&host, &history, &wal, &count, &refs, &payload)
 	if err != nil {
 		t.Fatal(err)
 	}

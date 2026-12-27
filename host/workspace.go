@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	"github.com/oines/astral-core/store/postgres"
 	"github.com/oines/astral-core/store/sqlite"
@@ -38,7 +39,8 @@ type AcquireComputer = schema.AcquireComputer
 
 type Config struct {
 	// Directory holds private local state. PostgreSQL workspaces use a
-	// namespace-specific child for identity, skills and rebuildable indexes.
+	// namespace-specific child for skills, the local lock and rebuildable indexes.
+	// Preserve skill snapshots on transfer. The pairing identity is in the vault.
 	Directory string
 	Version   string
 	Postgres  *Postgres
@@ -51,6 +53,12 @@ type Config struct {
 	// ModelClient is borrowed. The caller closes its idle connections.
 	ModelClient *http.Client
 	HTTP        HTTP
+	// ResumeFromIdle lets an intentional wake deliver a due schedule. Leave
+	// false after a crash or ordinary shutdown to retain missed-run semantics.
+	ResumeFromIdle bool
+	// Lifetime belongs to the owning host. Cancellation stops admission and
+	// drains the workspace. Wait for Close before transferring ownership.
+	Lifetime context.Context
 }
 
 // Postgres selects both native stores. Use a pgx/v5/stdlib pool, an immutable
@@ -61,22 +69,45 @@ type Postgres struct {
 	Key       []byte
 }
 
+// InitializePostgres installs both shared layouts before the application
+// accepts traffic. Use the deployment role here, and a DML-only pool in Open.
+// A failed deployment can safely retry both initializers.
+func InitializePostgres(ctx context.Context, pool *sql.DB) error {
+	if err := postgres.Initialize(ctx, pool); err != nil {
+		return err
+	}
+	return persistence.MigratePostgres(ctx, pool)
+}
+
 type Workspace struct {
-	runtime   workspace.Runtime
-	api       *httpapi.API
-	handler   http.Handler
-	lock      *os.File
-	life      context.Context
-	cancel    context.CancelFunc
-	mu        sync.Mutex
-	active    sync.WaitGroup
-	closeOnce sync.Once
-	closeErr  error
+	runtime    workspace.Runtime
+	api        *httpapi.API
+	handler    http.Handler
+	lock       *os.File
+	life       context.Context
+	cancel     context.CancelFunc
+	mu         sync.Mutex
+	active     sync.WaitGroup
+	inFlight   atomic.Int64
+	admissions uint64 // guarded by mu, detects requests that finish during an idle check
+	stopOwner  func() bool
+	closeOnce  sync.Once
+	closeErr   error
 }
 
 // Open prepares storage before accepting inputs or starting channel delivery.
 // ctx bounds initialization only. Call Close to shut down a successful Open.
 func Open(ctx context.Context, c Config) (_ *Workspace, err error) {
+	if c.Lifetime != nil {
+		if err := c.Lifetime.Err(); err != nil {
+			return nil, err
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(c.Lifetime, cancel)
+		defer stop()
+	}
 	if c.Directory == "" {
 		return nil, errors.New("workspace directory is required")
 	}
@@ -95,7 +126,11 @@ func Open(ctx context.Context, c Config) (_ *Workspace, err error) {
 	if err != nil {
 		return nil, err
 	}
-	w.life, w.cancel = context.WithCancel(context.Background())
+	life := c.Lifetime
+	if life == nil {
+		life = context.Background()
+	}
+	w.life, w.cancel = context.WithCancel(life)
 	var upgrade *datamigrate.Upgrade
 	defer func() {
 		if err != nil {
@@ -136,7 +171,7 @@ func Open(ctx context.Context, c Config) (_ *Workspace, err error) {
 	}
 	hash := sha256.Sum256(key)
 	opts := workspace.Options{Directory: dir, Version: c.Version, ModelClient: c.ModelClient, SessionPrefix: fmt.Sprintf("%x-", hash[:12]),
-		Harness: harness.Options{Services: c.Services, ConfigureSession: c.ConfigureSession,
+		Harness: harness.Options{Lifetime: w.life, Services: c.Services, ConfigureSession: c.ConfigureSession,
 			DescribeComputer: c.DescribeComputer, AcquireComputer: c.AcquireComputer}}
 	if err = rt.Prepare(ctx, opts); err != nil {
 		return nil, err
@@ -154,8 +189,16 @@ func Open(ctx context.Context, c Config) (_ *Workspace, err error) {
 			return nil, err
 		}
 	}
-	if err = rt.StartBackground(w.life); err != nil {
+	if err = rt.StartBackground(w.life, c.ResumeFromIdle); err != nil {
 		return nil, err
+	}
+	if err = w.life.Err(); err != nil {
+		return nil, err
+	}
+	if c.Lifetime != nil {
+		w.mu.Lock()
+		w.stopOwner = context.AfterFunc(c.Lifetime, func() { _ = w.Close() })
+		w.mu.Unlock()
 	}
 	return w, nil
 }
@@ -168,10 +211,12 @@ func (w *Workspace) enter(ctx context.Context) (context.Context, func(), error) 
 	if w.life.Err() != nil {
 		return nil, nil, errors.New("workspace closed")
 	}
+	w.admissions++
+	w.inFlight.Add(1)
 	w.active.Add(1)
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(w.life, cancel)
-	return ctx, func() { stop(); cancel(); w.active.Done() }, nil
+	return ctx, func() { stop(); cancel(); w.inFlight.Add(-1); w.active.Done() }, nil
 }
 
 // Close cancels outstanding requests and joins workers before releasing stores.
@@ -183,6 +228,9 @@ func (w *Workspace) Close() error {
 
 func (w *Workspace) shutdown(upgrade *datamigrate.Upgrade) error {
 	w.mu.Lock()
+	if w.stopOwner != nil {
+		w.stopOwner()
+	}
 	w.cancel()
 	w.mu.Unlock()
 	if w.api != nil && w.api.Config.ACP != nil {

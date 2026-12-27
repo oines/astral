@@ -208,7 +208,7 @@ func (s *Service) loadSubagentRoutes(ctx context.Context, work *subagentWork) ([
 	if !s.options.Services.Subagents && !s.options.Services.Channels {
 		return nil, nil
 	}
-	rows, err := s.Store.List(ctx, "sessions")
+	rows, err := s.Store.ActiveSessionRoutes(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -387,6 +387,22 @@ func (s *Service) subagentWorker() {
 		select {
 		case <-ctx.Done():
 			return
+		case check := <-s.subagentIdle:
+			// The worker owns the retry and delivery queues. Check its pending
+			// signals too: a queued child may not have a runtime yet.
+			idle := len(active) == 0 && len(pending) == 0 && len(work.waiting) == 0 && next.IsZero()
+			select {
+			case <-routeChanges:
+				idle = false
+			case <-execChanges:
+				idle = false
+			case <-modelChanges:
+				idle = false
+			case <-s.subagentWake:
+				idle = false
+			default:
+			}
+			check <- idle
 		case <-s.subagentWake:
 		case <-routeChanges:
 			routeChanges, refreshRoutes = routes.Changes(), true

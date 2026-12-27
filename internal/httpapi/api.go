@@ -202,6 +202,7 @@ func New(config Config) *API {
 	a := NewWorkspace(config)
 	a.RegisterBots(true, true, true, true)
 	a.RegisterModels()
+	a.RegisterModelUsage()
 	a.RegisterSearch()
 	a.RegisterChannels()
 	a.RegisterACP()
@@ -212,6 +213,7 @@ func New(config Config) *API {
 	if a.hasComputers() {
 		a.RegisterComputerSelection()
 		a.RegisterFiles()
+		a.RegisterAttachments()
 	}
 	a.RegisterDiagnostics()
 	a.RegisterSchedules()
@@ -238,6 +240,17 @@ func NewWorkspace(config Config) *API {
 
 	a.handler = a.mux
 	a.botHandler = http.NotFoundHandler()
+	return a
+}
+
+// NewEmbedded uses the same route definitions. Disabled Bot protocols do
+// not register a second copy of each shared handler.
+func NewEmbedded(config Config, botAPI bool) *API {
+	a := NewWorkspace(config)
+	a.Contract = httpcontract.Deferred()
+	if !botAPI {
+		a.botMux = nil
+	}
 	return a
 }
 
@@ -418,16 +431,20 @@ func (a *API) RegisterOverview(includeSchedules, includeComputers bool) {
 		if v.Agents, err = readAll[domain.Agent](r.Context(), h.Store, "agents"); err != nil {
 			return v, err
 		}
-		if v.Sessions, err = readAll[domain.Session](r.Context(), h.Store, "sessions"); err != nil {
-			return v, err
-		}
-		visibleSessions := v.Sessions[:0]
-		for _, session := range v.Sessions {
-			if session.Deletion == nil {
-				visibleSessions = append(visibleSessions, session)
+		compact := r.URL.Query().Get("compact") == "true"
+		v.Sessions = []domain.Session{}
+		if !compact {
+			if v.Sessions, err = readAll[domain.Session](r.Context(), h.Store, "sessions"); err != nil {
+				return v, err
 			}
+			visibleSessions := v.Sessions[:0]
+			for _, session := range v.Sessions {
+				if session.Deletion == nil {
+					visibleSessions = append(visibleSessions, session)
+				}
+			}
+			v.Sessions = visibleSessions
 		}
-		v.Sessions = visibleSessions
 		v.Schedules = []domain.Schedule{}
 		if includeSchedules && h.Schedules != nil {
 			if v.Schedules, err = h.Schedules.List(r.Context(), ""); err != nil {
@@ -435,7 +452,7 @@ func (a *API) RegisterOverview(includeSchedules, includeComputers bool) {
 			}
 		}
 		v.Computers = []domain.OwnerComputerStatus{}
-		if includeComputers {
+		if includeComputers && !compact {
 			if v.Computers, err = a.computers(r.Context()); err != nil {
 				return v, err
 			}
@@ -445,7 +462,7 @@ func (a *API) RegisterOverview(includeSchedules, includeComputers bool) {
 			return v, err
 		}
 		return v, err
-	})
+	}, httpcontract.Parameter{Name: "compact", Type: "boolean", Description: "Return empty session and computer directories when the client loads them separately."})
 	route[httpcontract.Empty, Usage](a, "GET", "/resources/{kind}/{id}/usage", "resourceUsage", "System", func(r *http.Request, _ httpcontract.Empty) (Usage, error) {
 		return a.usage(r.Context(), r.PathValue("kind"), r.PathValue("id"))
 	})
@@ -474,9 +491,7 @@ func (a *API) RegisterPreferences() {
 }
 
 func (a *API) RegisterComputers() {
-	route[httpcontract.Empty, []domain.OwnerComputerStatus](a, "GET", "/computers", "listComputers", "Computers", func(r *http.Request, _ httpcontract.Empty) ([]domain.OwnerComputerStatus, error) {
-		return a.computers(r.Context())
-	})
+	directoryRoute(a, "/computers", "listComputers", "Computers", func() uint64 { return a.Config.Harness.Hub.StatusRevision() }, a.computers, "computers")
 }
 
 func (a *API) RegisterComputerManagement() {
@@ -692,7 +707,7 @@ func (a *API) RegisterBots(list, create, update, remove bool) {
 
 func (a *API) RegisterModels() {
 	h := a.Config.Harness
-	a.modelUsageRoutes()
+
 	route[httpcontract.Empty, []domain.Provider](a, "GET", "/providers", "listProviders", "Models", func(r *http.Request, _ httpcontract.Empty) ([]domain.Provider, error) {
 		return readAll[domain.Provider](r.Context(), h.Store, "providers")
 	})
@@ -863,11 +878,9 @@ func (a *API) RegisterChannels() {
 }
 func (a *API) sessionRoutes() {
 	h := a.Config.Harness
-	sharedBotRoute[httpcontract.Empty, []harness.SessionSummary](a, "GET", "/sessions", "listSessions", "Sessions", func(r *http.Request, _ httpcontract.Empty) ([]harness.SessionSummary, error) {
-		if bot := botID(r); bot != "" {
-			return h.BotSummaries(r.Context(), bot, "")
-		}
-		return h.Summaries(r.Context())
+	directoryRoute(a, "/sessions", "listSessions", "Sessions", func() uint64 { return h.DirectoryRevision() }, func(ctx context.Context) ([]harness.SessionSummary, error) { return h.Summaries(ctx) }, "sessions", "agents", "models", "providers", "im_inbox_pause", "bindings")
+	botRoute[httpcontract.Empty, []harness.SessionSummary](a, "GET", "/sessions", "listSessions", "Sessions", func(r *http.Request, _ httpcontract.Empty) ([]harness.SessionSummary, error) {
+		return h.BotSummaries(r.Context(), botID(r), "")
 	})
 	create := func(r *http.Request, agentID, title string) (harness.View, error) {
 		record, err := h.CreateSession(r.Context(), agentID, title)
@@ -982,21 +995,6 @@ func (a *API) sessionRoutes() {
 		return ContextStats{EstimatedInput: view.EstimatedInput, ContextWindow: spec.ContextWindow, MaxInputTokens: spec.MaxInputTokens, OutputReservation: view.Request.MaxOutputTokens, HeadID: view.HeadID}, nil
 
 	})
-	sessionRoute[httpcontract.Empty, gateway.HistoryPage](a, "GET", "/sessions/{id}/history", "sessionHistory", "Sessions", func(r *http.Request, _ httpcontract.Empty) (gateway.HistoryPage, error) {
-		view := historyView(r, "history")
-		cursor, err := a.historyCursor(r, view)
-		if err != nil {
-			return gateway.HistoryPage{}, err
-		}
-		page, err := gateway.History(r.Context(), h, r.PathValue("id"), cursor, limit(r, 50), r.URL.Query().Get("trace") == "true", false)
-		page.NextCursor = a.historyNextCursor(r, view, page.NextCursor)
-		return page, err
-	}, httpcontract.Parameter{Name: "cursor"}, httpcontract.Parameter{Name: "limit", Type: "integer"}, httpcontract.Parameter{Name: "trace", Type: "boolean"})
-	sessionRoute[httpcontract.Empty, core.Entry](a, "GET", "/sessions/{id}/entries/{entry}", "sessionEntry", "Sessions", func(r *http.Request, _ httpcontract.Empty) (core.Entry, error) {
-		entry, err := a.readSessionEntry(r, r.PathValue("entry"))
-		gateway.RemoveImageData(&entry)
-		return entry, err
-	})
 	botSessionRoute[httpcontract.Empty, []harness.SessionSummary](a, "GET", "/sessions/{id}/subagents", "listSubagents", "Sessions", func(r *http.Request, _ httpcontract.Empty) ([]harness.SessionSummary, error) {
 		return h.BotSummaries(r.Context(), botID(r), r.PathValue("id"))
 	})
@@ -1049,4 +1047,24 @@ func Contract() *httpcontract.Contract {
 	a := New(Config{})
 	a.Contract.Merge(gateway.New(nil, nil).Contract)
 	return a.Contract
+}
+
+// Raw entries include injected context that the chat projection omits.
+func (a *API) registerRawHistory() {
+	h := a.Config.Harness
+	sessionRoute[httpcontract.Empty, gateway.HistoryPage](a, "GET", "/sessions/{id}/history", "sessionHistory", "Sessions", func(r *http.Request, _ httpcontract.Empty) (gateway.HistoryPage, error) {
+		view := historyView(r, "history")
+		cursor, err := a.historyCursor(r, view)
+		if err != nil {
+			return gateway.HistoryPage{}, err
+		}
+		page, err := gateway.History(r.Context(), h, r.PathValue("id"), cursor, limit(r, 50), r.URL.Query().Get("trace") == "true", false)
+		page.NextCursor = a.historyNextCursor(r, view, page.NextCursor)
+		return page, err
+	}, httpcontract.Parameter{Name: "cursor"}, httpcontract.Parameter{Name: "limit", Type: "integer"}, httpcontract.Parameter{Name: "trace", Type: "boolean"})
+	sessionRoute[httpcontract.Empty, core.Entry](a, "GET", "/sessions/{id}/entries/{entry}", "sessionEntry", "Sessions", func(r *http.Request, _ httpcontract.Empty) (core.Entry, error) {
+		entry, err := a.readSessionEntry(r, r.PathValue("entry"))
+		gateway.RemoveImageData(&entry)
+		return entry, err
+	})
 }

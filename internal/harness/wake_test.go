@@ -14,6 +14,7 @@ import (
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/messages"
 	"github.com/oines/astral/internal/persistence"
+	"github.com/oines/astral/internal/schedule"
 	"github.com/oines/astral/internal/wake"
 )
 
@@ -665,5 +666,75 @@ func TestPermanentDeletionForgetsExternalBuffersAndInflightWorkers(t *testing.T)
 				t.Fatalf("deleted external flow launched another model request: %d -> %d", before, f.count())
 			}
 		})
+	}
+}
+
+func TestStopWhileWakeDisabledDropsPendingDelivery(t *testing.T) {
+	f := newFixture(t, 1, func(context.Context, int, map[string]any) any { return textReply("done") })
+	endpoint := realExternalEndpoint(t, f)
+	event := wake.Event{EventID: "before-stop", Text: "old event"}
+	receipt, err := f.service.WakeEndpoints.Accept(f.ctx, endpoint.ComputerID, endpoint.ID, event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.service.Close(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	services := FullServices()
+	services.WakeEndpoints = false
+	f.service = Assemble(f.store, f.coreStore, f.service.Models, f.hub, f.directory, Options{Services: services})
+	f.service.StartWorkers()
+	if pending, err := f.store.PendingMaintenance(f.ctx, "wake_buffer"); err != nil || len(pending) != 1 {
+		t.Fatalf("expected the original undelivered event: %d, %v", len(pending), err)
+	}
+	if err = f.service.Stop(f.ctx, f.session.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.restart(t)
+	again, err := f.service.WakeEndpoints.Accept(f.ctx, endpoint.ComputerID, endpoint.ID, event)
+	if err != nil || again != receipt {
+		t.Fatalf("lost original idempotency receipt: %v %v", again, err)
+	}
+	if pending, err := f.store.PendingMaintenance(f.ctx, "wake_buffer"); err != nil || len(pending) != 0 || f.count() != 0 {
+		t.Fatalf("stopped event survived reopening: pending=%d calls=%d err=%v", len(pending), f.count(), err)
+	}
+}
+
+func TestDisabledChannelRejectsDeliveryBeforeAcceptance(t *testing.T) {
+	f := newFixture(t, 1, func(context.Context, int, map[string]any) any { return textReply("done") })
+	endpoint := realExternalEndpoint(t, f)
+	if err := f.service.Close(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	target := f.session
+	target.BindingID, target.ConversationID, target.Source = "binding", "chat", "im"
+	if err := f.store.Save(f.ctx, "sessions", &target.Meta, &target); err != nil {
+		t.Fatal(err)
+	}
+	services := FullServices()
+	services.Channels = false
+	f.service = Assemble(f.store, f.coreStore, f.service.Models, f.hub, f.directory, Options{Services: services})
+	f.service.StartWorkers()
+	disabled := func(err error) {
+		t.Helper()
+		var failure *domain.Error
+		if !errors.As(err, &failure) || failure.Status != 409 {
+			t.Fatalf("expected disabled target conflict, got %v", err)
+		}
+	}
+	_, err := f.service.WakeEndpoints.Check(f.ctx, endpoint.ComputerID, endpoint.ID)
+	disabled(err)
+	_, err = f.service.WakeEndpoints.Accept(f.ctx, endpoint.ComputerID, endpoint.ID, wake.Event{EventID: "blocked", Text: "not accepted"})
+	disabled(err)
+	at := time.Now().Add(time.Hour)
+	input := schedule.Input{Title: "Check", Prompt: "later", SessionID: target.ID, Enabled: true, Timing: domain.ScheduleTiming{Kind: "once", At: &at}}
+	_, err = f.service.Schedules.Create(f.ctx, f.agent.ID, input)
+	disabled(err)
+	input.SessionID, input.SessionMode = "", "new"
+	if _, err := f.service.Schedules.Create(f.ctx, f.agent.ID, input); err != nil {
+		t.Fatalf("independent scheduled session was blocked: %v", err)
+	}
+	if pending, err := f.store.PendingMaintenance(f.ctx, "wake_buffer"); err != nil || len(pending) != 0 {
+		t.Fatalf("rejected event was persisted: %v %v", pending, err)
 	}
 }

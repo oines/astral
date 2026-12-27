@@ -203,9 +203,18 @@ func (s *Store) get(ctx context.Context, tx *sql.Tx, kind, id string, revision i
 	return json.Unmarshal(data, target)
 }
 func (s *Store) Get(ctx context.Context, kind, id string, target any) error {
+	if s.postgres != nil {
+		switch kind {
+		case "agents", "sessions", "models", "providers", "preferences", "computers":
+			return s.hotDocument(ctx, documentKey{ChangeKey: ChangeKey{Kind: kind, ID: id}}, target)
+		}
+	}
 	return s.get(ctx, nil, kind, id, 0, target)
 }
 func (s *Store) Version(ctx context.Context, kind, id string, revision int64, target any) error {
+	if s.postgres != nil && revision > 0 && (kind == "providers" || kind == "models") {
+		return s.hotDocument(ctx, documentKey{ChangeKey: ChangeKey{Kind: kind, ID: id}, version: revision}, target)
+	}
 	return s.get(ctx, nil, kind, id, revision, target)
 }
 
@@ -280,6 +289,10 @@ func (s *Store) Update(ctx context.Context, fn func(*Tx) error) error {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
+		// A connection failure can hide a successful commit.
+		if s.postgres != nil && unit.changed {
+			s.notifyChanges()
+		}
 		return err
 	}
 	committed = true

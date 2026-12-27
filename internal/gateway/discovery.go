@@ -200,6 +200,7 @@ func (s *Service) discoveryRoutes() {
 }
 
 func (s *Service) capabilityOpenAPI(capability capabilitySpec) map[string]any {
+	contract := s.Contract.Full()
 	paths := map[string]any{}
 	schemas := map[string]any{}
 	var collect func(any)
@@ -209,7 +210,7 @@ func (s *Service) capabilityOpenAPI(capability capabilitySpec) map[string]any {
 			if ref, ok := value["$ref"].(string); ok && strings.HasPrefix(ref, "#/components/schemas/") {
 				name := strings.TrimPrefix(ref, "#/components/schemas/")
 				if _, exists := schemas[name]; !exists {
-					schemas[name] = s.Contract.Schemas[name]
+					schemas[name] = contract.Schemas[name]
 					collect(schemas[name])
 				}
 			}
@@ -222,7 +223,7 @@ func (s *Service) capabilityOpenAPI(capability capabilitySpec) map[string]any {
 			}
 		}
 	}
-	for path, raw := range s.Contract.Paths {
+	for path, raw := range contract.Paths {
 		for method, operation := range raw.(map[string]any) {
 			if capabilityFor(method, path) != capability.id {
 				continue

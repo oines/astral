@@ -8,7 +8,11 @@ import (
 
 // DescribeContent documents a binary stream with single-byte-range support.
 func (c *Contract) DescribeContent(operation Operation) {
+	operation.ranged = true
 	c.Describe(operation)
+	if c.expand != nil {
+		return
+	}
 	view := c.Paths[operation.Path].(map[string]any)["get"].(map[string]any)
 	parameters, _ := view["parameters"].([]any)
 	view["parameters"] = append(parameters, map[string]any{

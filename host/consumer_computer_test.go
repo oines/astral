@@ -101,7 +101,8 @@ func TestOnDemandComputer(t *testing.T) {
 			return host.ComputerEnvironment{}, nil
 		}
 		available := true
-		return host.ComputerEnvironment{DefaultCWD: work, Available: &available,
+		// The disconnected default must converge to the Daemon's normalized path.
+		return host.ComputerEnvironment{DefaultCWD: work + "/", Available: &available,
 			Instructions: fmt.Sprintf("keep-files-%s-v%d", scope.BotID, revision.Load()),
 			Discovery:    &host.DiscoveryOptions{SkillRoots: []string{skills}, GuidanceFiles: []string{guide}},
 		}, nil
@@ -134,7 +135,7 @@ func TestOnDemandComputer(t *testing.T) {
 				return core.ToolDecision{Block: block.Load(), Reason: "blocked-by-application"}, nil
 			}}, nil
 		},
-		HTTP: host.HTTP{Authorize: authorized, Routes: host.Routes{Models: true, Sessions: true, Files: true, ComputerTunnel: true}}})
+		HTTP: host.HTTP{Authorize: authorized, Routes: host.Routes{Models: true, Sessions: true, Attachments: true, Files: true, ComputerTunnel: true}}})
 	server := httptest.NewServer(w)
 	defer server.Close()
 	defer stop()
@@ -186,6 +187,10 @@ func TestOnDemandComputer(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(work, "started")); err != nil || active.Load() != 1 {
 		t.Fatalf("process lost its lease or default directory: %v active=%d", err, active.Load())
+	}
+	var view struct{ CWD string }
+	if err := json.Unmarshal([]byte(request(t, server.URL, "GET", "sessions/"+a, "", 200)), &view); err != nil || view.CWD != work {
+		t.Fatalf("expected the Daemon's working directory %q, got %q (%v)", work, view.CWD, err)
 	}
 	// A second Bot can use the same device while the process is live.
 	path := "sessions/" + b + "/attachments?name=input.txt"
@@ -239,4 +244,67 @@ func TestOnDemandComputer(t *testing.T) {
 		t.Fatalf("expected blocked tool and new instructions in %.2200s", wire)
 	}
 	waitFor(func() bool { return active.Load() == 0 })
+}
+
+func TestPassiveComputerSelection(t *testing.T) {
+	ctx := t.Context()
+	var unavailable string
+	var acquired atomic.Int32
+	w := open(t, host.Config{
+		Directory: t.TempDir(), Services: host.Services{Computers: true},
+		HTTP: host.HTTP{Authorize: authorized, Routes: host.Routes{Models: true, Sessions: true}},
+		DescribeComputer: func(_ context.Context, scope host.ComputerScope) (host.ComputerEnvironment, error) {
+			if scope.ComputerID == unavailable {
+				return host.ComputerEnvironment{}, fmt.Errorf("unavailable device")
+			}
+			available := true
+			return host.ComputerEnvironment{Available: &available, DefaultCWD: "/tmp"}, nil
+		},
+		AcquireComputer: func(context.Context, host.ComputerScope) (func(), error) {
+			acquired.Add(1)
+			return nil, fmt.Errorf("no daemon")
+		},
+	})
+	server := httptest.NewServer(w)
+	defer server.Close()
+	setupModel(t, server.URL, "http://localhost:9876", "fixture")
+	register := func(name string) string {
+		t.Helper()
+		credentials, err := w.RegisterComputer(ctx, host.ComputerRegistration{Name: name, ServerURL: server.URL, OS: "linux"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return credentials.ComputerID
+	}
+	target, other := register("on demand"), register("other")
+	unavailable = register("unavailable")
+	bot, err := w.CreateBot(ctx, host.Bot{Name: "demo", DefaultModelID: "model", AllowedComputers: []string{target, unavailable}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := w.CreateSession(ctx, bot.ID, "unselected broken device")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SelectComputer(ctx, id, target, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, computer := range []string{other, unavailable} {
+		if err := w.SelectComputer(ctx, id, computer, ""); err == nil {
+			t.Fatal("unauthorized or unavailable device selected")
+		}
+	}
+	if acquired.Load() != 0 {
+		t.Fatal("selecting a default directory started the device")
+	}
+	if err := w.SelectComputer(ctx, id, target, "/custom"); err == nil || acquired.Load() != 1 {
+		t.Fatal("explicit directory did not require a live binding")
+	}
+	var view struct {
+		Computer string `json:"computer_id"`
+		CWD      string `json:"cwd"`
+	}
+	if err := json.Unmarshal([]byte(request(t, server.URL, "GET", "sessions/"+id, "", 200)), &view); err != nil || view.Computer != target || view.CWD != "/tmp" {
+		t.Fatalf("lost selected target: %+v (%v)", view, err)
+	}
 }

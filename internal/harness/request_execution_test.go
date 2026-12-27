@@ -166,7 +166,7 @@ func TestSessionExecutionRetainsSubagentTreeGuardAndSummaryBypass(t *testing.T) 
 	// A delegated session can omit its own delegation tools. It still
 	// needs the tree lock, unlike an auxiliary request.
 	r.application.OmitSubagents = true
-	for _, prompt := range []string{webSystemPrompt, r.activeInstructions(webSystemPrompt)} {
+	for _, prompt := range []string{webSystemPrompt, r.activeInstructions(false)} {
 		execution, err := wrapped.PrepareExecution(context.Background(), core.Request{SystemPrompt: prompt})
 		if err != nil {
 			t.Fatal(err)

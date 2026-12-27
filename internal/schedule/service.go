@@ -67,18 +67,23 @@ type record struct {
 }
 
 type Service struct {
-	store       *persistence.Store
-	deliver     func(context.Context, Occurrence) error
-	accepted    func(context.Context, Occurrence) (bool, error)
-	changed     func()
-	now         func() time.Time
-	timezone    *timezone.Service
-	mu          sync.Mutex
-	locks       keylock.Locks
-	cancel      context.CancelFunc
-	done        chan struct{}
-	closed      bool
-	subscribers map[chan struct{}]struct{}
+	// Set at assembly. The check runs on the record read in the admission transaction.
+	DeliveryEnabled func(domain.Session) bool
+
+	store        *persistence.Store
+	deliver      func(context.Context, Occurrence) error
+	accepted     func(context.Context, Occurrence) (bool, error)
+	changed      func()
+	now          func() time.Time
+	timezone     *timezone.Service
+	dispatchGate sync.RWMutex
+	suspended    bool
+	mu           sync.Mutex
+	locks        keylock.Locks
+	cancel       context.CancelFunc
+	done         chan struct{}
+	closed       bool
+	subscribers  map[chan struct{}]struct{}
 }
 
 func New(store *persistence.Store, deliver func(context.Context, Occurrence) error, accepted func(context.Context, Occurrence) (bool, error), changed func(), zones ...*timezone.Service) *Service {
@@ -202,7 +207,7 @@ func (s *Service) Create(ctx context.Context, agentID string, input Input) (doma
 		if err := planTarget(ctx, tx, plan.Schedule); err != nil {
 			return err
 		}
-		if err := runnableTarget(ctx, tx, plan.SessionMode, plan.SessionID); err != nil {
+		if err := s.runnableTarget(ctx, tx, plan.SessionMode, plan.SessionID); err != nil {
 			return err
 		}
 		if err := authorizePlan(ctx, tx, plan.Schedule); err != nil {
@@ -252,7 +257,7 @@ func (s *Service) Update(ctx context.Context, agentID, id string, input Input, r
 			return err
 		}
 		if input.Enabled {
-			if err := runnableTarget(ctx, tx, input.SessionMode, input.SessionID); err != nil {
+			if err := s.runnableTarget(ctx, tx, input.SessionMode, input.SessionID); err != nil {
 				return err
 			}
 		}
@@ -512,7 +517,13 @@ func purge(ctx context.Context, tx *persistence.Tx, match func(domain.Schedule) 
 
 // Start must be called after Host dependencies are ready. Existing overdue
 // times are skipped before any new occurrence can be dispatched.
-func (s *Service) Start(ctx context.Context) error {
+func (s *Service) Start(ctx context.Context) error { return s.start(ctx, false) }
+
+// Resume is only for a successful, controlled idle close. No occurrence was
+// being delivered at that boundary. Let dispatch claim due work normally.
+func (s *Service) Resume(ctx context.Context) error { return s.start(ctx, true) }
+
+func (s *Service) start(ctx context.Context, resume bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -521,8 +532,10 @@ func (s *Service) Start(ctx context.Context) error {
 	if s.cancel != nil {
 		return nil
 	}
-	if err := s.recover(ctx, s.now().UTC()); err != nil {
-		return err
+	if !resume {
+		if err := s.recover(ctx, s.now().UTC()); err != nil {
+			return err
+		}
 	}
 	worker, cancel := context.WithCancel(ctx)
 	s.cancel, s.done = cancel, make(chan struct{})
@@ -758,6 +771,11 @@ dispatch:
 }
 
 func (s *Service) dispatch(ctx context.Context, id string, now time.Time) error {
+	s.dispatchGate.RLock()
+	defer s.dispatchGate.RUnlock()
+	if s.suspended {
+		return context.Canceled
+	}
 	unlock, err := s.lock(ctx, id)
 	if err != nil {
 		return err
@@ -806,7 +824,7 @@ func (s *Service) dispatch(ctx context.Context, id string, now time.Time) error 
 		if !plan.Enabled || plan.NextRunAt == nil || plan.NextRunAt.After(now) {
 			return nil
 		}
-		if err := runnableTarget(ctx, tx, plan.SessionMode, plan.SessionID); err != nil {
+		if err := s.runnableTarget(ctx, tx, plan.SessionMode, plan.SessionID); err != nil {
 			var conflict *domain.Error
 			if errors.As(err, &conflict) && conflict.Status == 409 {
 				plan.Enabled, plan.NextRunAt, plan.Pending = false, nil, nil

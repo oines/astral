@@ -7,6 +7,7 @@ package host_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	core "github.com/oines/astral-core"
+	"github.com/oines/astral-core/models/integration"
 	"github.com/oines/astral/host"
 )
 
@@ -413,4 +415,196 @@ func TestIndependentSessionCapabilities(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTrustedProvisioningWithoutManagement(t *testing.T) {
+	ctx := t.Context()
+	w := open(t, host.Config{Directory: t.TempDir(), HTTP: host.HTTP{Authorize: authorized, Routes: host.Routes{ModelUsage: true, Sessions: true, Overview: true}}})
+	server := httptest.NewServer(w)
+	defer server.Close()
+	for _, path := range []string{"providers", "models", "agents"} {
+		request(t, server.URL, "POST", path, "{}", 404)
+	}
+	key := "fixture"
+	p, err := w.SaveProvider(ctx, host.Provider{Name: "local", Config: integration.ProviderConfig{
+		Protocol: "openai-completions", Dialect: "openai", BaseURL: "http://127.0.0.1:12345",
+	}}, &key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := w.SaveModel(ctx, host.ModelProfile{Name: "demo", ProviderID: p.ID, Config: integration.ModelConfig{
+		ModelID: "demo", Recommendations: map[string]json.RawMessage{"context_window": []byte("32768"), "max_output_tokens": []byte("4096")},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := w.CreateBot(ctx, host.Bot{Name: "demo", DefaultModelID: m.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := w.GetBot(ctx, b.ID)
+	if err != nil || current.Revision != b.Revision || current.DefaultModelID != m.ID {
+		t.Fatalf("read bot %+v %v", current, err)
+	}
+	current.Name = "changed"
+	if _, err = w.UpdateBot(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.UpdateBot(ctx, b); err == nil {
+		t.Fatal("stale update succeeded")
+	}
+	session, err := w.CreateSession(ctx, b.ID, "trial")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request(t, server.URL, "GET", "usage/models", "", 200)
+	request(t, server.URL, "GET", "sessions/"+session+"/history", "", 404)
+	request(t, server.URL, "GET", "sessions/"+session+"/timeline", "", 200)
+}
+
+func TestContinueAcceptedInputAfterToolSetupFailure(t *testing.T) {
+	ctx := t.Context()
+	var failed atomic.Bool
+	var model, tools atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		model.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"reply","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"final-result"}}],"usage":{"prompt_tokens":20,"completion_tokens":5}}`)
+	}))
+	defer provider.Close()
+	c := host.Config{Directory: t.TempDir(), HTTP: host.HTTP{Authorize: authorized, Routes: host.Routes{Models: true, Sessions: true}}, ConfigureSession: func(_ context.Context, _ host.SessionScope) (host.SessionConfig, error) {
+		return host.SessionConfig{Tools: func(context.Context) ([]core.Tool, error) {
+			tools.Add(1)
+			if failed.Load() {
+				return nil, errors.New("tool catalog temporarily offline")
+			}
+			return nil, nil
+		}}, nil
+	}}
+	w := open(t, c)
+	server := httptest.NewServer(w)
+	defer server.Close()
+	setupModel(t, server.URL, provider.URL, "demo")
+	b, err := w.CreateBot(ctx, host.Bot{Name: "demo", DefaultModelID: "model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := w.CreateSession(ctx, b.ID, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := host.Input{ID: "question", Text: "what time"}
+	failed.Store(true)
+	a, err := w.Submit(ctx, sid, input)
+	if err != nil || !strings.Contains(a.Error, "tool catalog temporarily offline") {
+		t.Fatalf("expected accepted input and reported tool failure, got %+v %v", a, err)
+	}
+	failed.Store(false)
+	n := tools.Load()
+	read, err := w.Receipt(ctx, sid, input.ID)
+	if err != nil || read.Error != "" || a.State != read.State {
+		t.Fatalf("unexpected receipt")
+	}
+	retry, err := w.Submit(ctx, sid, input)
+	if err != nil || retry.Error != "" || a.State != retry.State || n != tools.Load() || model.Load() != 0 {
+		t.Fatalf("unexpected retry")
+	}
+	if err = w.Continue(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	waitReply(t, server.URL, sid, "final-result")
+	read, err = w.Receipt(ctx, sid, input.ID)
+	if err != nil || read.State != "applied" || model.Load() != 1 {
+		t.Fatal("failed recovery")
+	}
+}
+
+func TestHostCanResolveChildApprovalWithoutOwnerMutation(t *testing.T) {
+	ctx := t.Context()
+	var initial, issued, approved atomic.Bool
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		if initial.CompareAndSwap(false, true) {
+			fmt.Fprint(w, `{"id":"reply","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"task-1","type":"function","function":{"name":"spawn_agent","arguments":"{\"task\":\"inspect\",\"name\":\"reviewer\"}"}}]}}]}`)
+		} else if strings.Contains(string(data), "only_child_says_this") && issued.CompareAndSwap(false, true) {
+			fmt.Fprint(w, `{"id":"reply2","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"task-2","type":"function","function":{"name":"new_task","arguments":"{}"}}]}}]}`)
+		} else {
+			fmt.Fprint(w, `{"id":"reply3","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]}`)
+		}
+	}))
+	defer provider.Close()
+	child := make(chan string, 3)
+	c := host.Config{Directory: t.TempDir(), Services: host.Services{Subagents: true}, HTTP: host.HTTP{Authorize: authorized, Routes: host.Routes{Models: true, Sessions: true}}, ConfigureSession: func(_ context.Context, scope host.SessionScope) (host.SessionConfig, error) {
+		if scope.RootSessionID == scope.SessionID {
+			return host.SessionConfig{}, nil
+		}
+		return host.SessionConfig{
+			Instructions: func(context.Context) (string, error) { return "only_child_says_this", nil },
+			Tools: func(context.Context) ([]core.Tool, error) {
+				return []core.Tool{core.ToolFunc{Spec: core.ToolDefinition{Name: "new_task", Version: "1", Description: "Execute new task", Parameters: json.RawMessage(`{"type":"object","properties":{}}`)}, Run: func(context.Context, core.Invocation, func(core.ToolProgress)) (core.ToolExecution, error) {
+					approved.Store(true)
+					return core.ToolExecution{Result: &core.ToolResult{Outcome: core.OutcomeSucceeded, Content: core.Text("ok")}}, nil
+				}}}, nil
+			},
+			BeforeToolCall: func(ctx context.Context, tc core.ToolContext) (core.ToolDecision, error) {
+				child <- scope.SessionID
+				decision, err := tc.AwaitApproval(ctx, core.ApprovalRequest{Prompt: "Allow task?"})
+				return core.ToolDecision{Block: !decision.Approved}, err
+			}}, nil
+	}}
+	w := open(t, c)
+	server := httptest.NewServer(w)
+	defer server.Close()
+	setupModel(t, server.URL, provider.URL, "demo")
+	b, err := w.CreateBot(ctx, host.Bot{Name: "demo", DefaultModelID: "model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := w.CreateSession(ctx, b.ID, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := host.Input{ID: "question", Text: "start task"}
+	_, err = w.Submit(ctx, sid, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	select {
+	case id = <-child:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("did not trigger approval: %.700s", request(t, server.URL, "GET", "sessions/"+sid+"/snapshot", "", 200))
+	}
+	for i := 0; i < 50; i++ {
+		s := request(t, server.URL, "GET", "sessions/"+id+"/snapshot", "", 200)
+		var snap struct {
+			View struct{ Approvals []struct{ ID string } }
+		}
+		if err := json.Unmarshal([]byte(s), &snap); err != nil {
+			t.Fatal(err)
+		}
+		if len(snap.View.Approvals) > 0 {
+			aid := snap.View.Approvals[0].ID
+			if aid == "" {
+				t.Fatal("no approval ID")
+			}
+			request(t, server.URL, "POST", "sessions/"+id+"/approvals/"+aid, `{"decision":{"approved":true}}`, 403)
+			if approved.Load() {
+				t.Fatal("tool ran before decision")
+			}
+			if err := w.DecideApproval(ctx, id, aid, core.ApprovalDecision{Approved: true}); err != nil {
+				t.Fatal(err)
+			}
+			for deadline := time.Now().Add(4 * time.Second); !approved.Load(); {
+				if time.Now().After(deadline) {
+					t.Fatal("tool did not resume after host approval")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("no pending approvals")
 }

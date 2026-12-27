@@ -13,23 +13,21 @@ func (r *runtime) describeComputer(ctx context.Context, id string) (schema.Compu
 	if describe == nil {
 		return schema.ComputerEnvironment{}, nil
 	}
+	if setup := r.creationSetup(ctx); setup != nil && setup.computerID == id {
+		return setup.environment, nil
+	}
 	return describe(ctx, schema.ComputerScope{
 		SessionScope: schema.SessionScope{BotID: r.agentID, SessionID: r.id, RootSessionID: r.prefixSourceID()},
 		ComputerID:   id,
 	})
 }
 
-// Only a session's working directory uses the application's default. Explicit
-// file and cross-computer paths keep their existing AgentHome semantics.
-func (r *runtime) workingDirectory(ctx context.Context, id, cwd string) (string, error) {
-	if cwd != "" || r.service.options.DescribeComputer == nil {
-		return cwd, nil
-	}
+// Verify access before consulting the host about a new execution target.
+func (r *runtime) computerDefaults(ctx context.Context, id string) (schema.ComputerEnvironment, error) {
 	if err := r.service.Hub.CheckAccess(ctx, domain.ExecutionBinding{AgentID: r.agentID, SessionID: r.id, ComputerID: id}); err != nil {
-		return "", err
+		return schema.ComputerEnvironment{}, err
 	}
-	env, err := r.describeComputer(ctx, id)
-	return env.DefaultCWD, err
+	return r.describeComputer(ctx, id)
 }
 
 // Passive initialization must not acquire a device. A targeted tool retains
@@ -49,20 +47,25 @@ func (r *runtime) bindComputer(ctx context.Context, executionID string) (domain.
 	if !r.usesComputers() {
 		return domain.ExecutionBinding{}, domain.Offline("Computers disabled")
 	}
-	cwd, err := r.workingDirectory(ctx, record.ComputerID, record.CWD)
-	if err != nil {
-		return domain.ExecutionBinding{}, err
+	cwd := record.CWD
+	if cwd == "" && r.service.options.DescribeComputer != nil {
+		env, err := r.computerDefaults(ctx, record.ComputerID)
+		if err != nil {
+			return domain.ExecutionBinding{}, err
+		}
+		cwd = env.DefaultCWD
 	}
 	hub := r.service.Hub
 	var b domain.ExecutionBinding
 	var release func()
+	var err error
 	if executionID == "" || hub.AcquireComputer == nil {
 		b, err = hub.Bind(ctx, r.agentID, r.id, record.ComputerID, cwd)
 	} else {
 		b, release, err = hub.Acquire(ctx, r.agentID, r.id, record.ComputerID, cwd)
 	}
 	if err == nil {
-		err = r.rememberBinding(ctx, b)
+		err = r.rememberBinding(ctx, record.CWD, b)
 	}
 	if err == nil && executionID != "" && hub.AcquireComputer != nil {
 		hub.PrepareToolUse(ctx, executionID, release)

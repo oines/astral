@@ -10,6 +10,7 @@ import (
 // Model execution records have their own Owner API. Conversation history and
 // reconnect snapshots do not contain model request bodies or failed outputs.
 func (a *API) RegisterDiagnostics() {
+	a.registerRawHistory()
 	a.stream("/sessions/{id}/rollout", "exportRollout", "application/x-ndjson", a.exportRollout, nil)
 	h := a.Config.Harness
 	route[httpcontract.Empty, core.AttemptPage](a, "GET", "/sessions/{id}/attempts", "sessionAttempts", "Sessions", func(r *http.Request, _ httpcontract.Empty) (core.AttemptPage, error) {

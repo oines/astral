@@ -204,3 +204,31 @@ func TestPauseSessionsKeepsOtherTargetsAndNewSessionPlans(t *testing.T) {
 		}
 	}
 }
+
+func TestDisabledDeliveryTargetCannotClaimOrRestartSchedule(t *testing.T) {
+	ctx := t.Context()
+	calls := 0
+	s, now := fixture(t, func(context.Context, Occurrence) error { calls++; return nil })
+	s.DeliveryEnabled = func(session domain.Session) bool { return session.BindingID == "" }
+	at := now.Add(time.Minute)
+	input := once(at)
+	plan := mustCreate(t, s, input)
+	var session domain.Session
+	if err := s.store.Get(ctx, "sessions", input.SessionID, &session); err != nil {
+		t.Fatal(err)
+	}
+	session.BindingID = "im"
+	if err := s.store.Save(ctx, "sessions", &session.Meta, &session); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Step(ctx, at); err != nil || calls != 0 {
+		t.Fatalf("disabled target dispatch: calls=%d err=%v", calls, err)
+	}
+	got, err := s.Get(ctx, "a", plan.ID)
+	if err != nil || got.Enabled || got.NextRunAt != nil {
+		t.Fatalf("schedule was not paused: %+v %v", got, err)
+	}
+	if _, err = s.Update(ctx, "a", plan.ID, input, got.Revision); !archiveConflict(err) {
+		t.Fatalf("resumed disabled target: %v", err)
+	}
+}

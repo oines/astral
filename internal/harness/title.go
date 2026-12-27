@@ -54,6 +54,11 @@ func defaultSessionTitle(title string) bool {
 	}
 }
 
+func needsSessionTitle(record domain.Session) bool {
+	return record.Deletion == nil && !record.Archived && record.BindingID == "" &&
+		(record.TitleSource == domain.TitleDefault || record.TitleSource == "" && defaultSessionTitle(record.Title))
+}
+
 // maybeGenerateSessionTitle runs under r.mu after durable input acceptance.
 // Persist the fallback and claim the single attempt before starting any network
 // work. A failed call or a restart keeps the fallback without retrying.
@@ -74,23 +79,24 @@ func (r *runtime) maybeGenerateSessionTitle(userQuery string) {
 	// server shutdown does, and Close waits for this worker.
 	ctx, cancel := context.WithTimeout(s.ctx, titleGenerateTimeout)
 	finish := func() { cancel(); s.workers.Done() }
+	// Most sessions already have a title. Only take the workspace write
+	// lock for a possible claim, then check the latest record inside it.
+	var current domain.Session
+	if err := s.Store.Get(ctx, "sessions", r.id, &current); err != nil || !needsSessionTitle(current) {
+		finish()
+		return
+	}
 	var claimed domain.Session
 	err := s.Store.Update(ctx, func(tx *persistence.Tx) error {
 		var record domain.Session
 		if err := tx.Get(ctx, "sessions", r.id, &record); err != nil {
 			return err
 		}
-		if record.Deletion != nil || record.Archived {
+		if !needsSessionTitle(record) {
 			return nil
 		}
 		if err := tx.RequireActiveAgent(ctx, record.AgentID); err != nil {
 			return err
-		}
-		if record.BindingID != "" {
-			return nil
-		}
-		if record.TitleSource != domain.TitleDefault && (record.TitleSource != "" || !defaultSessionTitle(record.Title)) {
-			return nil
 		}
 		if fallback := fallbackSessionTitle(userQuery); fallback != "" {
 			record.Title = fallback

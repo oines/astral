@@ -219,3 +219,21 @@ func (s *Service) ResumeIMSession(ctx context.Context, id string) error {
 	}
 	return nil
 }
+
+// IMDeliveryErrors reads only outstanding pauses. Match both IDs so rebinding
+// a conversation cannot attach its old delivery error to another session.
+func (s *Service) IMDeliveryErrors(ctx context.Context) (map[[2]string]string, error) {
+	rows, err := s.Store.PendingMaintenance(ctx, inboxPauseKind)
+	if err != nil {
+		return nil, err
+	}
+	pauses := make(map[[2]string]string, len(rows))
+	for _, raw := range rows {
+		var p inboxPause
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		pauses[[2]string{p.SessionID, p.BindingID}] = p.Error
+	}
+	return pauses, nil
+}

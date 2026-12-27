@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"runtime"
@@ -159,6 +161,7 @@ func TestPostgresDensity(t *testing.T) {
 	t.Run("Resident", func(t *testing.T) { densityResident(t, n) })
 	t.Run("Directory", densityDirectory)
 	t.Run("Deletion", densityDeletion)
+	t.Run("Active", densityActive)
 }
 
 func densityResident(t *testing.T, n int) {
@@ -208,11 +211,11 @@ func densityResident(t *testing.T, n int) {
 	}
 }
 
-func densitySeed(t *testing.T, w *Workspace, from, to int) {
+func densitySeed(t *testing.T, w *Workspace, from, to int, endpoint string) {
 	ctx := t.Context()
 	rt := w.runtime
 	if from == 0 {
-		p := domain.Provider{Meta: domain.Meta{ID: "p"}, Dialect: "openai", Protocol: "openai-completions", BaseURL: "http://127.0.0.1:1", Name: "fixture"}
+		p := domain.Provider{Meta: domain.Meta{ID: "p"}, Dialect: "openai", Protocol: "openai-completions", BaseURL: endpoint, Name: "fixture"}
 		k := "fake"
 		if err := rt.Harness.Models.SaveProvider(ctx, &p, &k, nil); err != nil {
 			t.Fatal(err)
@@ -245,7 +248,7 @@ func densityDirectory(t *testing.T) {
 		for count < n {
 			w := densityOpen(t, c)
 			next := min(n, count+64)
-			densitySeed(t, w, count, next)
+			densitySeed(t, w, count, next, "http://127.0.0.1:1")
 			count = next
 			densityClose(t, w)
 		}
@@ -324,7 +327,7 @@ func densityDeletion(t *testing.T) {
 		var ws []*Workspace
 		for range 3 {
 			w := densityOpen(t, densityConfig(t, pool, dir))
-			densitySeed(t, w, 0, 1)
+			densitySeed(t, w, 0, 1, "http://127.0.0.1:1")
 			ws = append(ws, w)
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -354,5 +357,94 @@ func densityDeletion(t *testing.T) {
 	var count int
 	if err := pool.QueryRow("SELECT (SELECT count(*) FROM astral_host.documents)+(SELECT count(*) FROM astral_core.sessions)").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("unscoped pool reuse returned %d rows: %v", count, err)
+	}
+}
+
+// Compare a single hot workspace with the same parallelism spread across
+// workspaces. Run real submissions through the SDK and observe durable RunEnd.
+func densityActive(t *testing.T) {
+	const turns = 10
+	pool := densityPool(t)
+	for _, shape := range [][2]int{{1, 1}, {1, 16}, {16, 1}} {
+		n, sessions := shape[0], shape[1]
+		t.Run(fmt.Sprintf("%dx%d", n, sessions), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			var requests atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				tag := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")[0]
+				if err != nil || tag == "" || !strings.Contains(string(body), "workspace-"+tag) {
+					t.Errorf("wrong workspace input at %q, %v", r.URL.Path, err)
+				}
+				requests.Add(1)
+				out.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(out, `{"id":"reply","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]}`)
+			}))
+			defer srv.Close()
+			dir := t.TempDir()
+			start := make(chan struct{})
+			times := make([]time.Duration, n*sessions*turns)
+			var wg sync.WaitGroup
+			for i := range n {
+				w := densityOpen(t, densityConfig(t, pool, dir))
+				defer densityClose(t, w)
+				tag := fmt.Sprintf("%03d", i)
+				densitySeed(t, w, 0, sessions, srv.URL+"/"+tag)
+				for j := range sessions {
+					id := fmt.Sprintf("id-%06d", j)
+					sub, err := w.runtime.Harness.SubscribeSession(ctx, id, 128)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer sub.Close()
+					wg.Go(func() {
+						select {
+						case <-start:
+						case <-ctx.Done():
+							return
+						}
+						for turn := range turns {
+							input := Input{ID: fmt.Sprint("in-", turn), Text: "workspace-" + tag}
+							at := time.Now()
+							receipt, err := w.Submit(ctx, id, input)
+							if err != nil || receipt.Error != "" {
+								t.Errorf("submit: %v %s", err, receipt.Error)
+								return
+							}
+						events:
+							for {
+								select {
+								case <-ctx.Done():
+									t.Error(ctx.Err())
+									return
+								case e, ok := <-sub.Events:
+									if !ok {
+										t.Error("subscription closed")
+										return
+									}
+									if e.Core != nil && e.Core.Type == core.EventRunEnd {
+										if e.Core.Status != "completed" || e.Core.Error != "" {
+											t.Errorf("run: %s %s", e.Core.Status, e.Core.Error)
+											return
+										}
+										break events
+									}
+								}
+							}
+							times[(i*sessions+j)*turns+turn] = time.Since(at)
+						}
+					})
+				}
+			}
+			before := densityRead(t, pool)
+			waits := pool.Stats().WaitCount
+			close(start)
+			wg.Wait()
+			if requests.Load() != int64(len(times)) {
+				t.Fatalf("got %d requests, expected %d", requests.Load(), len(times))
+			}
+			densityReport(t, "active", before, times, pool, map[string]any{"workspaces": n, "sessions_each": sessions, "pool_waits": pool.Stats().WaitCount - waits})
+		})
 	}
 }

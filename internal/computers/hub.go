@@ -81,6 +81,7 @@ type Hub struct {
 	live                 map[string]*connection
 	waiting              map[string]map[chan struct{}]struct{}
 	nextConnection       uint64
+	statusRevision       uint64
 	admittedConnection   map[string]uint64
 	grants               map[string]domain.ExecutionBinding
 	grantPreparation     keylock.Locks
@@ -649,6 +650,7 @@ func (h *Hub) serveConnection(ctx context.Context, conn net.Conn, id string, hel
 	if h.live[id] == active {
 		h.dropConnectionGrantsLocked(active)
 		delete(h.live, id)
+		h.signalComputerLocked(id)
 		if active.temporary {
 			if active.gracefulLeave || (current.ExpiresAt != nil && time.Now().After(*current.ExpiresAt)) {
 				shouldCleanupNow = true
@@ -1009,6 +1011,14 @@ func (h *Hub) Forget(id string) {
 		h.revokeConnectionCredentials(active)
 		_ = active.peer.Close()
 	}
+}
+
+// A temporary registration carries a grace period that cannot be restarted
+// by idle eviction. Ordinary disconnected registrations do not pin the host.
+func (h *Hub) RequiresRuntime() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.live) > 0 || len(h.tempExpiryTimers) > 0 || len(h.tempGraceTimers) > 0
 }
 
 func (h *Hub) Close() error {

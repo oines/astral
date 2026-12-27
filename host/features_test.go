@@ -105,7 +105,7 @@ func TestSeparateHTTPEntryPoints(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		// The scopes can be mounted independently in either direction.
 		c := Config{Directory: t.TempDir(), Services: Services{Computers: true}, HTTP: HTTP{Authorize: owner, Routes: Routes{
-			Sessions: !enabled, Files: enabled, Diagnostics: enabled, BotAPI: !enabled, ACP: !enabled, BotTokens: enabled, ACPTokens: enabled,
+			Sessions: !enabled, Attachments: enabled, Files: enabled, Diagnostics: enabled, BotAPI: !enabled, ACP: !enabled, BotTokens: enabled, ACPTokens: enabled,
 		}}}
 		w := openWorkspace(t, c)
 		for path, want := range map[string]bool{
@@ -175,5 +175,29 @@ func TestDeletingComputerStillCleansDormantEndpoints(t *testing.T) {
 	}
 	if err := w.runtime.Store.Get(ctx, wake.Kind, endpoint.ID, &endpoint); !domain.IsMissing(err) {
 		t.Fatalf("endpoint survived deletion: %v", err)
+	}
+}
+
+func TestIndependentContentRoutes(t *testing.T) {
+	for _, files := range []bool{false, true} {
+		w := openWorkspace(t, Config{Directory: t.TempDir(), Services: Services{Computers: true}, HTTP: HTTP{Authorize: owner, Routes: Routes{
+			Sessions: !files, Diagnostics: files, BotAPI: true, Attachments: !files, Files: files, Models: files, ModelUsage: !files,
+		}}})
+		for _, prefix := range []string{"/api/v1", "/api/v1/bot"} {
+			for path, want := range map[string]bool{
+				"/sessions/{id}/history": files, "/sessions/{id}/entries/{entry}": files,
+				"/sessions/{id}/attachments": !files, "/files/{id}/content": !files,
+				"/computers/{id}/files/directory": files, "/sessions/{id}/computers/{computer}/files/content": files,
+			} {
+				if _, ok := w.api.Contract.Paths[prefix+path]; ok != want {
+					t.Errorf("route %s%s present=%t", prefix, path, ok)
+				}
+			}
+		}
+		for path, want := range map[string]bool{"/providers": files, "/usage/models": !files} {
+			if _, ok := w.api.Contract.Paths["/api/v1"+path]; ok != want {
+				t.Errorf("route %s present=%t", path, ok)
+			}
+		}
 	}
 }

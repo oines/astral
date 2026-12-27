@@ -18,11 +18,23 @@ func (r *runtime) usesSubagents() bool {
 	return r.service.options.Services.Subagents && !r.application.OmitSubagents
 }
 
-func (r *runtime) resolveTools(ctx context.Context) ([]core.Tool, error) {
-	if r.application.Tools == nil {
+func (s *Service) configureApplication(ctx context.Context, scope schema.SessionScope) (schema.SessionConfig, []core.Tool, error) {
+	config, err := s.options.ConfigureSession(ctx, scope)
+	if err != nil {
+		return config, nil, err
+	}
+	if config.CollectContext != nil && config.CollectContextReadOnly != nil {
+		return config, nil, domain.Invalid("configure only one context collector")
+	}
+	tools, err := resolveApplicationTools(ctx, config)
+	return config, tools, err
+}
+
+func resolveApplicationTools(ctx context.Context, config schema.SessionConfig) ([]core.Tool, error) {
+	if config.Tools == nil {
 		return nil, nil
 	}
-	tools, err := r.application.Tools(ctx)
+	tools, err := config.Tools(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -35,10 +47,10 @@ func (r *runtime) resolveTools(ctx context.Context) ([]core.Tool, error) {
 }
 
 func (r *runtime) syncApplicationTools(ctx context.Context, record domain.Session) error {
-	if r.application.Tools == nil {
+	if r.application.Tools == nil || r.creationSetup(ctx) != nil {
 		return nil
 	}
-	next, err := r.resolveTools(ctx)
+	next, err := resolveApplicationTools(ctx, r.application)
 	if err != nil {
 		return err
 	}

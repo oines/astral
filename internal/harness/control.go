@@ -229,42 +229,68 @@ func (s *Service) SelectComputer(ctx context.Context, id, computerID, cwd string
 	if snapshot.Running || snapshot.Maintenance {
 		return domain.Conflict("stop the Session before changing its Computer")
 	}
-	_, err = r.selectComputer(ctx, computerID, cwd)
+	_, err = r.selectComputer(ctx, computerID, cwd, false)
 	if err == nil {
 		err = r.refreshEnvironment(ctx)
 	}
 	return err
 }
-func (r *runtime) selectComputer(ctx context.Context, id, cwd string) (domain.ExecutionBinding, error) {
+
+func (r *runtime) selectComputer(ctx context.Context, id, cwd string, requireBinding bool) (domain.ExecutionBinding, error) {
 	if err := r.requireRunnable(ctx); err != nil {
 		return domain.ExecutionBinding{}, err
 	}
 	if !r.usesComputers() {
 		return domain.ExecutionBinding{}, domain.Offline("Computers disabled")
 	}
-	cwd, err := r.workingDirectory(ctx, id, cwd)
-	if err != nil {
-		return domain.ExecutionBinding{}, err
+	hub := r.service.Hub
+	if cwd == "" && r.service.options.DescribeComputer != nil {
+		env, err := r.computerDefaults(ctx, id)
+		if err != nil {
+			return domain.ExecutionBinding{}, err
+		}
+		cwd = env.DefaultCWD
+		// Selecting a disconnected, on-demand Computer is passive. Explicit
+		// paths and tool calls still require validation on the real device.
+		if !requireBinding && hub.AcquireComputer != nil && env.Available != nil && *env.Available {
+			var computer domain.Computer
+			if err := r.service.Store.Get(ctx, "computers", id, &computer); err != nil {
+				return domain.ExecutionBinding{}, err
+			}
+			if !hub.Status(computer).Online {
+				if err := hub.CheckAccess(ctx, domain.ExecutionBinding{AgentID: r.agentID, SessionID: r.id, ComputerID: id}); err != nil {
+					return domain.ExecutionBinding{}, err
+				}
+				if err := validateDefaultCWD(computer, cwd); err != nil {
+					return domain.ExecutionBinding{}, err
+				}
+				return domain.ExecutionBinding{}, r.saveComputerSelection(ctx, id, cwd)
+			}
+		}
 	}
-	b, release, err := r.service.Hub.Acquire(ctx, r.agentID, r.id, id, cwd)
+	b, release, err := hub.Acquire(ctx, r.agentID, r.id, id, cwd)
 	if release != nil {
 		defer release()
 	}
 	if err != nil {
 		return b, err
 	}
+	return b, r.saveComputerSelection(ctx, b.ComputerID, b.CWD)
+}
+
+func (r *runtime) saveComputerSelection(ctx context.Context, id, cwd string) error {
 	r.environmentMu.Lock()
 	defer r.environmentMu.Unlock()
 	var record domain.Session
-	if err = r.service.Store.Get(ctx, "sessions", r.id, &record); err != nil {
-		return b, err
+	if err := r.service.Store.Get(ctx, "sessions", r.id, &record); err != nil {
+		return err
 	}
-	record.ComputerID, record.CWD = b.ComputerID, b.CWD
-	if err = r.service.Store.Save(ctx, "sessions", &record.Meta, &record); err != nil {
-		return b, err
+	record.ComputerID, record.CWD = id, cwd
+	if err := r.service.Store.Save(ctx, "sessions", &record.Meta, &record); err != nil {
+		return err
 	}
 	r.service.notify(r.id)
-	return b, nil
+	return nil
 }
 
 func (r *runtime) continueLocked(ctx context.Context) error {
@@ -370,10 +396,7 @@ func (s *Service) Stop(ctx context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.cancelPassiveLocked(nil)
-	var wakeErr error
-	if s.WakeEndpoints != nil {
-		wakeErr = s.WakeEndpoints.StopSession(ctx, id)
-	}
+	wakeErr := s.stopWakeSession(ctx, id)
 	r.externalInspector, r.externalBatchID = nil, ""
 	if err := s.cancelModelFallback(ctx, id); err != nil {
 		return errors.Join(wakeErr, err)
@@ -396,7 +419,8 @@ func (s *Service) Compact(ctx context.Context, id, instructions string) error {
 		err = r.syncBusinessConfig(ctx)
 	}
 	if err == nil {
-		r.compacting++
+		r.compacting.Add(1)
+		s.directoryRevision.Add(1)
 	}
 	r.mu.Unlock()
 	if err != nil {
@@ -406,7 +430,8 @@ func (s *Service) Compact(ctx context.Context, id, instructions string) error {
 	defer func() {
 		if !completed {
 			r.mu.Lock()
-			r.compacting--
+			r.compacting.Add(-1)
+			s.directoryRevision.Add(1)
 			r.finishMaintenanceLocked(s.ctx, false)
 			r.mu.Unlock()
 		}
@@ -417,7 +442,7 @@ func (s *Service) Compact(ctx context.Context, id, instructions string) error {
 	s.Recall.NotifySession(id)
 	r.applyModelPriorityAtRunEnd(s.ctx)
 	r.mu.Lock()
-	r.compacting--
+	r.compacting.Add(-1)
 	completed = true
 	r.finishMaintenanceLocked(s.ctx, err == nil)
 	r.mu.Unlock()

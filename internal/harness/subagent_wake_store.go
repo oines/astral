@@ -35,6 +35,7 @@ func (r *runtime) sessionCoreStore() core.Store {
 func (s subagentWakeStore) Commit(ctx context.Context, id string, commit core.Commit) (core.Receipt, error) {
 	receipt, err := s.Store.Commit(ctx, id, commit)
 	if err == nil {
+		s.runtime.service.directoryRevision.Add(1)
 		if id == s.runtime.id {
 			s.runtime.recordRunProgress(commit.Entries, receipt.Version)
 		}
@@ -47,6 +48,7 @@ func (s subagentWakeStore) Commit(ctx context.Context, id string, commit core.Co
 func (s subagentWakeStore) LookupCommit(ctx context.Context, id, commitID string) (core.Receipt, error) {
 	receipt, err := s.Store.LookupCommit(ctx, id, commitID)
 	if err == nil {
+		s.runtime.service.directoryRevision.Add(1)
 		// Core also confirms a possibly durable write through LookupCommit when
 		// the original Commit/Fork response was lost.
 		s.runtime.service.wakeSubagents(id)
@@ -58,6 +60,7 @@ func (s subagentWakeStore) LookupCommit(ctx context.Context, id, commitID string
 func (s subagentWakeStore) Fork(ctx context.Context, request core.ForkRequest) (core.RuntimeState, error) {
 	state, err := s.Store.Fork(ctx, request)
 	if err == nil {
+		s.runtime.service.directoryRevision.Add(1)
 		s.runtime.service.wakeSubagents(request.TargetID)
 	}
 	return state, err

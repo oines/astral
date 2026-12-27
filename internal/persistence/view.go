@@ -80,3 +80,37 @@ func (r *ReadTx) ListKindNamespace(ctx context.Context, namespace string) ([]Kin
 	}
 	return records, rows.Err()
 }
+
+// ModelRecords reads the model directory and its connection metadata in one
+// snapshot. Do not fetch credential contents. PostgreSQL uses a single query,
+// avoiding a separate BEGIN, scope binding and COMMIT for every directory.
+func (s *Store) ModelRecords(ctx context.Context) (profiles, providers []Record, err error) {
+	if s.postgres == nil {
+		err = s.View(ctx, func(tx *ReadTx) error {
+			var e error
+			profiles, e = tx.List(ctx, "models")
+			if e != nil || len(profiles) == 0 {
+				return e
+			}
+			providers, e = tx.List(ctx, "providers")
+			return e
+		})
+		return
+	}
+	err = s.each(ctx, nil, `SELECT kind,id,revision,data FROM astral_host.documents
+ WHERE namespace_key=astral_host.scope() AND kind IN ('models','providers')
+ ORDER BY kind,id`, nil, func(row scanner) error {
+		var kind string
+		var rec Record
+		if err := row.Scan(&kind, &rec.ID, &rec.Revision, &rec.Data); err != nil {
+			return err
+		}
+		if kind == "models" {
+			profiles = append(profiles, rec)
+		} else {
+			providers = append(providers, rec)
+		}
+		return nil
+	})
+	return
+}

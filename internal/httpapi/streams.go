@@ -68,7 +68,7 @@ func (a *API) stream(suffix, id, content string, handler http.HandlerFunc, botSe
 	}
 	describe(op)
 	a.mux.HandleFunc("GET "+path, handler)
-	if botSession != nil {
+	if botSession != nil && a.botMux != nil {
 		describe(a.botRawRoute(op, handler, botSession))
 	}
 }

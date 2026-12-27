@@ -9,7 +9,6 @@ import (
 	"github.com/oines/astral-core/models"
 	"github.com/oines/astral-core/models/integration"
 	"github.com/oines/astral/internal/domain"
-	"github.com/oines/astral/internal/persistence"
 )
 
 // DescribeProfile attaches executable controls for API consumers. An invalid
@@ -84,16 +83,7 @@ func (b *Bridge) ListProfiles(ctx context.Context) ([]domain.ModelProfile, error
 }
 
 func (b *Bridge) walkProfiles(ctx context.Context, prepare func(int), visit func(domain.ModelProfile, domain.ModelValues)) error {
-	var profiles, connections []persistence.Record
-	err := b.Store.View(ctx, func(tx *persistence.ReadTx) error {
-		var err error
-		profiles, err = tx.List(ctx, "models")
-		if err != nil || len(profiles) == 0 {
-			return err
-		}
-		connections, err = tx.List(ctx, "providers")
-		return err
-	})
+	profiles, connections, err := b.Store.ModelRecords(ctx)
 	if err != nil {
 		return err
 	}

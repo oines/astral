@@ -19,7 +19,15 @@ func (s *Service) handleTemporaryComputerConnected(computer domain.Computer) {
 }
 
 func (s *Service) cleanupTemporaryComputerAsync(id string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.workers.Add(1)
+	s.mu.Unlock()
+	defer s.workers.Done()
+	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
 	defer cancel()
 	_ = s.CleanupTemporaryComputer(ctx, id)
 }

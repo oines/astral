@@ -24,23 +24,23 @@ type HTTP struct {
 // Routes selects endpoint groups. Enabling a route never starts a service.
 // Overview includes Bot, session and model summaries, preferences and usage.
 // Bootstrap lists schedules and Computers only with their routes. Sessions includes
-// events and frozen images. Files controls live Computer files and uploads.
+// events and frozen images. Attachments controls uploads and referenced files. Files enables path access.
 // SelectComputer changes a session's Computer or working directory.
-// Diagnostics exposes model requests and rollout exports to authorized owners.
+// Diagnostics exposes raw history, entries, model requests and rollout exports.
 // Protocol access and owner token management are separate choices.
 type Routes struct {
 	Overview, Preferences                                       bool
 	ListBots, CreateBots, UpdateBots, DeleteBots                bool
-	Models, Search, Sessions, Channels                          bool
+	Models, ModelUsage, Search, Sessions, Channels              bool
 	Schedules, WakeEndpoints                                    bool
-	Files, Diagnostics, SelectComputer                          bool
+	Attachments, Files, Diagnostics, SelectComputer             bool
 	Computers, EnrollComputers, ManageComputers, ComputerTunnel bool
 	BotAPI, BotTokens, ACP, ACPTokens                           bool
 }
 
 func (w *Workspace) register(c HTTP, version string) {
 	rt := &w.runtime
-	api := httpapi.NewWorkspace(httpapi.Config{Harness: rt.Harness, Channels: rt.Channels, PublicURL: c.PublicURL, Version: version})
+	api := httpapi.NewEmbedded(httpapi.Config{Harness: rt.Harness, Channels: rt.Channels, PublicURL: c.PublicURL, Version: version}, c.Routes.BotAPI)
 	w.api = api
 	r, s := c.Routes, rt.Harness.Services()
 	api.RegisterBots(r.ListBots, r.CreateBots, r.UpdateBots, r.DeleteBots)
@@ -51,6 +51,9 @@ func (w *Workspace) register(c HTTP, version string) {
 	}
 	if r.Preferences {
 		api.RegisterPreferences()
+	}
+	if r.ModelUsage {
+		api.RegisterModelUsage()
 	}
 	if r.Models {
 		api.RegisterModels()
@@ -66,6 +69,9 @@ func (w *Workspace) register(c HTTP, version string) {
 	}
 	if r.WakeEndpoints && s.WakeEndpoints {
 		api.RegisterWakeEndpoints()
+	}
+	if r.Attachments && s.Computers {
+		api.RegisterAttachments()
 	}
 	if r.Files && s.Computers {
 		api.RegisterFiles()

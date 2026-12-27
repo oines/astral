@@ -7,6 +7,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -19,14 +20,16 @@ import (
 
 const (
 	setNamespace = "SELECT set_config('astral.namespace_key',$1,true)"
-	// The IM inbox advances a durable sequence cursor. Its writers must see
-	// earlier commits before assigning a sequence or changing dependencies.
-	// Keep unrelated namespaces independent, including when sharing a pool.
-	setWriter = setNamespace + ", pg_advisory_xact_lock(hashtextextended('astral_host/'||$1,0))"
+	// Atomic statements may run in parallel, but must not interleave with
+	// multi-step updates. The observation_head row orders IM cursors.
+	writerKey       = "hashtextextended('astral_host/'||$1,0)"
+	setAtomicWriter = setNamespace + ", pg_advisory_xact_lock_shared(" + writerKey + ")"
+	setWriter       = setNamespace + ", pg_advisory_xact_lock(" + writerKey + ")"
 )
 
 type postgresStore struct {
 	scope string
+	hot   hotDocuments
 }
 
 func postgresNamespaceKey(namespace string) (string, error) {
@@ -51,9 +54,13 @@ func MigratePostgres(ctx context.Context, pool *sql.DB) error {
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('astral_host/migrate',0))"); err != nil {
 		return err
 	}
-	var exists bool
-	if err = tx.QueryRowContext(ctx, "SELECT to_regnamespace('astral_host') IS NOT NULL").Scan(&exists); err != nil {
+	var exists, legacy bool
+	if err = tx.QueryRowContext(ctx, `SELECT to_regnamespace('astral_host') IS NOT NULL,
+ EXISTS(SELECT FROM pg_namespace WHERE nspname ~ '^astral_host_[0-9a-f]{48}$')`).Scan(&exists, &legacy); err != nil {
 		return err
+	}
+	if legacy {
+		return errors.New("found pre-release Host schemas; migrate their contents before using shared tables")
 	}
 	if !exists {
 		if _, err = tx.ExecContext(ctx, postgresSchemaV1); err != nil {
@@ -153,7 +160,7 @@ func (s *Store) PostgresSchema() string {
 // A pgx batch runs in one implicit transaction. Bind scope and read in
 // a single round trip without keeping state on an idle pooled connection.
 // Scan within Raw so neither the driver nor borrowed rows can escape.
-func (s *Store) postgresRead(ctx context.Context, query string, args []any, read func(pgx.BatchResults) error) error {
+func (s *Store) postgresBatch(ctx context.Context, bind, query string, args []any, read func(pgx.BatchResults) error) error {
 	c, err := s.readDB.Conn(ctx)
 	if err != nil {
 		return err
@@ -165,7 +172,7 @@ func (s *Store) postgresRead(ctx context.Context, query string, args []any, read
 			return errors.New("PostgreSQL Host storage requires pgx/v5/stdlib")
 		}
 		batch := &pgx.Batch{}
-		batch.Queue(setNamespace, s.postgres.scope)
+		batch.Queue(bind, s.postgres.scope)
 		batch.Queue(query, args...)
 		results := conn.Conn().SendBatch(ctx, batch)
 		defer func() {
@@ -178,4 +185,23 @@ func (s *Store) postgresRead(ctx context.Context, query string, args []any, read
 		}
 		return read(results)
 	})
+}
+
+// Keep a single-statement mutation and its workspace binding in the same
+// implicit transaction. Do not publish a change until the batch is closed.
+func (s *Store) postgresExec(ctx context.Context, key ChangeKey, query string, args []any) (sql.Result, error) {
+	var result driver.RowsAffected
+	err := s.postgresBatch(ctx, setAtomicWriter, query, args, func(b pgx.BatchResults) error {
+		tag, err := b.Exec()
+		result = driver.RowsAffected(tag.RowsAffected())
+		return err
+	})
+	if err != nil {
+		s.notifyChanges(key) // The response may have been lost after commit.
+		return nil, err
+	}
+	if result != 0 {
+		s.notifyChanges(key)
+	}
+	return result, nil
 }

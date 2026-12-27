@@ -103,3 +103,43 @@ func (w *Workspace) CallModel(ctx context.Context, profileID string, request cor
 	defer leave()
 	return w.runtime.Harness.Models.CallModel(ctx, profileID, request, emit)
 }
+
+// GetBot reads the current revision for an application-owned update.
+// Merge permitted changes into this value before calling UpdateBot.
+func (w *Workspace) GetBot(ctx context.Context, id string) (Bot, error) {
+	ctx, leave, err := w.enter(ctx)
+	if err != nil {
+		return Bot{}, err
+	}
+	defer leave()
+	var bot Bot
+	if err := w.runtime.Store.Get(ctx, "agents", id, &bot); err != nil {
+		return Bot{}, err
+	}
+	if bot.Deletion {
+		return Bot{}, domain.Missing("Bot", id)
+	}
+	return bot, nil
+}
+
+// Continue attempts to start already accepted work, e.g. after a transient
+// configuration failure. Repeating Submit with the same ID only reads its receipt.
+func (w *Workspace) Continue(ctx context.Context, sessionID string) error {
+	ctx, leave, err := w.enter(ctx)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	return w.runtime.Harness.Continue(ctx, sessionID)
+}
+
+// DecideApproval completes a host-requested approval, including a child
+// invocation. It does not grant the browser control over a child Session.
+func (w *Workspace) DecideApproval(ctx context.Context, sessionID, approvalID string, decision core.ApprovalDecision) error {
+	ctx, leave, err := w.enter(ctx)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	return w.runtime.Harness.DecideApproval(ctx, sessionID, approvalID, decision)
+}

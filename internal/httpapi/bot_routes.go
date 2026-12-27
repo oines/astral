@@ -21,6 +21,9 @@ func (a *API) BotHandler() http.Handler { return a.botHandler }
 func botOperationID(id string) string { return "bot" + strings.ToUpper(id[:1]) + id[1:] }
 
 func botRoute[Request, Response any](a *API, method, path, id, tag string, handler func(*http.Request, Request) (Response, error), query ...httpcontract.Parameter) {
+	if a.botMux == nil {
+		return
+	}
 	httpcontract.Register(a.Contract, a.botMux, httpcontract.Operation{
 		Method: method, Path: BotAPIPrefix + path, ID: botOperationID(id), Tag: tag, BotAuth: true, Query: query,
 		CompressJSON: id == sessionTimelineOperation,
@@ -142,13 +145,13 @@ func (a *API) botSessionStream(w http.ResponseWriter, r *http.Request, id string
 			}
 		}
 	}()
-	handler(w, scoped.WithContext(ctx))
+	serveAuthorized(w, scoped.WithContext(ctx), handler)
 }
 
 func (a *API) botOpenAPI(w http.ResponseWriter, _ *http.Request) {
 	doc := a.Contract.Document()
 	paths := make(map[string]any)
-	for path, definition := range a.Contract.Paths {
+	for path, definition := range a.Contract.Full().Paths {
 		if IsBotAPIPath(path) {
 			paths[path] = definition
 		}

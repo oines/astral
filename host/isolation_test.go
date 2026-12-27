@@ -44,6 +44,9 @@ func sharedPool(t *testing.T) *sql.DB {
 			t.Error(err)
 		}
 	})
+	if err := InitializePostgres(t.Context(), pool); err != nil {
+		t.Fatal(err)
+	}
 	return pool
 }
 func openWorkspace(t *testing.T, c Config) *Workspace {
@@ -53,13 +56,12 @@ func openWorkspace(t *testing.T, c Config) *Workspace {
 		t.Fatal(err)
 	}
 	if pg := c.Postgres; pg != nil {
-		for _, name := range []string{w.runtime.Store.PostgresSchema(), w.runtime.CoreStore.(*postgres.Store).Schema()} {
-			t.Cleanup(func() {
-				if _, err := pg.Pool.Exec("DROP SCHEMA IF EXISTS " + name + " CASCADE"); err != nil {
-					t.Error(err)
-				}
-			})
-		}
+		t.Cleanup(func() {
+			ctx := context.Background()
+			if err := errors.Join(postgres.DeleteNamespace(ctx, pg.Pool, pg.Namespace), persistence.DeletePostgresNamespace(ctx, pg.Pool, pg.Namespace)); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 	t.Cleanup(func() {
 		if err := w.Close(); err != nil {
@@ -88,7 +90,7 @@ func sharedServer(t *testing.T, pool *sql.DB) {
 		revoke[i] = expire
 		t.Cleanup(expire)
 		c := Config{Directory: filepath.Join(root, name), Services: Services{Computers: true}, HTTP: HTTP{
-			Routes: Routes{Overview: true, Sessions: true, Files: true, ListBots: true, Models: true, Computers: true},
+			Routes: Routes{Overview: true, Sessions: true, Attachments: true, Files: true, ListBots: true, Models: true, Computers: true},
 			Authorize: func(r *http.Request) context.Context {
 				if r.Header.Get("Authorization") != "Bearer "+name {
 					return nil
@@ -294,4 +296,28 @@ func TestCloseWhileRequestBodyStalled(t *testing.T) {
 		t.Fatal("shutdown waits for the sender")
 	}
 	openWorkspace(t, c)
+}
+
+func TestPostgresComputerIdentityFollowsWorkspace(t *testing.T) {
+	c := Config{Directory: t.TempDir(), Services: Services{Computers: true}, Postgres: &Postgres{Pool: sharedPool(t), Namespace: rand.Text(), Key: bytes.Repeat([]byte{1}, 32)}}
+	register := func() string {
+		w := openWorkspace(t, c)
+		creds, err := w.RegisterComputer(t.Context(), ComputerRegistration{Name: "test", ServerURL: "https://example.test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return creds.ServerPin
+	}
+	initial := register()
+	c.Directory = t.TempDir()
+	if initial == "" || register() != initial {
+		t.Fatal("pin changed with worker directory")
+	}
+	c.Postgres = &Postgres{Pool: c.Postgres.Pool, Namespace: rand.Text(), Key: bytes.Repeat([]byte{2}, 32)}
+	if register() == initial {
+		t.Fatal("workspaces shared identity")
+	}
 }

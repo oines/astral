@@ -52,3 +52,16 @@ func (s *Store) ListVisibleBotSessions(ctx context.Context, botID, cwd, afterID 
 	}
 	return entries, nil
 }
+
+// ActiveSessionRoutes keeps repeated workspace starts and binding updates
+// independent of the number of ordinary, unrelated sessions.
+func (s *Store) ActiveSessionRoutes(ctx context.Context) ([]Record, error) {
+	if s.postgres == nil {
+		return s.List(ctx, "sessions")
+	}
+	return s.documents(ctx, nil, `SELECT id,revision,data FROM astral_host.documents
+ WHERE namespace_key=astral_host.scope() AND kind='sessions'
+ AND (astral_host.fields(data)->>'subagent_parent_id' IS NOT NULL OR astral_host.fields(data)->>'binding_id' IS NOT NULL)
+ AND astral_host.fields(data)->>'archived' IS DISTINCT FROM 'true'
+ AND astral_host.fields(data)->>'deletion' IS NULL ORDER BY id`)
+}

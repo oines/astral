@@ -9799,6 +9799,17 @@
     "/api/v1/bootstrap": {
       "get": {
         "operationId": "bootstrap",
+        "parameters": [
+          {
+            "description": "Return empty session and computer directories when the client loads them separately.",
+            "in": "query",
+            "name": "compact",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

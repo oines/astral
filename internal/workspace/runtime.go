@@ -19,7 +19,6 @@ import (
 	"github.com/oines/astral/internal/modelbridge"
 	"github.com/oines/astral/internal/modelusage"
 	"github.com/oines/astral/internal/persistence"
-	"github.com/oines/astral/internal/securetransport"
 	"github.com/oines/astral/internal/skills"
 )
 
@@ -50,7 +49,7 @@ type Options struct {
 func (w *Runtime) Prepare(ctx context.Context, opts Options) error {
 	directory := opts.Directory
 	if opts.Harness.Services.Computers {
-		identity, err := securetransport.Load(filepath.Join(directory, "computer-identity"))
+		identity, err := computerIdentity(ctx, w.Store, directory)
 		if err != nil {
 			return err
 		}
@@ -83,7 +82,7 @@ func (w *Runtime) Prepare(ctx context.Context, opts Options) error {
 		w.Channels = channels.New(w.Store, w.Harness)
 	}
 	if w.Hub != nil {
-		gw := gateway.New(w.Harness, w.Channels)
+		gw := gateway.NewRuntime(w.Harness, w.Channels)
 		w.Hub.Gateway = gw.Handle
 		if w.Harness.WakeEndpoints != nil {
 			w.Hub.Wake = gw.HandleWake
@@ -94,9 +93,13 @@ func (w *Runtime) Prepare(ctx context.Context, opts Options) error {
 }
 
 // StartBackground runs after channel recovery and any managed local connection.
-func (w *Runtime) StartBackground(ctx context.Context) error {
+func (w *Runtime) StartBackground(ctx context.Context, resume bool) error {
 	if w.Harness.Schedules != nil {
-		if err := w.Harness.Schedules.Start(ctx); err != nil {
+		start := w.Harness.Schedules.Start
+		if resume {
+			start = w.Harness.Schedules.Resume
+		}
+		if err := start(ctx); err != nil {
 			return err
 		}
 	}

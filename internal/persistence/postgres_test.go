@@ -357,3 +357,44 @@ func TestPostgresObservationOrderIsLocalToWorkspace(t *testing.T) {
 		}
 	}
 }
+
+func TestPostgresIndependentWritersShareAdmission(t *testing.T) {
+	pool := postgresPool(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s, err := OpenPostgres(ctx, pool, postgresNamespace(t, pool), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// Hold an atomic writer open. Another independent mutation can finish
+	// but a read/modify/write transaction must wait for both to commit.
+	tx, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, setAtomicWriter, s.postgres.scope); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveMaintenance(ctx, "test", "other", "pending", "independent"); err != nil {
+		t.Fatal(err)
+	}
+	limited, stop := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer stop()
+	err = s.Update(limited, func(*Tx) error {
+		t.Fatal("exclusive writer bypassed a pending atomic mutation")
+		return nil
+	})
+	if err == nil || limited.Err() == nil {
+		t.Fatalf("expected a blocked update, got %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(ctx, func(tx *Tx) error {
+		return tx.DeleteMaintenance(ctx, "test", "other")
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

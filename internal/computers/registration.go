@@ -111,7 +111,13 @@ func (h *Hub) WaitComputer(ctx context.Context, id string) error {
 	}
 }
 
+func (h *Hub) StatusRevision() uint64 {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.statusRevision
+}
 func (h *Hub) signalComputerLocked(id string) {
+	h.statusRevision++
 	for waiter := range h.waiting[id] {
 		select {
 		case waiter <- struct{}{}:

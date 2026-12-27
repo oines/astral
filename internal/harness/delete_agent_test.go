@@ -121,7 +121,7 @@ func TestDeleteAgentWithoutChannels(t *testing.T) {
 			}
 			if tc.committed {
 				// The previous process stopped after sealing the Bot and its sessions.
-				if err := f.service.beginAgentDeletion(f.ctx, f.agent.ID, f.agent.Revision); err != nil {
+				if err := f.service.sealAgentSessionsForDeletion(f.ctx, f.agent.ID, f.agent.Revision); err != nil {
 					t.Fatal(err)
 				}
 			} else {

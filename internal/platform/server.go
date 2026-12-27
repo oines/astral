@@ -306,7 +306,7 @@ func (s *Server) Start() error {
 			s.mu.Unlock()
 		}
 	}
-	if err := s.StartBackground(s.ctx); err != nil {
+	if err := s.StartBackground(s.ctx, false); err != nil {
 		return err
 	}
 	s.startUpdateChecks()

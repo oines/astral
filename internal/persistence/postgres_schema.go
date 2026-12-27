@@ -45,6 +45,11 @@ CREATE INDEX sessions_by_agent ON astral_host.documents (namespace_key, (astral_
 CREATE INDEX pending_deletions ON astral_host.documents (namespace_key, kind, id)
   WHERE (kind='agents' AND astral_host.fields(data)->>'deletion'='true')
      OR (kind='sessions' AND astral_host.fields(data)->>'deletion' IS NOT NULL);
+CREATE INDEX active_session_routes ON astral_host.documents(namespace_key,id)
+  WHERE kind='sessions' AND (astral_host.fields(data)->>'subagent_parent_id' IS NOT NULL
+    OR astral_host.fields(data)->>'binding_id' IS NOT NULL)
+    AND astral_host.fields(data)->>'archived' IS DISTINCT FROM 'true'
+    AND astral_host.fields(data)->>'deletion' IS NULL;
 CREATE INDEX processes_by_session ON astral_host.documents (namespace_key, (astral_host.fields(data)->>'session_id'), id)
   WHERE kind='process_outputs';
 CREATE INDEX outbox_pending ON astral_host.documents (namespace_key, id)

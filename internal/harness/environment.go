@@ -67,13 +67,13 @@ func (s *Service) InitializeSession(ctx context.Context, id string) error {
 			} else if s.options.DescribeComputer != nil {
 				// Initialize the directory used by the UI without starting a
 				// disconnected Computer. The Daemon validates it on first use.
-				cwd, err := r.workingDirectory(ctx, record.ComputerID, "")
+				env, err := r.computerDefaults(ctx, record.ComputerID)
 				if err != nil {
 					return err
 				}
-				if cwd != "" {
-					if computer.OS != "" && !computers.AbsoluteTargetPath(computer.OS, cwd) {
-						return domain.Invalid("default working directory must be absolute on the target Computer")
+				if cwd := env.DefaultCWD; cwd != "" {
+					if err := validateDefaultCWD(computer, cwd); err != nil {
+						return err
 					}
 					record.CWD = cwd
 					if err := s.Store.Save(ctx, "sessions", &record.Meta, &record); err != nil {
@@ -437,7 +437,14 @@ func (r *runtime) collectEnvironment(ctx context.Context) (map[string]any, error
 			var err error
 			env, err = r.describeComputer(ctx, id)
 			if err != nil {
-				return nil, err
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				if id == record.ComputerID {
+					return nil, err
+				}
+				allowed = append(allowed, map[string]any{"id": id, "status": "unavailable"})
+				continue
 			}
 		}
 		value := map[string]any{"id": id, "name": computer.Name, "kind": computer.Kind, "os": status.OS, "arch": status.Arch, "online": status.Online, "revoked": computer.Revoked}
@@ -500,22 +507,28 @@ func (r *runtime) collectEnvironment(ctx context.Context) (map[string]any, error
 	return info, nil
 }
 
-func (r *runtime) rememberBinding(ctx context.Context, binding domain.ExecutionBinding) error {
-	if err := r.service.Store.Update(ctx, func(tx *persistence.Tx) error {
+func validateDefaultCWD(computer domain.Computer, cwd string) error {
+	if cwd != "" && computer.OS != "" && !computers.AbsoluteTargetPath(computer.OS, cwd) {
+		return domain.Invalid("default working directory must be absolute on the target Computer")
+	}
+	return nil
+}
+
+func (r *runtime) rememberBinding(ctx context.Context, previousCWD string, binding domain.ExecutionBinding) error {
+	return r.service.Store.Update(ctx, func(tx *persistence.Tx) error {
 		var record domain.Session
 		if err := tx.Get(ctx, "sessions", r.id, &record); err != nil {
 			return err
 		}
-		if record.ComputerID != binding.ComputerID || record.CWD != "" && record.CWD != binding.CWD {
+		// The target Daemon normalizes the requested path on its own OS.
+		// Compare against the original selection before adopting that path.
+		if record.ComputerID != binding.ComputerID || record.CWD != previousCWD && record.CWD != binding.CWD {
 			return domain.Conflict("Session environment changed while binding its Computer")
 		}
-		if record.CWD != "" {
+		if record.CWD == binding.CWD {
 			return nil
 		}
 		record.CWD = binding.CWD
 		return tx.Save(ctx, "sessions", &record.Meta, &record)
-	}); err != nil {
-		return err
-	}
-	return nil
+	})
 }

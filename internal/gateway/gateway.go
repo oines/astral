@@ -76,7 +76,15 @@ type SessionPresentation struct {
 }
 
 func New(h *harness.Service, c *channels.Service) *Service {
-	s := &Service{Harness: h, Channels: c, Contract: httpcontract.New(), mux: http.NewServeMux()}
+	return assemble(h, c, httpcontract.New())
+}
+
+// NewRuntime delays OpenAPI expansion until a command asks for the full schema.
+func NewRuntime(h *harness.Service, c *channels.Service) *Service {
+	return assemble(h, c, httpcontract.Deferred())
+}
+func assemble(h *harness.Service, c *channels.Service, contract *httpcontract.Contract) *Service {
+	s := &Service{Harness: h, Channels: c, Contract: contract, mux: http.NewServeMux()}
 	if h == nil || h.Schedules != nil {
 		s.scheduleRoutes()
 	}
