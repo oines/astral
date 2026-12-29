@@ -14,6 +14,51 @@ import (
 	testfs "github.com/oines/astral/internal/testkit/fs"
 )
 
+func TestDiscoveryExtendsManagedSkillsOnlyForBoundBot(t *testing.T) {
+	ctx := t.Context()
+	m := newManagedSkills(t.TempDir())
+	builtin, fetch := managedTestArchive(t, "", 0, "builtin")
+	if err := m.applyBuiltin(ctx, builtin, fetch); err != nil {
+		t.Fatal(err)
+	}
+	for _, bot := range []string{testSkillBot, "other-bot"} {
+		shared, pull := managedTestArchive(t, "shared-"+bot, 1, bot)
+		if err := m.applyShared(ctx, bot, shared, pull); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home, cwd, extra := t.TempDir(), t.TempDir(), t.TempDir()
+	b := domain.ExecutionBinding{CWD: cwd, AgentID: testSkillBot}
+	project := filepath.Join(cwd, ".agents", "skills")
+	guide := filepath.Join(cwd, "AGENTS.md")
+	writeManagedSkillTestFile(t, guide, "workspace guide")
+	writeManagedSkillTestFile(t, filepath.Join(extra, "AGENTS.md"), "host guide")
+	writeManagedSkillTestFile(t, filepath.Join(extra, "demo", "SKILL.md"), managedTestSkillMD("extra", "extra"))
+	writeManagedSkillTestFile(t, filepath.Join(project, "demo", "SKILL.md"), managedTestSkillMD("project", "project"))
+	opts := &schema.DiscoveryOptions{IncludeDefaults: true, SkillRoots: []string{extra, project}, GuidanceFiles: []string{guide, filepath.Join(extra, "AGENTS.md")}}
+	for _, enabled := range []bool{true, false} {
+		s := environmentScanner{ctx: ctx, managed: m}
+		got, err := s.discover(home, b, enabled, opts)
+		if err != nil || got.AgentsMD.Content != "workspace guide" || len(got.Guidance) != 1 || got.Guidance[0].Content != "host guide" {
+			t.Fatalf("guidance: %+v %v", got, err)
+		}
+		want := map[string]string{"extra": "host", "project": "workspace"}
+		if enabled {
+			want["builtin-test"] = builtinSkillScope
+			want["shared-"+testSkillBot] = sharedSkillScope
+		}
+		for _, skill := range got.Skills {
+			if want[skill.Name] != skill.Scope {
+				t.Fatalf("unexpected or repeated skill %+v", skill)
+			}
+			delete(want, skill.Name)
+		}
+		if len(want) != 0 {
+			t.Fatalf("missing %v in %+v", want, got.Skills)
+		}
+	}
+}
+
 func discoverEnvironment(ctx context.Context, home string, b domain.ExecutionBinding, managed ...*managedSkills) (EnvironmentDiscovery, error) {
 	scanner := environmentScanner{ctx: ctx}
 	if len(managed) > 0 {

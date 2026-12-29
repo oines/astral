@@ -249,7 +249,9 @@ func modelEnvironment(snapshot map[string]any, previous, current environmentMeta
 		}
 		roots := []computers.DiscoveryRoot{}
 		for _, root := range discovery.SkillRoots {
-			if root.Status != "ok" {
+			// Custom locations cannot be inferred from the Computer's home or
+			// workspace. Keep them discoverable even before the first skill exists.
+			if root.Status != "ok" || root.Scope == "host" {
 				roots = append(roots, root)
 			}
 		}

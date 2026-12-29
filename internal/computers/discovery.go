@@ -24,6 +24,17 @@ const EnvironmentDiscoveryCapability = "environment.discover"
 // Use a distinct method so a legacy peer can never silently scan its defaults
 // when the host specified a different set of directories.
 const customDiscoveryCapability = "environment.discover.custom"
+const extendedDiscoveryCapability = "environment.discover.extend"
+
+func discoveryMethod(options *schema.DiscoveryOptions) string {
+	if options == nil {
+		return EnvironmentDiscoveryCapability
+	}
+	if options.IncludeDefaults {
+		return extendedDiscoveryCapability
+	}
+	return customDiscoveryCapability
+}
 
 const (
 	maxDiscoveryFileBytes = 1 << 20
@@ -102,7 +113,19 @@ func emptyDiscovery(b domain.ExecutionBinding) EnvironmentDiscovery {
 
 func (s *environmentScanner) discover(home string, b domain.ExecutionBinding, includeManaged bool, options *schema.DiscoveryOptions) (EnvironmentDiscovery, error) {
 	s.result = emptyDiscovery(b)
-	if options == nil {
+	if options != nil {
+		if len(options.SkillRoots)+len(options.GuidanceFiles) > maxDiscoveryEntries {
+			return EnvironmentDiscovery{}, domain.Invalid("too many discovery sources")
+		}
+		for _, paths := range [][]string{options.SkillRoots, options.GuidanceFiles} {
+			for _, path := range paths {
+				if !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
+					return EnvironmentDiscovery{}, domain.Invalid("discovery paths must be absolute on the target Computer")
+				}
+			}
+		}
+	}
+	if options == nil || options.IncludeDefaults {
 		// Only this exact file is workspace guidance. Never walk parents.
 		s.result.AgentsMD = s.guidance(filepath.Join(b.CWD, "AGENTS.md"))
 		s.scanRoot(DiscoveryRoot{Path: filepath.Join(home, ".agents", "skills"), Scope: "global", Status: "ok"})
@@ -126,26 +149,30 @@ func (s *environmentScanner) discover(home string, b domain.ExecutionBinding, in
 			}
 			return a.Path < b.Path
 		})
-	} else {
-		if len(options.SkillRoots)+len(options.GuidanceFiles) > maxDiscoveryEntries {
-			return EnvironmentDiscovery{}, domain.Invalid("too many discovery sources")
-		}
-		for _, paths := range [][]string{options.SkillRoots, options.GuidanceFiles} {
-			for _, path := range paths {
-				if !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
-					return EnvironmentDiscovery{}, domain.Invalid("discovery paths must be absolute on the target Computer")
-				}
-			}
-		}
+	}
+	if options != nil {
 		for _, path := range options.GuidanceFiles {
 			if err := s.ctx.Err(); err != nil {
 				return EnvironmentDiscovery{}, err
 			}
+			if options.IncludeDefaults && filepath.Clean(path) == s.result.AgentsMD.Path {
+				continue
+			}
 			s.result.Guidance = append(s.result.Guidance, s.guidance(path))
+		}
+		var defaults map[string]bool
+		if options.IncludeDefaults && len(options.SkillRoots) > 0 {
+			defaults = make(map[string]bool, len(s.result.SkillRoots))
+			for _, root := range s.result.SkillRoots {
+				defaults[root.Path] = true
+			}
 		}
 		for _, path := range options.SkillRoots {
 			if err := s.ctx.Err(); err != nil {
 				return EnvironmentDiscovery{}, err
+			}
+			if defaults != nil && defaults[filepath.Clean(path)] {
+				continue
 			}
 			s.scanRoot(DiscoveryRoot{Path: path, Scope: "host", Status: "ok"})
 		}

@@ -157,6 +157,12 @@ func TestDiscoveryOptionsReplaceDefaultsAndKeepSourceOrder(t *testing.T) {
 		}
 	}
 
+	extended := *opts
+	extended.IncludeDefaults = true
+	result, err = s.hub.DiscoverWithOptions(s.ctx, binding, &extended)
+	if err != nil || len(result.Skills) != 4 || result.AgentsMD.Content != "ignored" || len(result.Guidance) != 2 {
+		t.Fatalf("extended discovery lost a source: %+v %v", result, err)
+	}
 	// A legacy Daemon supports default discovery but cannot honor custom roots.
 	legacy, err := computers.NewDaemon(t.TempDir(), s.daemons[0].Credentials)
 	if err != nil {
@@ -168,6 +174,10 @@ func TestDiscoveryOptionsReplaceDefaultsAndKeepSourceOrder(t *testing.T) {
 	go func() { _ = legacy.Connect(s.ctx) }()
 	waitOnline(t, s, binding.ComputerID, legacy.Hello.BootID)
 	binding = s.bind(t, 0)
+	result, err = s.hub.DiscoverWithOptions(s.ctx, binding, &extended)
+	if err != nil || result.Status != "unsupported" {
+		t.Fatalf("silently ignored an extension: %+v %v", result, err)
+	}
 	result, err = s.hub.DiscoverWithOptions(s.ctx, binding, opts)
 	if err != nil || result.Status != "unsupported" || len(result.SkillRoots) != 0 {
 		t.Fatalf("legacy Daemon must not fall back: %+v, %v", result, err)

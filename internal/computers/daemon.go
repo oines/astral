@@ -114,7 +114,7 @@ func NewDaemon(root string, credentials Credentials) (*Daemon, error) {
 			return nil, fmt.Errorf("invalid container information: %w", err)
 		}
 	}
-	capabilities := []string{EnvironmentDiscoveryCapability, customDiscoveryCapability, FileListCapability, ProcessStreamCapability}
+	capabilities := []string{EnvironmentDiscoveryCapability, customDiscoveryCapability, extendedDiscoveryCapability, FileListCapability, ProcessStreamCapability}
 	var managed *managedSkills
 	var initialCWD string
 	if credentials.Temporary {
@@ -551,8 +551,8 @@ func (d *Daemon) handle(ctx context.Context, generation *daemonConnection, reque
 	if err != nil {
 		return err
 	}
-	if request.Method == EnvironmentDiscoveryCapability || request.Method == customDiscoveryCapability {
-		if (request.Method == customDiscoveryCapability) != (call.Discovery != nil) {
+	if request.Method == EnvironmentDiscoveryCapability || request.Method == customDiscoveryCapability || request.Method == extendedDiscoveryCapability {
+		if request.Method != discoveryMethod(call.Discovery) {
 			return domain.Invalid("invalid environment discovery request")
 		}
 		scanner := environmentScanner{ctx: ctx, managed: d.skills}

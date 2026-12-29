@@ -39,9 +39,12 @@ type ComputerEnvironment struct {
 	Discovery *DiscoveryOptions
 }
 
-// DiscoveryOptions replaces the default scan with these absolute paths on
-// the Computer. Restricting discovery does not restrict filesystem access.
+// DiscoveryOptions selects absolute paths on the Computer. By default these
+// replace all sources. Restricting discovery does not restrict filesystem access.
 type DiscoveryOptions struct {
-	SkillRoots    []string `json:"skill_roots,omitempty"`
-	GuidanceFiles []string `json:"guidance_files,omitempty"`
+	// IncludeDefaults keeps the home, project and authorized managed sources,
+	// then appends the host's paths to the same scan.
+	IncludeDefaults bool     `json:"include_defaults,omitempty"`
+	SkillRoots      []string `json:"skill_roots,omitempty"`
+	GuidanceFiles   []string `json:"guidance_files,omitempty"`
 }

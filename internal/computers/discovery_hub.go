@@ -17,20 +17,20 @@ func (h *Hub) Discover(ctx context.Context, b domain.ExecutionBinding) (Environm
 	return h.DiscoverWithOptions(ctx, b, nil)
 }
 
-// DiscoverWithOptions replaces every default source when options are supplied.
-// An empty selection disables discovery without sending an RPC.
+// DiscoverWithOptions can extend or replace the default sources. An empty
+// replacement disables discovery without sending an RPC.
 func (h *Hub) DiscoverWithOptions(ctx context.Context, b domain.ExecutionBinding, options *schema.DiscoveryOptions) (EnvironmentDiscovery, error) {
 	peer, err := h.Peer(ctx, b)
 	if err != nil {
 		return EnvironmentDiscovery{}, err
 	}
-	method := EnvironmentDiscoveryCapability
-	if options != nil {
-		if len(options.SkillRoots) == 0 && len(options.GuidanceFiles) == 0 {
+	if options != nil && len(options.SkillRoots) == 0 && len(options.GuidanceFiles) == 0 {
+		if !options.IncludeDefaults {
 			return emptyDiscovery(b), nil
 		}
-		method = customDiscoveryCapability
+		options = nil
 	}
+	method := discoveryMethod(options)
 	h.mu.RLock()
 	active := h.live[b.ComputerID]
 	current := active != nil && active.peer == peer
