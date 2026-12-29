@@ -92,6 +92,7 @@ const initialView = computed<SessionView>(() => {
   return { ...newMeta(), agent_id: app.activeAgentID, title: t('newSession'), archived: false, pinned: false, source: 'web', selection, head_id: '', rollout_id: '', event_sequence: 0, status: 'idle', can_continue: false, model_available: readyToStart.value, model_fallback_active: false, approvals: [], pending: [], unresolved: [], profile_id: selection.id, reasoning: selection.reasoning, computer_id: activeAgent.value?.default_computer_id || '' }
 })
 async function started(sessionID: string) {
+  surface.startSession(sessionID)
   await router.push(nav.session(sessionID))
   try { await app.refresh() } catch (e) { error.value = errorText(e) }
 }
@@ -129,6 +130,7 @@ async function restore() {
   finally { restoring.value = false }
 }
 watch(archived, value => { if (value) compact.value = false })
+watch(showSchedules, visible => { if (visible) surface.close() })
 function shortcut(e: KeyboardEvent) {
   if (nav.inSettings(route.path) || e.defaultPrevented) return
   if (e.key === 'Escape' && app.sidebar && window.innerWidth < 760) { e.preventDefault(); app.sidebar = false }
@@ -162,6 +164,16 @@ watch(id, value => {
       <PanelLeftClose v-if="app.sidebar" />
       <PanelLeftOpen v-else />
     </Button>
+    <div
+      v-if="$slots['workspace-actions'] && !surface.current && !showSchedules"
+      class="workspace-launch-tools"
+      :class="{ 'with-reopen': id }"
+    >
+      <slot
+        name="workspace-actions"
+        :open="false"
+      />
+    </div>
     <Button
       v-if="id && !surface.current && !showSchedules"
       class="workspace-reopen"
@@ -325,7 +337,20 @@ watch(id, value => {
         ref="panel"
         :activities="live.state.value.subagentActivity"
         @resizing="resizingSurface = $event"
-      />
+      >
+        <template #actions>
+          <slot
+            name="workspace-actions"
+            :open="true"
+          />
+        </template>
+        <template #tab="{ id: tabID }">
+          <slot
+            :id="tabID"
+            name="workspace-tab"
+          />
+        </template>
+      </ContextSurface>
     </div>
     <Modal
       v-model:open="compact"

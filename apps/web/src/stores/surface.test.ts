@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { watch } from 'vue'
 import type { FileRef } from '../lib/types'
 import { useSurfaceStore } from './surface'
+import { useChatWorkspace } from '../composables/useChatWorkspace'
 
 function file(id: string, extra: Partial<FileRef> = {}): FileRef {
   return { id, revision: 1, created_at: '', updated_at: '', agent_id: 'bot', computer_id: 'local', path: `/project/${id}.md`, display_name: 'report.md', media_type: 'text/markdown', size: 12, ...extra }
@@ -12,6 +13,27 @@ function child(id: string, parent = 'root') { return { sessionID: id, parentSess
 beforeEach(() => { setActivePinia(createPinia()) })
 
 describe('the contextual workspace', () => {
+  it('keeps draft content out of existing Sessions and transfers it when the composer starts a Session', () => {
+    const surface = useSurfaceStore()
+    const workspace = useChatWorkspace()
+    workspace.openTab({ id: 'board', title: 'Board' })
+    expect(surface.rootID).toBe('')
+    expect(workspace.activeTab).toBe('board')
+    expect(workspace.openDirectory({ computer_id: 'other', path: '/shared', title: 'Shared' })).toBe(false)
+    surface.setSession('existing')
+    expect(workspace.hasTab('board')).toBe(false)
+    surface.setSession('')
+    surface.startSession('new')
+    expect(workspace.activeTab).toBe('board')
+    surface.forgetSessions(new Set(['existing', 'board']))
+    expect(workspace.activeTab).toBe('board')
+    surface.setSession('')
+    expect(workspace.hasTab('board')).toBe(false)
+    surface.setSession('new')
+    expect(workspace.activeTab).toBe('board')
+    surface.forgetSessions(new Set(['new']))
+    expect(workspace.hasTab('board')).toBe(false)
+  })
   it('publishes the first file immediately when layout observes the current tab synchronously', () => {
     const surface = useSurfaceStore()
     surface.setSession('root')

@@ -21,5 +21,6 @@ export { default as TemporaryComputerDialog } from './components/TemporaryComput
 export { default as ModelSelection } from './components/ModelSelection.vue'
 export { useAppStore } from './stores/app'
 export { useSession } from './composables/useSession'
+export { useChatWorkspace } from './composables/useChatWorkspace'
 export type { Agent as Bot, Session, SessionView, SessionEvent, Snapshot, Computer, FileRef, Profile } from './lib/types'
 export type { SessionState } from './lib/session-state'

@@ -81,11 +81,21 @@ watch(() => app.deletedSessions, removed => { if (removed) surface.forgetSession
         :max="3"
       >
         <SurfaceWorkspace
-          v-if="surface.rootID"
+          v-if="surface.rootID || surface.tabs.length"
           :key="surface.rootID"
           :root-i-d="surface.rootID"
           :activities="activities"
-        />
+        >
+          <template #actions>
+            <slot name="actions" />
+          </template>
+          <template #tab="{ id }">
+            <slot
+              :id="id"
+              name="tab"
+            />
+          </template>
+        </SurfaceWorkspace>
       </KeepAlive>
     </aside>
   </Transition>

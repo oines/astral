@@ -3,7 +3,7 @@ import { useAstralHost } from '../host'
 import { computed, nextTick, provide, ref, useTemplateRef, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import { Bot, FolderTree, X } from '@astral/icons'
+import { Bot, FolderOpen, FolderTree, X } from '@astral/icons'
 import { Button } from '@astral/ui'
 import { useSurfaceStore, type SurfaceTab } from '../stores/surface'
 import { useAppStore } from '../stores/app'
@@ -28,13 +28,14 @@ const state = computed(() => surface.workspaceFor(props.rootID))
 const tabs = computed(() => state.value?.tabs || [])
 provide(workspaceTabKeys, computed(() => new Set(tabs.value.map(tab => tab.key))))
 const active = computed(() => tabs.value.find(tab => tab.key === state.value?.activeKey))
+const viewing = computed(() => surface.rootID === props.rootID && !!surface.current)
 const currentFile = computed(() => active.value?.kind === 'file' ? active.value : undefined)
 const lastFileKey = ref('')
 const latestFile = computed(() => tabs.value.find((tab): tab is Extract<SurfaceTab, { kind: 'file' }> => tab.key === lastFileKey.value && tab.kind === 'file' && !!tab.ref))
 watch(currentFile, file => { if (file?.ref) lastFileKey.value = file.key }, { immediate: true, deep: true })
 const rootSession = computed(() => app.sessionViews[props.rootID] || app.sessions.find(session => session.id === props.rootID))
 const directoryTarget = computed(() => {
-  if (!features.files) return
+  if (!features.files || !props.rootID || active.value?.kind === 'directory') return
   const file = currentFile.value?.ref ? currentFile.value : latestFile.value
   if (file?.ref) return { source: file.ref, sessionID: file.sessionID }
   const session = rootSession.value
@@ -66,11 +67,11 @@ function toggleDirectory() {
   else if (state.value) state.value.directoryOpen = next
 }
 function resolved(key: string, file: FileRef, sessionID: string) { surface.updateFile(key, file, props.rootID, sessionID) }
-function openFile(file: ComputerFile) {
-  const sessionID = directoryTarget.value?.sessionID
+function openFile(file: ComputerFile, sessionID = directoryTarget.value?.sessionID) {
   if (sessionID && !app.deletedSessions.has(sessionID) && surface.workspaceFor(props.rootID)) surface.openPath(file, sessionID, props.rootID)
 }
 function title(tab: SurfaceTab) {
+  if (tab.kind === 'host' || tab.kind === 'directory') return tab.title
   if (tab.kind !== 'file') return tab.kind === 'subagent' ? app.sessionViews[tab.id]?.title || tab.title : t('workspaceSubagents')
   const nameOf = (file?: typeof tab.ref) => file?.display_name || (file && filePathName(file.path)) || t('workspaceFile')
   const name = nameOf(tab.ref)
@@ -165,8 +166,12 @@ function escape(event: KeyboardEvent) {
               @pointerenter="revealOverflowLabel($event, 'span')"
               @focus="revealOverflowLabel($event, 'span')"
             >
+              <FolderOpen
+                v-if="tab.kind === 'directory'"
+                aria-hidden="true"
+              />
               <Bot
-                v-if="tab.kind !== 'file'"
+                v-else-if="tab.kind === 'subagent' || tab.kind === 'subagents'"
                 aria-hidden="true"
               /><span>{{ title(tab) }}</span>
             </button>
@@ -182,7 +187,12 @@ function escape(event: KeyboardEvent) {
         </TransitionGroup>
       </div>
       <div class="workspace-actions">
+        <slot
+          v-if="viewing"
+          name="actions"
+        />
         <Button
+          v-if="rootID"
           size="icon"
           variant="ghost"
           :aria-label="t('workspaceSubagents')"
@@ -191,7 +201,7 @@ function escape(event: KeyboardEvent) {
           <Bot />
         </Button>
         <Button
-          v-if="features.files"
+          v-if="rootID && features.files && active?.kind !== 'directory'"
           ref="fileButton"
           size="small"
           variant="ghost"
@@ -223,6 +233,11 @@ function escape(event: KeyboardEvent) {
       :aria-labelledby="active ? tabID(active.key) : undefined"
     >
       <div class="surface-tab-host">
+        <slot
+          v-if="viewing && active?.kind === 'host'"
+          :id="active.id"
+          name="tab"
+        />
         <Transition
           name="workspace-content"
           @before-leave="contentLeaving"
@@ -241,13 +256,21 @@ function escape(event: KeyboardEvent) {
               v-else-if="active?.kind === 'subagent'"
               :key="active.key"
               :session-i-d="active.id"
-              :viewing="surface.rootID === rootID && !!surface.current"
+              :viewing="viewing"
             />
             <SubagentList
               v-else-if="active?.kind === 'subagents'"
               :key="active.key"
               :root-i-d="rootID"
               :activities="activities"
+            />
+            <FileExplorer
+              v-else-if="active?.kind === 'directory'"
+              :key="active.key"
+              :source="active.source"
+              :session-i-d="rootID"
+              :computer-name="computerName(active.source.computer_id)"
+              @open-file="openFile($event, rootID)"
             />
           </KeepAlive>
         </Transition>

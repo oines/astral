@@ -9,6 +9,8 @@ export type Surface =
   | { kind: 'file'; id: string; sessionID: string; ref?: PreviewFile }
   | { kind: 'subagent'; id: string; title: string; path: SurfaceSession[] }
   | { kind: 'subagents'; id: string }
+  | { kind: 'directory'; id: string; title: string; source: ComputerFile }
+  | { kind: 'host'; id: string; title: string }
 export type SurfaceTab = Surface & { key: string }
 interface Workspace { tabs: SurfaceTab[]; activeKey: string; visible: boolean; directoryOpen: boolean; accessed: number }
 
@@ -41,11 +43,21 @@ export const useSurfaceStore = defineStore('surface', () => {
     inferredID.value = ''
     if (id && workspaces.value[id]) ensure(id)
   }
+  // A host tab can be opened before the first message. Only the conversation
+  // created by that composer inherits it, never an existing one we navigate to.
+  function startSession(id: string) {
+    const draft = workspaces.value['']
+    if (!draft || rootID.value || !id || workspaces.value[id]) return
+    workspaces.value[id] = draft
+    setSession(id)
+    delete workspaces.value['']
+  }
   function tabKey(value: Surface) { return `${value.kind}:${value.kind === 'file' ? `${value.sessionID}:` : ''}${value.id}` }
   // Async file operations attach to their originating workspace without
   // changing the current conversation or reopening a dismissed panel.
   function open(value: Surface, ownerID?: string) {
-    const owner = ownerID || contextID.value || (value.kind === 'file' ? value.sessionID : value.kind === 'subagent' ? value.path[0]!.id : value.id)
+    const owner = ownerID || contextID.value || (value.kind === 'file' ? value.sessionID
+      : value.kind === 'subagent' ? value.path[0]!.id : value.kind === 'subagents' ? value.id : rootID.value)
     if (!ownerID) inferredID.value = owner
     const target = ownerID ? workspaces.value[owner] : ensure(owner)
     if (!target) return
@@ -126,12 +138,16 @@ export const useSurfaceStore = defineStore('surface', () => {
   function forgetSessions(ids: Set<string>) {
     for (const [id, value] of Object.entries(workspaces.value)) {
       if (ids.has(id)) { delete workspaces.value[id]; continue }
-      value.tabs = value.tabs.filter(tab => tab.kind === 'file' ? !ids.has(tab.sessionID) : tab.kind === 'subagents' ? !ids.has(tab.id) : !tab.path.some(item => ids.has(item.id)))
+      value.tabs = value.tabs.filter(tab => {
+        if (tab.kind === 'file') return !ids.has(tab.sessionID)
+        if (tab.kind === 'subagent') return !tab.path.some(item => ids.has(item.id))
+        return tab.kind !== 'subagents' || !ids.has(tab.id)
+      })
       if (!value.tabs.some(tab => tab.key === value.activeKey)) value.activeKey = value.tabs.at(-1)?.key || ''
       if (!value.activeKey) value.visible = false
     }
   }
   function clear() { workspaces.value = {}; contextID.value = ''; inferredID.value = ''; epoch.value++ }
   function workspaceFor(id: string) { return workspaces.value[id] }
-  return { rootID, tabs, selected, current, width, directoryWidth, directoryOpen, epoch, workspaceFor, setSession, open, openPath, select, updateFile, openSubagent, backToSession, closeTab, close, reopen, forgetSessions, clear }
+  return { rootID, tabs, selected, current, width, directoryWidth, directoryOpen, epoch, workspaceFor, setSession, startSession, open, openPath, select, updateFile, openSubagent, backToSession, closeTab, close, reopen, forgetSessions, clear }
 })
