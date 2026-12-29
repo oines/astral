@@ -44,6 +44,11 @@ func availableAgent(ctx context.Context, tx *persistence.Tx, id string) error {
 	return nil
 }
 
+type agentIMCleanup interface {
+	CheckAgentDeletion(context.Context, string) error
+	DeleteAgentData(context.Context, string) error
+}
+
 // DeleteAgent records one irreversible intent before removing any owned data.
 // A retry ignores the old confirmation revision only after that intent exists.
 func (s *Service) DeleteAgent(ctx context.Context, id string, revision int64) error {
@@ -75,27 +80,11 @@ func (s *Service) DeleteAgent(ctx context.Context, id string, revision int64) er
 	if err := s.cleanupTemporaryComputers(ctx, func(c domain.Computer) bool { return c.OwnerAgentID == id }); err != nil {
 		return err
 	}
-	// IM workers include polling, Inbox, Probe, and in-flight sends. Their
-	// cancellation and join must precede permanent channel-store cleanup.
-	if im, ok := s.IM.(interface {
-		DeleteAgentData(context.Context, string) error
-	}); ok {
+	// A restart without Channels has no IM workers to join. PurgeAgentData
+	// still erases the account records for a previously committed deletion.
+	if im, ok := s.IM.(agentIMCleanup); ok {
 		if err = im.DeleteAgentData(ctx, id); err != nil {
 			return err
-		}
-	} else {
-		connections, listErr := s.Store.List(ctx, "connections")
-		if listErr != nil {
-			return listErr
-		}
-		for _, item := range connections {
-			var connection domain.Connection
-			if err = json.Unmarshal(item.Data, &connection); err != nil {
-				return err
-			}
-			if connection.AgentID == id {
-				return domain.Conflict("IM cleanup is unavailable; Bot deletion will resume when the channel service is available")
-			}
 		}
 	}
 	items, err := s.Store.List(ctx, "sessions")
@@ -169,7 +158,17 @@ func (s *Service) sealAgentSessionsForDeletion(ctx context.Context, id string, r
 		return err
 	}
 	defer unlock()
-	return s.beginAgentDeletion(ctx, id, revision)
+	// Host and Core may share the last connection in a bounded pool.
+	// Admissions are sealed, so resolve rollout ownership before the Host transaction.
+	rollouts := make(map[string]string, len(ids))
+	for _, sessionID := range ids {
+		state, err := s.CoreStore.LoadState(ctx, sessionID)
+		if err != nil && !errors.Is(err, core.ErrNotFound) {
+			return err
+		}
+		rollouts[sessionID] = state.RolloutID
+	}
+	return s.beginAgentDeletion(ctx, id, revision, rollouts)
 }
 
 func (s *Service) checkAgentDeletion(ctx context.Context, id string, revision int64) error {
@@ -188,10 +187,23 @@ func (s *Service) checkAgentDeletion(ctx context.Context, id string, revision in
 	if err := s.checkPrivateAgentRollouts(ctx, id); err != nil {
 		return err
 	}
-	if im, ok := s.IM.(interface {
-		CheckAgentDeletion(context.Context, string) error
-	}); ok {
+	if im, ok := s.IM.(agentIMCleanup); ok {
 		return im.CheckAgentDeletion(ctx, id)
+	}
+	// Legacy IM caches may belong to an account that has since been removed.
+	// Require the Channels preflight before committing a new deletion intent.
+	connections, err := s.Store.Retained(ctx, "connections")
+	if err != nil {
+		return err
+	}
+	for _, item := range connections {
+		var connection domain.Connection
+		if err = json.Unmarshal(item.Data, &connection); err != nil {
+			return err
+		}
+		if connection.AgentID == id {
+			return domain.Conflict("Enable Channels before deleting a Bot with IM account history.")
+		}
 	}
 	return nil
 }
@@ -294,7 +306,7 @@ func (s *Service) checkPrivateAgentRollouts(ctx context.Context, id string) erro
 	return nil
 }
 
-func (s *Service) beginAgentDeletion(ctx context.Context, id string, revision int64) error {
+func (s *Service) beginAgentDeletion(ctx context.Context, id string, revision int64, rollouts map[string]string) error {
 	return s.Store.Update(ctx, func(tx *persistence.Tx) error {
 		var agent domain.Agent
 		if err := tx.Get(ctx, "agents", id, &agent); domain.IsMissing(err) {
@@ -324,11 +336,11 @@ func (s *Service) beginAgentDeletion(ctx context.Context, id string, revision in
 			if session.AgentID != id || session.Deletion != nil {
 				continue
 			}
-			state, loadErr := s.CoreStore.LoadState(ctx, session.ID)
-			if loadErr != nil && !errors.Is(loadErr, core.ErrNotFound) {
-				return loadErr
+			rollout, ok := rollouts[session.ID]
+			if !ok {
+				return domain.Conflict("Bot sessions changed during deletion")
 			}
-			session.Deletion = &domain.SessionDeletion{RolloutID: state.RolloutID}
+			session.Deletion = &domain.SessionDeletion{RolloutID: rollout}
 			if err = tx.Save(ctx, "sessions", &session.Meta, &session); err != nil {
 				return err
 			}

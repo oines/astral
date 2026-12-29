@@ -31,11 +31,18 @@ import (
 	testshell "github.com/oines/astral/internal/testkit/shell"
 )
 
+type fixtureStore interface {
+	sessions.Store
+	sessions.SessionDeleter
+	sessions.BranchDeleter
+	io.Closer
+}
+
 type fixture struct {
 	ctx             context.Context
 	service         *Service
 	store           *persistence.Store
-	coreStore       *sqlite.Store
+	coreStore       fixtureStore
 	hub             *computers.Hub
 	daemons         []*computers.Daemon
 	agent           domain.Agent
@@ -67,18 +74,26 @@ func (s *Service) open(ctx context.Context, id string) (*runtime, error) {
 
 func newFixture(t *testing.T, computerCount int, generate func(context.Context, int, map[string]any) any) *fixture {
 	t.Helper()
+	return newFixtureWithStores(t, computerCount, generate, nil, nil)
+}
+
+func newFixtureWithStores(t *testing.T, computerCount int, generate func(context.Context, int, map[string]any) any, host *persistence.Store, history fixtureStore) *fixture {
+	t.Helper()
 	// Bound the complete integration scenario, including setup and recovery,
 	// without making its behavior depend on native race-runner throughput.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	f := &fixture{ctx: ctx, directory: t.TempDir(), generate: generate}
 	var err error
-	f.store, err = persistence.Open(filepath.Join(f.directory, "data"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.coreStore, err = sqlite.Open(filepath.Join(f.directory, "core.db"))
-	if err != nil {
-		t.Fatal(err)
+	f.store, f.coreStore = host, history
+	if host == nil {
+		f.store, err = persistence.Open(filepath.Join(f.directory, "data"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.coreStore, err = sqlite.Open(filepath.Join(f.directory, "core.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.hub = computers.NewHub(f.store)
 	identity, err := securetransport.Load(t.TempDir())
@@ -121,7 +136,7 @@ func newFixture(t *testing.T, computerCount int, generate func(context.Context, 
 	if err = bridge.SaveProfile(ctx, &profile); err != nil {
 		t.Fatal(err)
 	}
-	f.service = New(f.store, f.coreStore, bridge, f.hub)
+	f.service = f.newService(bridge)
 	t.Cleanup(func() {
 		f.providerClosing.Store(true)
 		cleanup, done := context.WithTimeout(context.Background(), 5*time.Second)
@@ -184,8 +199,19 @@ func newFixture(t *testing.T, computerCount int, generate func(context.Context, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	performanceTrackFixture(t, f)
+	if host == nil {
+		performanceTrackFixture(t, f)
+	}
 	return f
+}
+
+func (f *fixture) newService(bridge *modelbridge.Bridge) *Service {
+	if f.store.PostgresSchema() == "" {
+		return New(f.store, f.coreStore, bridge, f.hub)
+	}
+	s := Assemble(f.store, f.coreStore, bridge, f.hub, f.directory, Options{Services: FullServices()})
+	s.StartWorkers()
+	return s
 }
 
 func textReply(text string) any {

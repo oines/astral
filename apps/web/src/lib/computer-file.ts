@@ -15,6 +15,10 @@ export function parseComputerFile(uri: string): ComputerFile | undefined {
   } catch { /* Incomplete or malformed percent escape. */ }
 }
 
+export function canOpenFile(uri: string, features: { attachments: boolean; files: boolean }) {
+  return parseComputerFile(uri) ? features.files : features.attachments
+}
+
 export function computerFileURI(file: ComputerFile) {
   return `astral-file://${file.computer_id}?path=${encodeURIComponent(file.path)}`
 }

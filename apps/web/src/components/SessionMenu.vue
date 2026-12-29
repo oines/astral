@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useAstralHost } from '../host'
+import { useAstralConnection } from '../connection'
+import { useAstralNavigation } from '../navigation'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
@@ -7,6 +10,9 @@ import { Clock3, Download, Ellipsis, FolderOpen, GitBranch, Lock, Pencil, Pin, Z
 import type { Session } from '../lib/types'
 import { previewSessionAutomations, type SessionAutomations } from '../lib/sidebar-groups'
 import { automationLocation } from '../lib/automation-links'
+const { features } = useAstralHost()
+const connectionConfig = useAstralConnection()
+const nav = useAstralNavigation()
 
 const props = defineProps<{ session: Session; busy: boolean; running?: boolean; automations?: SessionAutomations }>()
 const emit = defineEmits<{ rename: []; navigate: []; presentation: [patch: { pinned?: boolean; archived?: boolean; private?: boolean }] }>()
@@ -53,7 +59,7 @@ function closeAutoFocus(event: Event) {
     >
       <RouterLink
         class="menu-item"
-        :to="automationLocation(session.agent_id, entry)"
+        :to="automationLocation(session.agent_id, entry, nav.schedules)"
         @click="navigateResource"
       >
         <Clock3
@@ -73,7 +79,7 @@ function closeAutoFocus(event: Event) {
     >
       <RouterLink
         class="menu-item muted"
-        :to="{ path: '/schedules', query: { agent: session.agent_id } }"
+        :to="{ path: nav.schedules, query: { agent: session.agent_id } }"
         @click="emit('navigate')"
       >
         {{ t('sessionAutomationsMore', { count: remaining }) }}
@@ -105,10 +111,13 @@ function closeAutoFocus(event: Event) {
     >
       <Pin />{{ t(session.pinned ? 'unpin' : 'pin') }}
     </MenuItem>
-    <MenuItem as-child>
+    <MenuItem
+      v-if="features.diagnostics"
+      as-child
+    >
       <a
         class="menu-item"
-        :href="`/api/v1/sessions/${session.id}/rollout`"
+        :href="connectionConfig.resource(`/api/v1/sessions/${encodeURIComponent(session.id)}/rollout`)"
       ><Download />{{ t('export') }}</a>
     </MenuItem>
     <MenuItem
@@ -117,7 +126,7 @@ function closeAutoFocus(event: Event) {
     >
       <RouterLink
         class="menu-item"
-        :to="`/sessions/${session.parent_session_id}`"
+        :to="nav.session(session.parent_session_id)"
       >
         <GitBranch />{{ t('source') }}
       </RouterLink>

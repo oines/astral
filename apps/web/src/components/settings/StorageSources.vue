@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
+import { useAstralNavigation } from '../../navigation'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { deleteSession } from '@astral/sdk'
@@ -9,6 +11,8 @@ import { request } from '../../lib/api'
 import { storageSources, storageSize, storageShare, type StorageBot, type StorageSession, type StorageSource } from '../../lib/storage'
 import { useAppStore } from '../../stores/app'
 import { useStorageAction, type StorageActionScope } from '../../composables/useStorageAction'
+const { sdk } = useAstralConnection()
+const nav = useAstralNavigation()
 
 const props = defineProps<StorageActionScope & { bots: StorageBot[]; estimateError?: string }>()
 const emit = defineEmits<{ changed: [deleted?: boolean] }>()
@@ -33,7 +37,7 @@ function archive(value: StorageSession) {
 }
 function remove(value: StorageSession) {
   return run(`delete:${value.session_id}`, async () => {
-    await request(deleteSession({ path: { id: value.session_id }, query: { revision: value.revision } }))
+    await request(deleteSession({ ...sdk, path: { id: value.session_id }, query: { revision: value.revision } }))
     app.forgetSession(value.session_id)
     emit('changed', true)
   })
@@ -74,7 +78,7 @@ function remove(value: StorageSession) {
       :is="row.kind === 'chat' ? 'RouterLink' : 'div'"
       v-for="row in rows"
       :key="id(row)"
-      v-bind="row.kind === 'chat' ? { to: { path: '/settings/storage', query: { chat: row.value.conversation_id } } } : {}"
+      v-bind="row.kind === 'chat' ? { to: { path: nav.settings('storage'), query: { chat: row.value.conversation_id } } } : {}"
       class="resource-row storage-source"
     >
       <div class="source-copy">

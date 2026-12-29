@@ -225,6 +225,7 @@ func newRecoveryBatchMemory(t testing.TB, generate func(context.Context, core.Re
 		t.Fatal(err)
 	}
 	f.service = &Service{Store: hostStore, CoreStore: f.store, ctx: ctx, changes: make(chan string, 1), runtimes: map[string]*runtime{}}
+	f.service.options.Services.Channels = true
 	r := &runtime{service: f.service, id: record.ID, agentID: agent.ID, ready: make(chan struct{})}
 	r.core.Store(f.session)
 	close(r.ready)

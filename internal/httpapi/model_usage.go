@@ -9,7 +9,7 @@ import (
 	"github.com/oines/astral/internal/modelusage"
 )
 
-func (a *API) modelUsageRoutes() {
+func (a *API) RegisterModelUsage() {
 	var service *modelusage.Service
 	if h := a.Config.Harness; h != nil {
 		service = modelusage.New(h.Store, h.CoreStore, h.Timezone)

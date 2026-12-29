@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../connection'
+import { useAstralNavigation } from '../navigation'
+import { useStorageKey } from '../host'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -11,13 +14,16 @@ import { useAppStore } from '../stores/app'
 import { errorText, operatingSystem, request } from '../lib/api'
 import ModelsSettings from '../components/settings/ModelsSettings.vue'
 import AddComputerDialog from '../components/settings/AddComputerDialog.vue'
+const { sdk } = useAstralConnection()
+const nav = useAstralNavigation()
+const storageKeyFor = useStorageKey()
 
 const app = useAppStore()
 const router = useRouter()
 const cache = useQueryCache()
 const { t, locale } = useI18n()
 const bot = computed(() => app.agents.find(agent => agent.id === app.data?.onboarding.agent_id))
-const storageKey = `astral:setup:${app.data?.public_url}:${bot.value?.id}`
+const storageKey = storageKeyFor(`astral:setup:${app.data?.public_url}:${bot.value?.id}`)
 let restored: { step?: number; model?: string; computer?: string } = {}
 try {
   const saved = JSON.parse(sessionStorage.getItem(storageKey) || '{}')
@@ -58,11 +64,11 @@ async function finish() {
   busy.value = true
   error.value = ''
   try {
-    const agent = await request(completeOnboarding({ body: { model_id: modelID.value, computer_id: computerID.value } }))
+    const agent = await request(completeOnboarding({ ...sdk, body: { model_id: modelID.value, computer_id: computerID.value } }))
     app.activeAgentID = agent.id
     sessionStorage.removeItem(storageKey)
-    await router.replace('/')
-    if (app.data) cache.setQueryData(bootstrapQueryKey(), {
+    await router.replace(nav.home)
+    if (app.data) cache.setQueryData(bootstrapQueryKey(sdk), {
       ...app.data,
       agents: app.agents.map(current => current.id === agent.id ? agent : current),
       onboarding: { ...app.data.onboarding, completed: true },

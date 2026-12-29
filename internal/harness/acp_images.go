@@ -63,9 +63,12 @@ func (r *runtime) uploadACPImages(ctx context.Context, images []ACPImage) ([]dom
 		}
 		prepared[i] = content
 	}
-	binding, err := s.Hub.Bind(ctx, r.agentID, r.id, session.ComputerID, "")
+	binding, releaseBinding, err := s.Hub.Acquire(ctx, r.agentID, r.id, session.ComputerID, "")
 	if err != nil {
 		return nil, nil, err
+	}
+	if releaseBinding != nil {
+		defer releaseBinding()
 	}
 	files := make([]domain.FileRef, 0, len(images))
 	frozen := make(map[string]core.Content, len(images))

@@ -27,6 +27,17 @@ func (s *Service) requireRunnable(ctx context.Context, id string) error {
 	if err := s.Store.Get(ctx, "sessions", id, &record); err != nil {
 		return err
 	}
+	return s.checkRunnable(ctx, record)
+}
+
+func (s *Service) driverEnabled(record domain.Session) bool {
+	return (record.SubagentParentID == "" || s.options.Services.Subagents) && (record.BindingID == "" || s.options.Services.Channels)
+}
+
+func (s *Service) checkRunnable(ctx context.Context, record domain.Session) error {
+	if !s.driverEnabled(record) {
+		return domain.Conflict("this Session requires a disabled service")
+	}
 	return persistence.CheckSessionRunnable(ctx, record, s.Store)
 }
 

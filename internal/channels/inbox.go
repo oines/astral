@@ -2,7 +2,6 @@ package channels
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -511,7 +510,7 @@ type DeliveryView struct {
 func (s *Service) Delivery(ctx context.Context, eventID string) (DeliveryView, error) {
 	route, err := s.Store.Delivery(ctx, eventID)
 	delivery := DeliveryView{Delivery: route}
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, persistence.ErrDeliveryMissing) {
 		event, lookupErr := s.Store.Observation(ctx, eventID)
 		if lookupErr != nil {
 			return delivery, lookupErr

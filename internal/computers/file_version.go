@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"sync"
 	"time"
@@ -20,6 +21,19 @@ type fileVersionKey struct {
 	size                   int64
 	modifiedSec, modifiedN int64
 	changeSec, changeN     int64
+}
+
+// Desktop references name an original, not an uploaded snapshot. Compare
+// its filesystem identity in constant time even for multi-gigabyte files.
+const originalVersionPrefix = "stat:"
+
+func originalVersion(info os.FileInfo) string {
+	key, ok := fileVersionIdentity(info)
+	if !ok {
+		key = fileVersionKey{size: info.Size(), modifiedSec: info.ModTime().Unix(), modifiedN: int64(info.ModTime().Nanosecond())}
+	}
+	return fmt.Sprintf(originalVersionPrefix+"%x:%x:%x:%x:%x:%x:%x",
+		key.dev, key.inode, key.size, key.modifiedSec, key.modifiedN, key.changeSec, key.changeN)
 }
 
 func (k fileVersionKey) settledAt(now time.Time) bool {

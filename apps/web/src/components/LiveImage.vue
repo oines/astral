@@ -1,10 +1,16 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../connection'
+import { useAstralHost } from '../host'
 import { computed, inject, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { File } from '@astral/icons'
 import { quoteTarget } from '../lib/file-quote'
 import { markdownSource } from '../lib/markdown'
+import { canOpenFile } from '../lib/computer-file'
 import { liveImage } from '../lib/reply-image'
 import { useImagePreviewStore } from '../stores/image-preview'
+const connectionConfig = useAstralConnection()
+const { features } = useAstralHost()
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ src: string; alt: string; fit?: string; svg?: Readonly<Record<string, unknown>> }>()
@@ -14,10 +20,13 @@ const viewer = useImagePreviewStore()
 const { t } = useI18n()
 const media = useTemplateRef<HTMLImageElement | SVGImageElement>('media')
 const failed = shallowRef<ReturnType<typeof liveImage>>()
-const resolved = computed(() => context?.value.assistantReply
-  ? liveImage(props.src, context.value.sessionID, window.location.origin) : undefined)
+const isFile = computed(() => props.src.startsWith('astral-file:'))
+const allowed = computed(() => !isFile.value || canOpenFile(props.src, features))
+const resolved = computed(() => context?.value.assistantReply && allowed.value
+  ? liveImage(props.src, context.value.sessionID, window.location.origin, connectionConfig.resource, connectionConfig.url('/')) : undefined)
 const image = computed(() => failed.value === resolved.value ? undefined : resolved.value)
-const fallback = computed(() => [props.alt, t('imageLoadFailed')].filter(Boolean).join(' · '))
+const fileChip = computed(() => isFile.value && (!allowed.value || !features.inlineFileImages))
+const label = computed(() => image.value || fileChip.value ? props.alt || t('imagePreviewTitle') : [props.alt, t('imageLoadFailed')].filter(Boolean).join(' · '))
 const geometry = computed(() => {
   const attrs: Record<string, string | number> = {}
   for (const name of ['x', 'y', 'width', 'height', 'transform', 'clip-path', 'preserveAspectRatio', 'opacity']) {
@@ -45,13 +54,13 @@ function open() {
     v-if="svg"
     :role="image ? 'button' : 'img'"
     :tabindex="image ? 0 : undefined"
-    :aria-label="image ? alt || t('imagePreviewTitle') : fallback"
+    :aria-label="label"
     @click.stop="open"
     @keydown.enter.stop.prevent="open"
     @keydown.space.stop.prevent="open"
   >
     <image
-      v-if="image"
+      v-if="image && !fileChip"
       :key="image.src"
       ref="media"
       v-bind="geometry"
@@ -66,19 +75,22 @@ function open() {
       stroke="var(--field-line)"
       stroke-dasharray="4 3"
     >
-      <title>{{ fallback }}</title>
+      <title>{{ label }}</title>
     </rect>
   </g>
   <button
     v-else
     type="button"
-    class="live-image"
+    :class="fileChip ? 'file-chip' : 'live-image'"
     :disabled="!image"
-    :aria-label="image ? alt || t('imagePreviewTitle') : fallback"
+    :aria-label="label"
     @click="open"
   >
+    <template v-if="fileChip">
+      <File /><span>{{ label }}</span>
+    </template>
     <img
-      v-if="image"
+      v-else-if="image"
       :key="image.src"
       ref="media"
       :src="image.src"
@@ -89,7 +101,7 @@ function open() {
       decoding="async"
       @error="onError"
     >
-    <span v-else>{{ fallback }}</span>
+    <span v-else>{{ label }}</span>
   </button>
 </template>
 <style scoped>

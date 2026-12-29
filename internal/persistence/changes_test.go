@@ -8,11 +8,10 @@ import (
 )
 
 func TestChangesPublishesOnlyCommittedWrites(t *testing.T) {
-	s, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	RunStoreContract(t, checkChangesPublishesOnlyCommittedWrites)
+}
+
+func checkChangesPublishesOnlyCommittedWrites(t *testing.T, s *Store) {
 	changed := s.Changes()
 	other := s.Changes()
 	assertQuiet := func() {
@@ -69,13 +68,13 @@ func TestChangesPublishesOnlyCommittedWrites(t *testing.T) {
 }
 
 func TestChangesObservesDirectAndTransactionalMaintenanceAndArchive(t *testing.T) {
-	s, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	RunStoreContract(t, checkChangesObservesDirectAndTransactionalMaintenanceAndArchive)
+}
+
+func checkChangesObservesDirectAndTransactionalMaintenanceAndArchive(t *testing.T, s *Store) {
 	for _, transaction := range []bool{false, true} {
 		t.Run(map[bool]string{false: "direct", true: "transaction"}[transaction], func(t *testing.T) {
+			var err error
 			id := t.Name()
 			changed := s.Changes()
 			if transaction {

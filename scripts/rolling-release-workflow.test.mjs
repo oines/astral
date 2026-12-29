@@ -40,7 +40,7 @@ test('documentation, website, workflow and test-only changes do not prepare a re
     'scripts/check-desktop-update.mjs', 'scripts/desktop-version-acceptance.mjs',
     'scripts/release-draft.mjs', 'scripts/mac-credentials.mjs', 'scripts/build-server.mjs',
     'scripts/rolling-release-inputs.mjs', 'scripts/rolling-release-workflow.test.mjs',
-    'internal/harness/subagent_legacy_test.go', 'internal/testkit/shell/shell.go',
+    'host/consumer_test.go', 'internal/harness/subagent_legacy_test.go', 'internal/testkit/shell/shell.go',
     'internal/harness/testdata/history.json', 'apps/web/src/example.test.ts',
     'apps/desktop/src/main/updates.test.ts', 'packages/ui/src/Button.test.ts',
     'packages/ui/tests/fixture.ts', 'packages/sdk/README.md', 'apps/web/AGENTS.md',
@@ -50,7 +50,7 @@ test('documentation, website, workflow and test-only changes do not prepare a re
 
 test('production code, packaged Markdown and build inputs still prepare a release', () => {
   for (const file of [
-    'cmd/astral/main.go', 'internal/harness/subagents.go',
+    'cmd/astral/main.go', 'internal/harness/subagents.go', 'host/workspace.go', 'scripts/web-package.mjs',
     'internal/harness/prompts/im-compaction.md', 'internal/persistence/migrations/00006.sql',
     'internal/platform/installers/install.sh', 'internal/platform/installers/install.ps1',
     'internal/platform/computer-image/image-lock.json', 'internal/platform/computer-image/Dockerfile',

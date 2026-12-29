@@ -1,3 +1,4 @@
+import { useAstralConnection } from '../connection'
 import { createSchedule, deleteSchedule, listSchedules, updateSchedule } from '@astral/sdk'
 import type { AstralInternalDomainSchedule, AstralInternalDomainScheduleTiming, AstralInternalScheduleInput } from '@astral/sdk'
 import { request } from './api'
@@ -5,11 +6,14 @@ import { request } from './api'
 export type ScheduleTiming = AstralInternalDomainScheduleTiming
 export type ScheduleInput = AstralInternalScheduleInput
 export type Schedule = AstralInternalDomainSchedule
-export const scheduleAPI = {
-  list: () => request(listSchedules()),
-  create: (agent_id: string, input: ScheduleInput) => request(createSchedule({ body: { agent_id, ...input } })),
-  update: (schedule: Schedule, input: ScheduleInput) => request(updateSchedule({ path: { id: schedule.id }, body: { revision: schedule.revision, ...input } })),
-  remove: (schedule: Schedule) => request(deleteSchedule({ path: { id: schedule.id }, query: { revision: schedule.revision } })),
+export function useScheduleAPI() {
+  const { sdk } = useAstralConnection()
+  return {
+    list: () => request(listSchedules(sdk)),
+    create: (agent_id: string, input: ScheduleInput) => request(createSchedule({ ...sdk, body: { agent_id, ...input } })),
+    update: (schedule: Schedule, input: ScheduleInput) => request(updateSchedule({ ...sdk, path: { id: schedule.id }, body: { revision: schedule.revision, ...input } })),
+    remove: (schedule: Schedule) => request(deleteSchedule({ ...sdk, path: { id: schedule.id }, query: { revision: schedule.revision } })),
+  }
 }
 export function scheduleInput(schedule: Schedule): ScheduleInput {
   return { title: schedule.title, session_mode: schedule.session_mode, ...(schedule.session_mode === 'new' ? {} : { session_id: schedule.session_id }), prompt: schedule.prompt, enabled: schedule.enabled, timing: { ...schedule.timing } }

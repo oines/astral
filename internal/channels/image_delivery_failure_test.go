@@ -180,8 +180,12 @@ func TestImagePreviewCancellationRemainsRetryable(t *testing.T) {
 				return Download{}, ctx.Err()
 			}}
 			account, binding := imageFailureChat(t, p, s, source)
+			wantErr := context.Canceled
 			if deadline {
-				ctx, cancel = context.WithTimeout(p.Context, 100*time.Millisecond)
+				// This deadline covers the persisted binding, receipt and credential
+				// checks before Download, which can exceed 100 ms under -race.
+				ctx, cancel = context.WithTimeout(p.Context, 2*time.Second)
+				wantErr = context.DeadlineExceeded
 			} else {
 				ctx, cancel = context.WithCancel(p.Context)
 			}
@@ -189,8 +193,8 @@ func TestImagePreviewCancellationRemainsRetryable(t *testing.T) {
 			event := domain.Observation{SchemaVersion: 1, ID: "cancelled-image", MessageID: "10", ConnectionID: account.ID, ConversationID: binding.ConversationID, Trigger: "mention",
 				Attachments: []domain.Attachment{{Ref: "10:0", ExternalID: "original", Kind: "image", MediaType: "image/png"}}}
 			err := s.deliver(ctx, binding, event)
-			if !errors.Is(err, ctx.Err()) {
-				t.Fatalf("cancelled admission was silently accepted: %v", err)
+			if ctx.Err() != wantErr || !errors.Is(err, wantErr) {
+				t.Fatalf("want %v during download, got context=%v, admission=%v", wantErr, ctx.Err(), err)
 			}
 			if source.downloads.Load() != 1 {
 				t.Fatal("cancellation test did not reach optional image acquisition")
@@ -206,8 +210,8 @@ func TestImagePreviewCancellationRemainsRetryable(t *testing.T) {
 				t.Fatal("cancelled image could not be retried:", err)
 			}
 			p.Idle(t, binding.SessionID)
-			if p.Requests.Load() != 1 {
-				t.Fatal("retry did not wake the Agent exactly once")
+			if source.downloads.Load() != 2 || p.Requests.Load() != 1 {
+				t.Fatalf("retry should redownload once and wake the Agent once: downloads=%d requests=%d", source.downloads.Load(), p.Requests.Load())
 			}
 		})
 	}

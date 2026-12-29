@@ -2,6 +2,9 @@ package recall
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	core "github.com/oines/astral-core"
@@ -18,6 +21,21 @@ func markAgentDeleting(t *testing.T, f *fixture, id string) {
 	agent.Deletion = true
 	if err := f.store.Save(f.ctx, "agents", &agent.Meta, &agent); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDeletionDoesNotCreateUnusedIndex(t *testing.T) {
+	f := newFixture(t)
+	f.session(t, "unused", "agent")
+	markAgentDeleting(t, f, "agent")
+	if err := f.recall.DeleteSession(f.ctx, "unused", "unused"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.recall.DeleteAgent(f.ctx, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(f.store.Directory, "recall.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected recall index after deletion: %v", err)
 	}
 }
 
@@ -44,6 +62,12 @@ func TestDeleteAgentErasesEmptySnapshotsAndPreservesOtherBots(t *testing.T) {
 	if err = f.core.DeleteSession(f.ctx, "private"); err != nil {
 		t.Fatal(err)
 	}
+	// Cleanup must still find an existing on-disk index after a restart
+	// with no background indexer or open database handle.
+	if err = f.recall.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.recall = New(f.store, f.core, f.store.Directory)
 	if err = f.recall.DeleteSession(f.ctx, "private", "private"); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +121,7 @@ func TestDeletedAgentCannotRebuildRecallAfterRestart(t *testing.T) {
 			if err := f.recall.Close(); err != nil {
 				t.Fatal(err)
 			}
-			f.recall = New(f.store, f.core)
+			f.recall = New(f.store, f.core, f.store.Directory)
 			// Retaining the source Session/Core here makes any accidental lazy
 			// rebuild observable even if a Host cleanup was interrupted.
 			if _, err := f.recall.Search(f.ctx, "agent", SearchRequest{Query: "needle"}); !domain.IsMissing(err) {

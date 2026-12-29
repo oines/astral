@@ -313,3 +313,24 @@ func TestSubagentAcceptedTerminalRemainsWaitingWhileParentOnlyMaintains(t *testi
 		t.Fatalf("terminal did not finish after maintenance: %+v wait=%v err=%v", receipt, work.waiting, err)
 	}
 }
+
+func TestDisabledDriversDoNotResumeStoredWork(t *testing.T) {
+	s := &Service{}
+	bound := domain.Session{BindingID: "chat"}
+	child := domain.Session{SubagentParentID: "root"}
+	if s.tracksSession(bound) || s.tracksSession(child) {
+		t.Fatal("disabled driver subscribed to stored work")
+	}
+	if s.checkRunnable(t.Context(), bound) == nil || s.checkRunnable(t.Context(), child) == nil {
+		t.Fatal("disabled driver admitted stored work")
+	}
+	s.options.Services.Channels = true
+	if !s.tracksSession(bound) || s.tracksSession(child) {
+		t.Fatal("IM must not enable subagent execution")
+	}
+	s.options.Services.Channels = false
+	s.options.Services.Subagents = true
+	if s.tracksSession(bound) || !s.tracksSession(child) {
+		t.Fatal("subagents must not enable IM execution")
+	}
+}

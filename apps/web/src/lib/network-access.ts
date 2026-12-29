@@ -51,7 +51,12 @@ export function localizeHostnameError(error: unknown, message: (key: string, val
   return error
 }
 
-export function computerServerAddresses(addresses: NetworkAddress[], currentOrigin: string, desktop: boolean, currentLabel: string): NetworkAddress[] {
+export function computerServerAddresses(addresses: NetworkAddress[], currentOrigin: string, desktop: boolean, currentLabel: string, workspaceURL?: string): NetworkAddress[] {
+  // A workspace may live under a path or on an origin distinct from the UI.
+  if (workspaceURL) {
+    const url = new URL(workspaceURL, currentOrigin).href.replace(/\/+$/, '')
+    return [{ url, label: url, kind: 'workspace' }]
+  }
   const choices = [...addresses]
   if (!desktop) {
     try {

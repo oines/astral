@@ -22,6 +22,10 @@ describe('Computer enrollment address choices', () => {
     expect(computerServerAddresses(discovered, origin, false, 'Current browser address')).toEqual(discovered)
   })
 
+  it('preserves the public workspace URL or API mount prefix for embedded enrollment', () => {
+    expect(computerServerAddresses(discovered, 'https://web.example', false, 'Browser', 'https://gateway.example/w/red/')[0]?.url).toBe('https://gateway.example/w/red')
+    expect(computerServerAddresses([], 'https://web.example', false, 'Browser', '/w/blue/')[0]?.url).toBe('https://web.example/w/blue')
+  })
   it('keeps Desktop discovery order and ignores unusable browser origins', () => {
     expect(computerServerAddresses(discovered, 'https://astral.example', true, 'Current browser address')).toEqual(discovered)
     expect(computerServerAddresses(discovered, 'not a URL', false, 'Current browser address')).toEqual(discovered)

@@ -8,18 +8,17 @@ import (
 )
 
 func TestSaveCurrentPreservesRevisionsWatchAndRollback(t *testing.T) {
-	store, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	RunStoreContract(t, checkSaveCurrentPreservesRevisionsWatchAndRollback)
+}
+
+func checkSaveCurrentPreservesRevisionsWatchAndRollback(t *testing.T, store *Store) {
 	ctx := t.Context()
 	var item struct {
 		domain.Meta
 		Body string `json:"body"`
 	}
 	item.ID, item.Body = "record", "legacy"
-	if err = store.Save(ctx, "outbox", &item.Meta, item); err != nil {
+	if err := store.Save(ctx, "outbox", &item.Meta, item); err != nil {
 		t.Fatal(err)
 	}
 	previous := item
@@ -27,7 +26,7 @@ func TestSaveCurrentPreservesRevisionsWatchAndRollback(t *testing.T) {
 	defer watch.Close()
 	changed := watch.Changes()
 	item.Body = "current"
-	if err = store.SaveCurrent(ctx, "outbox", &item.Meta, item); err != nil {
+	if err := store.SaveCurrent(ctx, "outbox", &item.Meta, item); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -39,18 +38,18 @@ func TestSaveCurrentPreservesRevisionsWatchAndRollback(t *testing.T) {
 		t.Fatalf("optimistic revision is %d", item.Revision)
 	}
 	var historical map[string]any
-	if err = store.Version(ctx, "outbox", item.ID, previous.Revision, &historical); err != nil || historical["body"] != "legacy" {
+	if err := store.Version(ctx, "outbox", item.ID, previous.Revision, &historical); err != nil || historical["body"] != "legacy" {
 		t.Fatalf("legacy revision: %v, %v", historical, err)
 	}
-	if err = store.Version(ctx, "outbox", item.ID, item.Revision, &historical); !domain.IsMissing(err) {
+	if err := store.Version(ctx, "outbox", item.ID, item.Revision, &historical); !domain.IsMissing(err) {
 		t.Fatalf("current write appended a history revision: %v", err)
 	}
-	if err = store.SaveCurrent(ctx, "outbox", &previous.Meta, previous); err == nil || previous.Revision != 1 {
+	if err := store.SaveCurrent(ctx, "outbox", &previous.Meta, previous); err == nil || previous.Revision != 1 {
 		t.Fatalf("stale update advanced its revision: %+v, %v", previous, err)
 	}
 	changed = watch.Changes()
 	rolledBack := errors.New("rollback")
-	err = store.Update(ctx, func(tx *Tx) error {
+	err := store.Update(ctx, func(tx *Tx) error {
 		if err := tx.SaveCurrent(ctx, "outbox", &item.Meta, item); err != nil {
 			return err
 		}

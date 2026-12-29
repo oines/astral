@@ -128,3 +128,28 @@ func TestWatchScopesMaintenanceAndConversationArchiveAndReleasesSubscriptions(t 
 		t.Fatal("closed chats retained subscriptions")
 	}
 }
+
+func TestWatchVersionWithoutChannel(t *testing.T) {
+	s := &Store{}
+	w := s.Watch(ChangeKey{Kind: "sessions"})
+	if w.Version() != 0 {
+		t.Fatal("watcher started with a nonzero version")
+	}
+	s.notifyChanges(ChangeKey{Kind: "agents"})
+	s.notifyChanges(ChangeKey{Kind: "sessions", ID: "a"}, ChangeKey{Kind: "sessions", ID: "b"})
+	if w.Version() != 1 || w.current != nil {
+		t.Fatal("expected one invalidation and no channel")
+	}
+	ch := w.Changes()
+	s.notifyChanges()
+	select {
+	case <-ch:
+	default:
+		t.Fatal("version reads prevented a change notification")
+	}
+	w.Close()
+	s.notifyChanges()
+	if w.Version() != 2 || w.Changes() != nil || len(s.changes.watchers) != 0 {
+		t.Fatal("closed watcher still subscribed")
+	}
+}

@@ -2,7 +2,6 @@ package persistence
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"testing"
 
@@ -10,14 +9,13 @@ import (
 )
 
 func TestPurgeAgentDataErasesHistoryReceiptsAndPrivateCredentials(t *testing.T) {
+	RunStoreContract(t, checkPurgeAgentDataErasesHistoryReceiptsAndPrivateCredentials)
+}
+
+func checkPurgeAgentDataErasesHistoryReceiptsAndPrivateCredentials(t *testing.T, store *Store) {
 	ctx := context.Background()
-	store, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
 	var first, rotated, shared, privateWire string
-	err = store.Update(ctx, func(tx *Tx) error {
+	err := store.Update(ctx, func(tx *Tx) error {
 		var err error
 		for _, target := range []*string{&first, &rotated, &shared, &privateWire} {
 			*target, err = tx.PutSecret(ctx, "test-private-token")
@@ -98,7 +96,7 @@ func TestPurgeAgentDataErasesHistoryReceiptsAndPrivateCredentials(t *testing.T) 
 	if _, err = store.Observation(ctx, "owned-event"); !domain.IsMissing(err) {
 		t.Fatal("owned observation retained:", err)
 	}
-	if _, err = store.Delivery(ctx, "owned-event"); !errors.Is(err, sql.ErrNoRows) {
+	if _, err = store.Delivery(ctx, "owned-event"); !errors.Is(err, ErrDeliveryMissing) {
 		t.Fatal("owned receipt retained:", err)
 	}
 	if _, err = store.Intent(ctx, "owned-intent"); !domain.IsMissing(err) {

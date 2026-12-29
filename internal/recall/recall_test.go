@@ -41,7 +41,7 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{ctx: ctx, store: store, core: history, recall: New(store, history), clock: time.Now().UTC()}
+	f := &fixture{ctx: ctx, store: store, core: history, recall: New(store, history, store.Directory), clock: time.Now().UTC()}
 	t.Cleanup(func() { _ = f.recall.Close(); _ = history.Close(); _ = store.Close(); cancel() })
 	return f
 }
@@ -292,7 +292,7 @@ func TestReadAroundRangesNeighborsPaginationAndRebuild(t *testing.T) {
 	if err = os.Remove(filepath.Join(f.store.Directory, "recall.db")); err != nil {
 		t.Fatal(err)
 	}
-	f.recall = New(f.store, f.core)
+	f.recall = New(f.store, f.core, f.store.Directory)
 	rebuilt, err := f.recall.Read(f.ctx, "agent", "one", ReadRequest{Around: hit.Ref, Length: 80})
 	if err != nil || !reflect.DeepEqual(page, rebuilt) {
 		t.Fatalf("source ref changed after rebuilding: %+v %v", rebuilt, err)

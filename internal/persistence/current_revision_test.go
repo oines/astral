@@ -10,11 +10,10 @@ import (
 )
 
 func TestCurrentRevisionFollowsCommittedDocumentWithoutDecodingItsBody(t *testing.T) {
-	s, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	RunStoreContract(t, checkCurrentRevisionFollowsCommittedDocumentWithoutDecodingItsBody)
+}
+
+func checkCurrentRevisionFollowsCommittedDocumentWithoutDecodingItsBody(t *testing.T, s *Store) {
 	value := domain.Agent{Meta: domain.Meta{ID: "revision-fixture"}, Name: "Header", Persona: strings.Repeat("Immutable configuration text. ", 4096)}
 	for range 2 {
 		if err := s.Save(t.Context(), "agents", &value.Meta, &value); err != nil {

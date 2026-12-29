@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -80,15 +81,21 @@ func listDirectory(ctx context.Context, fs standardtools.FileSystem, call Call) 
 	if limit == 0 {
 		limit = DefaultDirectoryLimit
 	}
-	path, err := fs.ResolvePath(ctx, call.Path, true)
-	if err != nil {
-		return page, directoryFilesystemError(err, call.Path)
+	// Native names from the file browser are exact. Relative paths and
+	// Windows shell aliases such as /mnt/c still use the normal resolver.
+	if AbsoluteTargetPath(runtime.GOOS, call.Path) {
+		page.Path = filepath.Clean(call.Path)
+	} else {
+		resolved, err := fs.ResolvePath(ctx, call.Path, true)
+		if err != nil {
+			return page, directoryFilesystemError(err, call.Path)
+		}
+		page.Path = resolved.Path
 	}
-	info, err := os.Stat(path.Path)
+	info, err := os.Stat(page.Path)
 	if err != nil {
-		return page, directoryFilesystemError(err, path.Path)
+		return page, directoryFilesystemError(err, page.Path)
 	}
-	page.Path = path.Path
 	if !info.IsDir() {
 		page.Path = filepath.Dir(page.Path)
 	}

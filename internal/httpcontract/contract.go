@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	core "github.com/oines/astral-core"
@@ -34,10 +35,46 @@ type Error struct {
 type Contract struct {
 	Paths   map[string]any
 	Schemas map[string]any
+	expand  func() *Contract
 }
 
 func New() *Contract { return &Contract{Paths: map[string]any{}, Schemas: map[string]any{}} }
+
+// Deferred keeps route declarations, without building a tree of JSON schemas
+// for every runtime. Registration finishes before the first request. Full
+// documentation (including ranged responses) is built only on demand.
+func Deferred() *Contract {
+	c := &Contract{Paths: map[string]any{}}
+	c.expand = sync.OnceValue(func() *Contract {
+		doc := New()
+		for path, raw := range c.Paths {
+			for _, v := range raw.(map[string]any) {
+				op, ok := v.(Operation)
+				if !ok {
+					doc.Paths[path] = raw
+					continue
+				}
+				if op.ranged {
+					doc.DescribeContent(op)
+				} else {
+					doc.Describe(op)
+				}
+			}
+		}
+		return doc
+	})
+	return c
+}
+
+func (c *Contract) Full() *Contract {
+	if c.expand != nil {
+		return c.expand()
+	}
+	return c
+}
+
 func (c *Contract) Document() map[string]any {
+	c = c.Full()
 	return map[string]any{"openapi": "3.1.0", "info": map[string]any{"title": "Astral API", "version": "0.1.0", "description": "Owner API, Bot API, Computer API and authenticated Daemon interfaces. Streams use separate clients."},
 		"paths": c.Paths, "components": map[string]any{"schemas": c.Schemas, "securitySchemes": map[string]any{
 			"desktop":         map[string]any{"type": "apiKey", "in": "header", "name": "Authorization", "description": "Desktop TOKEN; private runtime identity accepted only from loopback."},
@@ -67,11 +104,14 @@ type Operation struct {
 	Method, Path, ID, Tag string
 	Description           string
 	Request, Response     reflect.Type
+	Events                map[string]reflect.Type // SSE event name to JSON data type
 	Status                int
 	Auth                  bool
 	BotAuth               bool
 	CommandAuth           bool
 	CompressJSON          bool
+	BinaryInput           bool
+	ranged                bool
 	ContentType           string
 	Query, Headers        []Parameter
 }
@@ -85,6 +125,15 @@ type Parameter struct {
 var pathParameter = regexp.MustCompile(`\{([^}]+)\}`)
 
 func (c *Contract) Describe(o Operation) {
+	if c.expand != nil {
+		path, _ := c.Paths[o.Path].(map[string]any)
+		if path == nil {
+			path = map[string]any{}
+			c.Paths[o.Path] = path
+		}
+		path[strings.ToLower(o.Method)] = o
+		return
+	}
 	if o.Status == 0 {
 		o.Status = http.StatusOK
 	}
@@ -108,6 +157,13 @@ func (c *Contract) Describe(o Operation) {
 	delete(responses, http.StatusText(o.Status))
 	responses[statusString(o.Status)] = map[string]any{"description": http.StatusText(o.Status), "content": map[string]any{o.ContentType: map[string]any{"schema": responseSchema}}}
 	operation := map[string]any{"operationId": o.ID, "tags": []string{o.Tag}, "responses": responses}
+	if len(o.Events) > 0 {
+		schemas := make(map[string]any, len(o.Events))
+		for name, typ := range o.Events {
+			schemas[name] = c.schema(typ)
+		}
+		operation["x-astral-events"] = schemas
+	}
 	if o.Description != "" {
 		operation["description"] = o.Description
 	}
@@ -142,7 +198,9 @@ func (c *Contract) Describe(o Operation) {
 	if len(parameters) > 0 {
 		operation["parameters"] = parameters
 	}
-	if o.Request != nil && o.Request != reflect.TypeFor[Empty]() {
+	if o.BinaryInput {
+		operation["requestBody"] = map[string]any{"required": true, "content": map[string]any{"application/octet-stream": map[string]any{"schema": map[string]any{"type": "string", "format": "binary"}}}}
+	} else if o.Request != nil && o.Request != reflect.TypeFor[Empty]() {
 		required := !o.Request.Implements(reflect.TypeFor[OptionalBody]())
 		operation["requestBody"] = map[string]any{"required": required, "content": map[string]any{"application/json": map[string]any{"schema": c.schema(o.Request)}}}
 	}

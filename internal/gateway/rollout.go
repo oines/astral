@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 
 	core "github.com/oines/astral-core"
@@ -129,25 +127,8 @@ func (s *Service) rolloutHistory(ctx context.Context, agentID, id, cursor string
 	}
 }
 
-// A plain Core path cursor is an entry ID and can point at another shared
-// branch. Bind every continuation to the authorized target and immutable head.
-// Derive a separate signing key from the existing Host key; this read-only API
-// creates no secrets or snapshots, and cursors survive Server restarts.
-func (s *Service) rolloutCursorKey() ([]byte, error) {
-	key, err := os.ReadFile(filepath.Join(s.Harness.Store.Directory, "master.key"))
-	if err != nil {
-		return nil, err
-	}
-	if len(key) != 32 {
-		return nil, errors.New("invalid Host key for rollout pagination")
-	}
-	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte("astral/gateway/rollout-cursor/v1"))
-	return mac.Sum(nil), nil
-}
-
 func (s *Service) encodeRolloutCursor(position rolloutPosition) (string, error) {
-	key, err := s.rolloutCursorKey()
+	key, err := s.Harness.Store.RolloutCursorKey()
 	if err != nil {
 		return "", err
 	}
@@ -177,7 +158,7 @@ func (s *Service) decodeRolloutCursor(cursor string, position *rolloutPosition) 
 	if err != nil {
 		return invalid()
 	}
-	key, err := s.rolloutCursorKey()
+	key, err := s.Harness.Store.RolloutCursorKey()
 	if err != nil {
 		return fmt.Errorf("read rollout pagination key: %w", err)
 	}

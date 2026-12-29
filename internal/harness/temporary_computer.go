@@ -19,7 +19,15 @@ func (s *Service) handleTemporaryComputerConnected(computer domain.Computer) {
 }
 
 func (s *Service) cleanupTemporaryComputerAsync(id string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.workers.Add(1)
+	s.mu.Unlock()
+	defer s.workers.Done()
+	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
 	defer cancel()
 	_ = s.CleanupTemporaryComputer(ctx, id)
 }
@@ -163,6 +171,9 @@ func (s *Service) CleanupSessionTemporaryComputers(ctx context.Context, rootSess
 }
 
 func (s *Service) cleanupTemporaryComputers(ctx context.Context, owned func(domain.Computer) bool) error {
+	if s.Hub == nil {
+		return nil
+	}
 	items, err := s.Store.List(ctx, "computers")
 	if err != nil {
 		return err

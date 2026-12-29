@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { effect, reactive, stop } from 'vue'
-import { i18n } from '../i18n'
+import { createAstralI18n } from '../i18n'
 import { applyEvent, emptyState } from './session-state'
 import { toolActivity } from './tool-activity'
 import type { SessionEvent } from './types'
 
+const i18n = createAstralI18n()
 const targets = { computer: () => 'MacBook', agent: () => '审查员' }
 const edit = (filename?: string) => ({ name: 'edit', filename })
 function action(calls: Parameters<typeof toolActivity>[0], preparing = false) {

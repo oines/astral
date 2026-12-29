@@ -37,25 +37,10 @@ func Load(directory string) (*Identity, error) {
 	path := filepath.Join(directory, "identity.pem")
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		public, private, generateErr := ed25519.GenerateKey(rand.Reader)
-		if generateErr != nil {
-			return nil, generateErr
+		raw, err = GeneratePEM()
+		if err != nil {
+			return nil, err
 		}
-		serial, generateErr := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-		if generateErr != nil {
-			return nil, generateErr
-		}
-		now := time.Now().UTC()
-		template := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "Astral Server"}, NotBefore: now.Add(-24 * time.Hour), NotAfter: now.AddDate(100, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
-		certificate, generateErr := x509.CreateCertificate(rand.Reader, template, template, public, private)
-		if generateErr != nil {
-			return nil, generateErr
-		}
-		key, generateErr := x509.MarshalPKCS8PrivateKey(private)
-		if generateErr != nil {
-			return nil, generateErr
-		}
-		raw = append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})...)
 		file, createErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if errors.Is(createErr, os.ErrExist) {
 			raw, err = os.ReadFile(path)
@@ -77,6 +62,34 @@ func Load(directory string) (*Identity, error) {
 	if err = protectPrivate(path); err != nil {
 		return nil, err
 	}
+	return ParsePEM(raw)
+}
+
+// GeneratePEM returns new private identity material for the caller's secure store.
+func GeneratePEM() ([]byte, error) {
+	public, private, generateErr := ed25519.GenerateKey(rand.Reader)
+	if generateErr != nil {
+		return nil, generateErr
+	}
+	serial, generateErr := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if generateErr != nil {
+		return nil, generateErr
+	}
+	now := time.Now().UTC()
+	template := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "Astral Server"}, NotBefore: now.Add(-24 * time.Hour), NotAfter: now.AddDate(100, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
+	certificate, generateErr := x509.CreateCertificate(rand.Reader, template, template, public, private)
+	if generateErr != nil {
+		return nil, generateErr
+	}
+	key, generateErr := x509.MarshalPKCS8PrivateKey(private)
+	if generateErr != nil {
+		return nil, generateErr
+	}
+	return append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})...), nil
+}
+
+// ParsePEM never rotates a broken identity implicitly.
+func ParsePEM(raw []byte) (*Identity, error) {
 	certificate, err := tls.X509KeyPair(raw, raw)
 	if err != nil {
 		return nil, fmt.Errorf("invalid Server tunnel identity: %w", err)

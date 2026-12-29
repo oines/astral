@@ -14,35 +14,25 @@ type ScheduleDeadline struct {
 }
 
 func (s *Store) ScheduleDeadlines(ctx context.Context, zone string) ([]ScheduleDeadline, error) {
-	rows, err := s.readDB.QueryContext(ctx, `
-		SELECT id, CASE WHEN needs_review THEN NULL ELSE next_run_at END
-		FROM (
-			SELECT id,
-				COALESCE(json_type(data, '$.pending_delivery'), 'null') <> 'null'
-					OR (json_extract(data, '$.timing.kind') = 'cron'
-						AND COALESCE(json_extract(data, '$.calculated_timezone'), '') <> ?) AS needs_review,
-				CASE WHEN json_extract(data, '$.enabled') THEN json_extract(data, '$.next_run_at') END AS next_run_at
-			FROM documents WHERE kind = 'schedules'
-		)
-		WHERE needs_review OR next_run_at IS NOT NULL ORDER BY id`, zone)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	var deadlines []ScheduleDeadline
-	for rows.Next() {
+	err := s.each(ctx, nil, s.queries.scheduleDeadlines, []any{zone}, func(row scanner) error {
 		var deadline ScheduleDeadline
 		var at sql.NullString
-		if err := rows.Scan(&deadline.ID, &at); err != nil {
-			return nil, err
+		if err := row.Scan(&deadline.ID, &at); err != nil {
+			return err
 		}
 		if at.Valid {
+			var err error
 			deadline.At, err = time.Parse(time.RFC3339Nano, at.String)
 			if err != nil {
-				return nil, err
+				return err
 			}
 		}
 		deadlines = append(deadlines, deadline)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return deadlines, rows.Err()
+	return deadlines, nil
 }

@@ -3,16 +3,29 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 
+	"github.com/oines/astral/internal/auth"
 	"github.com/oines/astral/internal/computers"
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/filestream"
 	"github.com/oines/astral/internal/httpcontract"
 	"github.com/oines/astral/internal/transport"
 )
 
-func (a *API) fileRoutes() {
+func (a *API) RegisterAttachments() {
+	a.stream("/files/{id}/content", "fileContent", "application/octet-stream", a.fileContent, sessionQueryID)
+	const attachmentPath = "/sessions/{id}/attachments"
+	upload := httpcontract.Operation{Method: "POST", Path: "/api/v1" + attachmentPath, ID: "uploadAttachment", BinaryInput: true, Tag: "Files", Auth: true, Response: reflect.TypeFor[UploadedAttachment](),
+		Query: []httpcontract.Parameter{{Name: "name", Required: true}, {Name: "computer_id"}}}
+	a.Contract.Describe(upload)
+	a.mux.HandleFunc("POST "+upload.Path, a.upload)
+	if a.botMux != nil {
+		a.Contract.Describe(a.botRawRoute(upload, a.upload, sessionPathID))
+	}
+
 	sessionParameter := httpcontract.Parameter{Name: "session_id", Required: true, Description: "Session whose Bot owns or is allowed to access this file."}
 	sharedBotRoute[httpcontract.Empty, domain.FileRef](a, "GET", "/files/{id}", "getFileReference", "Files", func(r *http.Request, _ httpcontract.Empty) (domain.FileRef, error) {
 		session, err := a.fileBrowserSession(r, r.URL.Query().Get("session_id"))
@@ -33,7 +46,58 @@ func (a *API) fileRoutes() {
 		// Computer or require that a historical Computer is still available.
 		return ref, nil
 	}, sessionParameter)
+}
 
+type ReferenceAttachmentInput struct {
+	ComputerID string `json:"computer_id" description:"The managed local Computer selected by the Session."`
+	BootID     string `json:"boot_id" description:"The Daemon boot ID verified by Desktop when choosing the original."`
+	Path       string `json:"path" description:"Absolute path of an existing regular file on that Computer."`
+}
+
+// Desktop already owns the original. Only its loopback credential can create
+// a reference. This route is not mounted for embedded workspaces or Bot API.
+func (a *API) referenceAttachment(r *http.Request, input ReferenceAttachmentInput) (UploadedAttachment, error) {
+	ctx := r.Context()
+	if !auth.IdentityFromContext(ctx).Desktop {
+		return UploadedAttachment{}, domain.Forbidden("local file references require Desktop")
+	}
+	session, err := a.fileBrowserSession(r, r.PathValue("id"))
+	if err != nil {
+		return UploadedAttachment{}, err
+	}
+	if input.ComputerID == "" || input.BootID == "" {
+		return UploadedAttachment{}, domain.Invalid("the local Computer and boot ID are required")
+	}
+	if session.Archived || session.ComputerID != input.ComputerID {
+		return UploadedAttachment{}, domain.Conflict("the Session no longer targets this Computer")
+	}
+	h := a.Config.Harness
+	var computer domain.Computer
+	if err = h.Store.Get(ctx, "computers", input.ComputerID, &computer); err != nil {
+		return UploadedAttachment{}, err
+	}
+	if !computer.Local || computer.Kind != "local" || computer.Container != nil || computer.Temporary {
+		return UploadedAttachment{}, domain.Forbidden("only the managed local Computer can reference originals")
+	}
+	if !computers.AbsoluteTargetPath(computer.OS, input.Path) {
+		return UploadedAttachment{}, domain.Invalid("an absolute file path is required")
+	}
+	b, err := h.Hub.Bind(ctx, session.AgentID, session.ID, computer.ID, "")
+	if err != nil {
+		return UploadedAttachment{}, err
+	}
+	if b.BootID != input.BootID {
+		return UploadedAttachment{}, domain.Conflict("the local Computer restarted")
+	}
+	ref, err := h.Files.Reference(ctx, b, input.Path)
+	if err != nil {
+		return UploadedAttachment{}, fileBrowserError(err)
+	}
+	return UploadedAttachment{File: ref, URI: filestream.URL(ref)}, nil
+}
+
+func (a *API) RegisterFiles() {
+	sessionParameter := httpcontract.Parameter{Name: "session_id", Required: true, Description: "Session whose Bot owns or is allowed to access this file."}
 	sharedBotRoute[httpcontract.Empty, computers.DirectoryPage](a, "GET", "/computers/{id}/files/directory", "listComputerDirectory", "Files", func(r *http.Request, _ httpcontract.Empty) (computers.DirectoryPage, error) {
 		session, err := a.fileBrowserSession(r, r.URL.Query().Get("session_id"))
 		if err != nil {
@@ -53,9 +117,12 @@ func (a *API) fileRoutes() {
 		if strings.ContainsRune(path, 0) {
 			return computers.DirectoryPage{}, domain.Invalid("directory path is invalid")
 		}
-		b, err := a.fileBrowserBinding(r, session, r.PathValue("id"))
+		b, releaseB, err := a.fileBrowserBinding(r, session, r.PathValue("id"))
 		if err != nil {
 			return computers.DirectoryPage{}, err
+		}
+		if releaseB != nil {
+			defer releaseB()
 		}
 		return a.Config.Harness.Hub.ListDirectory(r.Context(), b, path, r.URL.Query().Get("cursor"), limit)
 	}, sessionParameter,
@@ -71,7 +138,9 @@ func (a *API) fileRoutes() {
 	}
 	a.Contract.DescribeContent(op)
 	a.mux.HandleFunc("GET "+content, a.computerFileContent)
-	a.Contract.DescribeContent(a.botRawRoute(op, a.computerFileContent, sessionPathID))
+	if a.botMux != nil {
+		a.Contract.DescribeContent(a.botRawRoute(op, a.computerFileContent, sessionPathID))
+	}
 }
 
 func (a *API) fileBrowserSession(r *http.Request, id string) (domain.Session, error) {
@@ -93,10 +162,10 @@ func (a *API) fileBrowserSession(r *http.Request, id string) (domain.Session, er
 	return session, nil
 }
 
-func (a *API) fileBrowserBinding(r *http.Request, session domain.Session, computerID string) (domain.ExecutionBinding, error) {
+func (a *API) fileBrowserBinding(r *http.Request, session domain.Session, computerID string) (domain.ExecutionBinding, func(), error) {
 	// Browsing must still work if the task's CWD was moved or deleted. Resolve
 	// explicit paths independently; the omitted-path default is handled above.
-	return a.Config.Harness.Hub.Bind(r.Context(), session.AgentID, session.ID, computerID, "")
+	return a.Config.Harness.Hub.Acquire(r.Context(), session.AgentID, session.ID, computerID, "")
 }
 
 func (a *API) computerFileContent(w http.ResponseWriter, r *http.Request) {
@@ -110,12 +179,17 @@ func (a *API) computerFileContent(w http.ResponseWriter, r *http.Request) {
 		httpcontract.Failure(w, r, err)
 		return
 	}
-	binding, err := a.fileBrowserBinding(r, session, r.PathValue("computer"))
+	binding, releaseBinding, err := a.fileBrowserBinding(r, session, r.PathValue("computer"))
 	if err != nil {
 		httpcontract.Failure(w, r, err)
 		return
 	}
-	a.streamComputerFile(w, r, computers.Call{Binding: binding, Path: path}, "", nil)
+	if releaseBinding != nil {
+		defer releaseBinding()
+	}
+	// Read a directory entry with the same exact native spelling used to list it.
+	target := a.Config.Harness.Hub.Status(domain.Computer{Meta: domain.Meta{ID: binding.ComputerID}})
+	a.streamComputerFile(w, r, computers.Call{Binding: binding, Path: path, Reference: computers.AbsoluteTargetPath(target.OS, path)}, "", nil)
 }
 
 func fileBrowserError(err error) error {

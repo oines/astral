@@ -101,7 +101,11 @@ func TestCompactionPromptFollowsCurrentIMBinding(t *testing.T) {
 	}
 	for _, inherit := range []bool{false, true} {
 		delegate := subagentTestSpawn(t, f, root, domain.ID("execution"), strings.Repeat("Review the delegated task. ", 4000), inherit)
-		subagentTestFinished(t, f, delegate.SessionID)
+		finished := subagentTestFinished(t, f, delegate.SessionID)
+		// A completed child wakes its parent asynchronously. Drain that turn
+		// before restart can replay it alongside the next manual compaction.
+		subagentRecoveryReceipt(t, f, root.id, "subagent_run_end_"+delegate.SessionID+"_"+finished.LastRun.ID)
+		f.idle(t, root.id)
 		if got := compactExisting(delegate.SessionID); got != defaultPrompt {
 			t.Fatalf("subagent of an IM session did not use the Core prompt (inherit=%t)", inherit)
 		}

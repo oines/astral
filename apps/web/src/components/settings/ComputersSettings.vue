@@ -1,7 +1,11 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
+import { useAstralHost } from '../../host'
+import { useAstralNavigation } from '../../navigation'
 import { computed, ref } from 'vue'
-import { useQuery, useQueryCache } from '@pinia/colada'
-import { listComputersQuery, listComputersQueryKey } from '@astral/sdk/colada'
+import { useQueryCache } from '@pinia/colada'
+import { useComputerDirectory } from '../../composables/useDirectory'
+import { listComputersQueryKey } from '@astral/sdk/colada'
 import { deleteComputer, disconnectTemporaryComputer, revokeComputer, listComputers, updateComputer, type AstralInternalDomainOwnerComputerStatus as OwnerComputerStatus } from '@astral/sdk'
 import { Button, Modal, SettingsSection, SettingsRow } from '@astral/ui'
 import { ArrowLeft, ChevronRight, Monitor, Plus, Server, Search, Terminal } from '@astral/icons'
@@ -21,12 +25,15 @@ import AddComputerDialog from './AddComputerDialog.vue'
 import CopyValue from '../CopyValue.vue'
 import ComputerMaintenance from './ComputerMaintenance.vue'
 import ComputerAPIAccessRow from './ComputerAPIAccessRow.vue'
+const { sdk } = useAstralConnection()
+const nav = useAstralNavigation()
+const { settings } = useAstralHost()
 const { t, locale } = useI18n()
 const app = useAppStore()
 const wakeEndpoints = useWakeEndpointStore()
 const action = useAction()
 const saves = useSettingsSave()
-const list = useQuery(listComputersQuery())
+const list = useComputerDirectory()
 const cache = useQueryCache()
 const search = ref('')
 const permanentComputers = computed(() => (list.data.value || []).filter(c => !c.temporary))
@@ -54,8 +61,8 @@ async function disconnectTemporary(id: string) {
   disconnectingID.value = id
   try {
     await action.run(async () => {
-      await request(disconnectTemporaryComputer({ path: { id } }))
-      cache.setQueryData(listComputersQueryKey(), (list.data.value || []).filter(value => value.id !== id))
+      await request(disconnectTemporaryComputer({ ...sdk, path: { id } }))
+      cache.setQueryData(listComputersQueryKey(sdk), (list.data.value || []).filter(value => value.id !== id))
       await app.refresh().catch(() => undefined)
     })
   } finally {
@@ -71,18 +78,18 @@ function edit(computer: Computer) { selectedID.value = computer.id; action.succe
 function add() { adding.value = true }
 async function updateSetting<K extends 'name' | 'computer_api_disabled'>(id: string, field: K, value: NonNullable<Computer[K]>) {
   const matches = (computer: Computer) => (computer[field] ?? false) === value
-  const confirm = (computer: OwnerComputerStatus) => saves.confirm(listComputersQueryKey(), {
+  const confirm = (computer: OwnerComputerStatus) => saves.confirm(listComputersQueryKey(sdk), {
     ...computer, computer_api_disabled: computer.computer_api_disabled ?? false, connection_ip: computer.connection_ip,
   })
   await saves.run(`computer:${id}`, field, {
     write: async () => {
-      const current = (await request(listComputers())).find(c => c.id === id)
+      const current = (await request(listComputers(sdk))).find(c => c.id === id)
       if (!current) throw { code: 'not_found', message: t('noComputers') }
-      confirm(matches(current) ? current : await request(updateComputer({ path: { id }, body: { [field]: value, revision: current.revision } })))
+      confirm(matches(current) ? current : await request(updateComputer({ ...sdk, path: { id }, body: { [field]: value, revision: current.revision } })))
       await app.refresh().catch(() => undefined)
     },
     reconcile: async () => {
-      const current = (await request(listComputers())).find(c => c.id === id)
+      const current = (await request(listComputers(sdk))).find(c => c.id === id)
       if (current) confirm(current)
       await app.refresh().catch(() => undefined)
       return current && matches(current) ? 'applied' : 'not-applied'
@@ -90,22 +97,22 @@ async function updateSetting<K extends 'name' | 'computer_api_disabled'>(id: str
   }, value)
 }
 async function revoke() {
-  await action.run(async () => { if (selected.value) await request(revokeComputer({ path: { id: selected.value.id } })); revoking.value = false; await app.refresh() })
+  await action.run(async () => { if (selected.value) await request(revokeComputer({ ...sdk, path: { id: selected.value.id } })); revoking.value = false; await app.refresh() })
 }
 function confirmRemoval() { if (selected.value?.revoked) { action.error.value = ''; removalTarget.value = { ...selected.value }; removing.value = true } }
 async function remove() {
   const computer = removalTarget.value
   if (!computer || action.busy.value) return
   await action.run(async () => {
-    await request(deleteComputer({ path: { id: computer.id }, query: { revision: computer.revision } }))
+    await request(deleteComputer({ ...sdk, path: { id: computer.id }, query: { revision: computer.revision } }))
     wakeEndpoints.forgetComputer(computer.id)
-    cache.setQueryData(listComputersQueryKey(), (list.data.value || []).filter(value => value.id !== computer.id))
+    cache.setQueryData(listComputersQueryKey(sdk), (list.data.value || []).filter(value => value.id !== computer.id))
     removing.value = false
     selectedID.value = ''
     await app.refresh().catch(() => undefined)
   })
 }
-function openAssignment() { assign.value = true }
+function openAssignment() { assign.value = settings.includes('agents') }
 const assigned = computed(() => app.agents.filter(a => a.allowed_computers.includes(selectedID.value)))
 </script>
 <template>
@@ -294,7 +301,10 @@ const assigned = computed(() => app.agents.filter(a => a.allowed_computers.inclu
         v-if="!selected.revoked"
         :computer="selected"
       />
-      <SettingsSection :title="t('computerAccess')">
+      <SettingsSection
+        v-if="settings.includes('agents')"
+        :title="t('computerAccess')"
+      >
         <template #actions>
           <Button
             size="small"
@@ -307,7 +317,7 @@ const assigned = computed(() => app.agents.filter(a => a.allowed_computers.inclu
         <RouterLink
           v-for="a in assigned"
           :key="a.id"
-          :to="{ path: '/settings/agents', query: { agent: a.id, tab: 'computers' } }"
+          :to="{ path: nav.settings('agents'), query: { agent: a.id, tab: 'computers' } }"
           class="resource-row"
         >
           <span class="agent-avatar">{{ a.avatar || a.name.slice(0, 1) }}</span><span><strong>{{ a.name }}</strong><small v-if="a.default_computer_id === selected.id">{{ t('defaultComputer') }}</small></span><ChevronRight />
@@ -386,7 +396,7 @@ const assigned = computed(() => app.agents.filter(a => a.allowed_computers.inclu
         <RouterLink
           v-for="bot in app.agents"
           :key="bot.id"
-          :to="{ path: '/settings/agents', query: { agent: bot.id, tab: 'computers' } }"
+          :to="{ path: nav.settings('agents'), query: { agent: bot.id, tab: 'computers' } }"
           class="resource-row"
           @click="assign = false"
         >
@@ -395,7 +405,7 @@ const assigned = computed(() => app.agents.filter(a => a.allowed_computers.inclu
       </div>
       <RouterLink
         v-else
-        to="/settings/agents"
+        :to="nav.settings('agents')"
         class="button button-primary"
         @click="assign = false"
       >

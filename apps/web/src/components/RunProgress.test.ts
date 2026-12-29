@@ -7,7 +7,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
 it('samples deltas, calibrates immediately, and keeps only the elapsed clock running while waiting', async () => {
   vi.stubGlobal('localStorage', { getItem: () => 'zh' })
-  const { i18n } = await import('../i18n')
+  const i18n = (await import('../i18n')).createAstralI18n()
   vi.useFakeTimers()
   const visibility = Object.assign(new EventTarget(), { hidden: false })
   vi.stubGlobal('document', visibility)

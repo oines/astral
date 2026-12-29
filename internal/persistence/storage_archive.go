@@ -21,26 +21,25 @@ type ArchiveInfo struct {
 }
 
 func (s *Store) ConversationStorageBytes(ctx context.Context) (map[string]int64, error) {
-	rows, err := s.readDB.QueryContext(ctx, `SELECT conversation_id,COALESCE(SUM(length(payload)),0) FROM observations WHERE COALESCE(json_extract(payload,'$.kind'),'')<>? GROUP BY conversation_id`, PrunedObservation)
+	result := map[string]int64{}
+	err := s.each(ctx, nil, s.queries.conversationSizes, []any{PrunedObservation}, func(row scanner) error {
+		var id string
+		var size int64
+		if err := row.Scan(&id, &size); err != nil {
+			return err
+		}
+		result[id] = size
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	result := map[string]int64{}
-	for rows.Next() {
-		var id string
-		var size int64
-		if err = rows.Scan(&id, &size); err != nil {
-			return nil, err
-		}
-		result[id] = size
-	}
-	return result, rows.Err()
+	return result, nil
 }
 
 func (s *Store) ConversationArchiveInfo(ctx context.Context, id string) (ArchiveInfo, error) {
 	var result ArchiveInfo
-	err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(length(payload)),0),COALESCE(MIN(json_extract(payload,'$.received_at')),''),COALESCE(MAX(json_extract(payload,'$.received_at')),'') FROM observations WHERE conversation_id=? AND COALESCE(json_extract(payload,'$.kind'),'')<>?`, id, PrunedObservation).Scan(&result.Count, &result.Bytes, &result.Oldest, &result.Newest)
+	err := s.scan(ctx, nil, s.queries.archiveInfo, []any{id, PrunedObservation}, &result.Count, &result.Bytes, &result.Oldest, &result.Newest)
 	if err != nil {
 		return result, err
 	}
@@ -63,10 +62,10 @@ func (s *Store) PruneObservations(ctx context.Context, conversation string, afte
 	count := 0
 	next := after
 	err := s.Update(ctx, func(tx *Tx) error {
-		query := `SELECT sequence,id,connection_id,conversation_id,external_id FROM observations WHERE conversation_id=? AND sequence>? AND sequence<=? AND COALESCE(json_extract(payload,'$.kind'),'')<>?`
+		query := s.queries.pruneObservations
 		args := []any{conversation, after, through, PrunedObservation}
 		if !before.IsZero() {
-			query += ` AND julianday(COALESCE(json_extract(payload,'$.received_at'),json_extract(payload,'$.sent_at'))) < julianday(?)`
+			query += s.queries.pruneBefore
 			args = append(args, before.UTC().Format(time.RFC3339Nano))
 		}
 		rows, err := tx.tx.QueryContext(ctx, query+" ORDER BY sequence LIMIT 256", args...)
@@ -105,7 +104,7 @@ func (s *Store) PruneObservations(ctx context.Context, conversation string, afte
 			if err != nil {
 				return err
 			}
-			if _, err = tx.execKey(ctx, ChangeKey{Kind: "observations", ID: conversation}, "UPDATE observations SET payload=? WHERE sequence=? AND conversation_id=?", raw, it.seq, conversation); err != nil {
+			if _, err = tx.execKey(ctx, ChangeKey{Kind: "observations", ID: conversation}, s.queries.prunePayload, raw, it.seq, conversation); err != nil {
 				return err
 			}
 			count++

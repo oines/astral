@@ -14,9 +14,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/oines/astral/host/schema"
 	"github.com/oines/astral/internal/channels"
 	"github.com/oines/astral/internal/computers"
 	"github.com/oines/astral/internal/domain"
@@ -563,5 +565,41 @@ func TestComputerFileCopyCancelledBeforeCommit(t *testing.T) {
 	testkit.Await(t, f.p.Context, func() bool { return countFiles() == 1 })
 	if data, err := os.ReadFile(target); err != nil || string(data) != "original" {
 		t.Fatalf("interrupted copy changed the original file: %q, %v", data, err)
+	}
+}
+
+func TestComputerFileUseFollowsResponseStream(t *testing.T) {
+	f := newComputerFileFixture(t)
+	var uses atomic.Int32
+	f.p.Hub.AcquireComputer = func(_ context.Context, scope schema.ComputerScope) (func(), error) {
+		if scope.ComputerID != f.target.ComputerID {
+			t.Errorf("wrong target: %+v", scope)
+		}
+		uses.Add(1)
+		return func() { uses.Add(-1) }, nil
+	}
+	path := filepath.Join(f.target.AgentHome, "payload.txt")
+	if err := os.WriteFile(path, []byte("content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	req := computers.GatewayRequest{Binding: f.source, Method: "GET", Path: "/v1/computers/" + f.target.ComputerID + "/files/content", Query: "path=" + url.QueryEscape(path)}
+	reply, err := f.p.Hub.Gateway(f.p.Context, req)
+	if err != nil || reply.Status != 200 || reply.Stream == nil {
+		t.Fatalf("bad download: %v, %d", err, reply.Status)
+	}
+	defer reply.Stream.Close()
+	if uses.Load() != 1 {
+		t.Fatal("device released before stream consumption")
+	}
+	body, err := io.ReadAll(reply.Stream)
+	if err != nil || string(body) != "content" {
+		t.Fatalf("transfer: %s, %v", body, err)
+	}
+	if err = reply.Stream.Close(); err != nil || uses.Load() != 0 {
+		t.Fatalf("close: %v, active %d", err, uses.Load())
+	}
+	req.Range = "bytes=30-31"
+	if reply, err = f.p.Hub.Gateway(f.p.Context, req); err != nil || reply.Status != 416 || uses.Load() != 0 {
+		t.Fatalf("invalid range: %v, status %d, active %d", err, reply.Status, uses.Load())
 	}
 }

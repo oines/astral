@@ -7,9 +7,15 @@ import (
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/messages"
-	"github.com/oines/astral/internal/persistence"
 	"github.com/oines/astral/internal/wake"
 )
+
+func (s *Service) stopWakeSession(ctx context.Context, id string) error {
+	if s.WakeEndpoints == nil {
+		return wake.DiscardPending(ctx, s.Store, id)
+	}
+	return s.WakeEndpoints.StopSession(ctx, id)
+}
 
 func (s *Service) wakeExternal(id string) {
 	if id != "" && s.WakeEndpoints != nil {
@@ -31,7 +37,7 @@ func (s *Service) deliverWake(ctx context.Context, batch wake.Batch) (wake.Deliv
 	if record.SubagentParentID != "" {
 		return wake.DeliveryResult{}, domain.Forbidden("external events cannot activate an internal subagent")
 	}
-	if err := persistence.CheckSessionRunnable(ctx, record, s.Store); err != nil {
+	if err := s.checkRunnable(ctx, record); err != nil {
 		return wake.DeliveryResult{}, err
 	}
 	if batch.ID == "" || batch.Digest == "" {
@@ -51,7 +57,7 @@ func (s *Service) deliverWake(ctx context.Context, batch wake.Batch) (wake.Deliv
 	if err := s.Store.Get(ctx, "sessions", batch.SessionID, &record); err != nil {
 		return wake.DeliveryResult{}, err
 	}
-	if err := persistence.CheckSessionRunnable(ctx, record, s.Store); err != nil {
+	if err := s.checkRunnable(ctx, record); err != nil {
 		return wake.DeliveryResult{}, err
 	}
 	if s.WakeEndpoints != nil && !s.WakeEndpoints.BatchActive(batch) {

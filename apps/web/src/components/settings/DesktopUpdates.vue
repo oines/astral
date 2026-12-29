@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, SettingsRow, SettingsSection } from '@astral/ui'
 import { getServerUpdate, checkServerUpdate, applyServerUpdate } from '@astral/sdk'
-import '../../lib/api'
 import { SoftwareUpdates, updateResponse, type SoftwareUpdateState } from '../../lib/software-updates'
 import type { DesktopUpdateState } from '../../../../desktop/src/shared/updates'
+const { sdk } = useAstralConnection()
 const { t } = useI18n()
 type UpdateAction = 'check' | 'update' | 'downloads'
 const bridge = window.astralDesktop
@@ -22,9 +23,9 @@ function map(value: { phase: string; current_version: string; version?: string; 
 let storage: Storage | undefined
 try { storage = window.sessionStorage } catch { /* Storage is optional. */ }
 const monitor = new SoftwareUpdates({
-  state: async () => map(await updateResponse(getServerUpdate({ signal: AbortSignal.timeout(10_000), throwOnError: false }))),
-  check: async () => map(await updateResponse(checkServerUpdate({ signal: AbortSignal.timeout(60_000), throwOnError: false }))),
-  apply: async () => map(await updateResponse(applyServerUpdate({ signal: AbortSignal.timeout(10_000), throwOnError: false }))),
+  state: async () => map(await updateResponse(getServerUpdate({ ...sdk, signal: AbortSignal.timeout(10_000), throwOnError: false }))),
+  check: async () => map(await updateResponse(checkServerUpdate({ ...sdk, signal: AbortSignal.timeout(60_000), throwOnError: false }))),
+  apply: async () => map(await updateResponse(applyServerUpdate({ ...sdk, signal: AbortSignal.timeout(10_000), throwOnError: false }))),
 }, storage)
 monitor.onChange = () => { state.value = monitor.state; error.value = monitor.error; waiting.value = monitor.waiting; controlled.value = monitor.busy }
 monitor.onUpdated = () => { window.location.reload() }

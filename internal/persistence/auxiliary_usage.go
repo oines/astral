@@ -126,21 +126,7 @@ func (s *Store) FlushAuxiliaryUsage(ctx context.Context) error {
 // Check ownership in the same statement that increments the counters.
 // A deleted or re-assigned session skips only its own row in a shared batch.
 func (tx *Tx) addAuxiliaryUsage(ctx context.Context, slot int64, src AuxiliarySource, c domain.TokenCounts) error {
-	_, err := tx.execKey(ctx, ChangeKey{Kind: "auxiliary_usage", ID: src.SessionID}, `
-		INSERT INTO auxiliary_usage(slot,agent_id,session_id,profile_id,provider_id,model_id,purpose,
-			requests,reported_requests,input_tokens,output_tokens,cached_input_tokens,cache_known_input_tokens)
-		SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13
-		WHERE ?3='' OR EXISTS (
-			SELECT 1 FROM documents WHERE kind='sessions' AND id=?3
-			AND json_extract(data,'$.agent_id')=?2 AND json_extract(data,'$.deletion') IS NULL
-		)
-		ON CONFLICT DO UPDATE SET
-			requests=requests+excluded.requests,
-			reported_requests=reported_requests+excluded.reported_requests,
-			input_tokens=input_tokens+excluded.input_tokens,
-			output_tokens=output_tokens+excluded.output_tokens,
-			cached_input_tokens=cached_input_tokens+excluded.cached_input_tokens,
-			cache_known_input_tokens=cache_known_input_tokens+excluded.cache_known_input_tokens`,
+	_, err := tx.execKey(ctx, ChangeKey{Kind: "auxiliary_usage", ID: src.SessionID}, tx.store.queries.addAuxiliaryUsage,
 		slot, src.AgentID, src.SessionID, src.ProfileID, src.ProviderID, src.ModelID, src.Purpose,
 		c.Requests, c.ReportedRequests, c.InputTokens, c.OutputTokens, c.CachedInputTokens, c.CacheKnownInputTokens)
 	return err
@@ -151,23 +137,15 @@ func (s *Store) ScanAuxiliaryUsage(ctx context.Context, start, end time.Time, vi
 	if err := s.FlushAuxiliaryUsage(ctx); err != nil {
 		return err
 	}
-	rows, err := s.readDB.QueryContext(ctx, `
-		SELECT slot,agent_id,session_id,profile_id,provider_id,model_id,purpose,
-			requests,reported_requests,input_tokens,output_tokens,cached_input_tokens,cache_known_input_tokens
-		FROM auxiliary_usage WHERE slot>=? AND slot<?`, start.Unix(), end.Unix())
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
 	var slot int64
 	var src AuxiliarySource
 	var c domain.TokenCounts
-	for rows.Next() {
-		if err := rows.Scan(&slot, &src.AgentID, &src.SessionID, &src.ProfileID, &src.ProviderID, &src.ModelID, &src.Purpose,
+	return s.each(ctx, nil, s.queries.scanAuxiliaryUsage, []any{start.Unix(), end.Unix()}, func(row scanner) error {
+		if err := row.Scan(&slot, &src.AgentID, &src.SessionID, &src.ProfileID, &src.ProviderID, &src.ModelID, &src.Purpose,
 			&c.Requests, &c.ReportedRequests, &c.InputTokens, &c.OutputTokens, &c.CachedInputTokens, &c.CacheKnownInputTokens); err != nil {
 			return err
 		}
 		visit(time.Unix(slot, 0), src, c)
-	}
-	return rows.Err()
+		return nil
+	})
 }

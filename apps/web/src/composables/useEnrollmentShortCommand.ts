@@ -1,3 +1,5 @@
+import { useAstralHost } from '../host'
+import { useAstralConnection } from '../connection'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useTimestamp } from '@vueuse/core'
 import { createEnrollmentShortCommand, type AstralInternalComputersEnrollmentResult, type AstralInternalHttpapiEnrollmentStatus, type AstralInternalHttpapiShortCommand } from '@astral/sdk'
@@ -16,10 +18,12 @@ export interface EnrollmentCommandInput {
 
 // One instance per enrollment. Both operating systems use the same single-use code.
 export function useEnrollmentShortCommand(input: EnrollmentCommandInput) {
+  const { sdk } = useAstralConnection()
+  const { identity } = useAstralHost()
   const source = useDownloadSource()
   const now = useTimestamp({ interval: 1000 })
   const wantShort = ref(true)
-  const supported = computed(() => !input.direct && /^https:\/\//i.test(input.serverAddress.trim()))
+  const supported = computed(() => !identity && !input.direct && /^https:\/\//i.test(input.serverAddress.trim()))
   const showShort = computed(() => supported.value && wantShort.value)
   const claimed = computed(() => input.enrollment.short_command_state === 'claimed')
   const enabled = computed(() => input.active && supported.value && source.valid.value
@@ -63,7 +67,7 @@ export function useEnrollmentShortCommand(input: EnrollmentCommandInput) {
       queue = queue.then(async () => {
         if (!current) return
         try {
-          const value = await request(createEnrollmentShortCommand({
+          const value = await request(createEnrollmentShortCommand({ ...sdk,
             path: { id: enrollment.id },
             body: { token, server_url: serverURL, github_proxy: proxy },
           }))

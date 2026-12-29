@@ -8,11 +8,10 @@ import (
 )
 
 func TestReactionFactsDoNotReplaceMessageStateOrRewriteHistory(t *testing.T) {
-	store, err := persistence.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	persistence.RunStoreContract(t, checkReactionFactsDoNotReplaceMessageStateOrRewriteHistory)
+}
+
+func checkReactionFactsDoNotReplaceMessageStateOrRewriteHistory(t *testing.T, store *persistence.Store) {
 	ctx := t.Context()
 	appendEvent := func(id, kind, text string) domain.Observation {
 		t.Helper()
@@ -49,11 +48,10 @@ func TestReactionFactsDoNotReplaceMessageStateOrRewriteHistory(t *testing.T) {
 }
 
 func TestMessageSourceLookupPreservesAccountChatAndTopicBoundaries(t *testing.T) {
-	store, err := persistence.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	persistence.RunStoreContract(t, checkMessageSourceLookupPreservesAccountChatAndTopicBoundaries)
+}
+
+func checkMessageSourceLookupPreservesAccountChatAndTopicBoundaries(t *testing.T, store *persistence.Store) {
 	ctx := t.Context()
 	saveSource := func(id, account, external, topic, messageID, kind string) domain.Conversation {
 		t.Helper()

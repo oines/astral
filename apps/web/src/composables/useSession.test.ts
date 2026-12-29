@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, reactive, ref, type EffectScope } from 'vue'
 import type { SessionView, Snapshot } from '../lib/types'
 import { useSession } from './useSession'
@@ -35,6 +36,7 @@ function snapshot(id: string, epoch: string): Snapshot {
 let scope: EffectScope | undefined
 let actionHandlers: Array<(action: Action) => void>
 beforeEach(() => {
+  setActivePinia(createPinia())
   actionHandlers = []
   stores.app = reactive({ authorized: true, sessionViews: {}, deletedSessions: new Set<string>(), $onAction: (callback: (action: Action) => void) => { actionHandlers.push(callback) } })
   stores.auth = reactive({ refresh: vi.fn(), status: { username: 'owner', desktop: false } })

@@ -25,10 +25,11 @@ type Watcher struct {
 	store   *Store
 	keys    []ChangeKey
 	current chan struct{}
+	version uint64
 }
 
 func (s *Store) Watch(keys ...ChangeKey) *Watcher {
-	w := &Watcher{store: s, keys: append([]ChangeKey(nil), keys...), current: make(chan struct{})}
+	w := &Watcher{store: s, keys: append([]ChangeKey(nil), keys...)}
 	s.changes.mu.Lock()
 	if s.changes.watchers == nil {
 		s.changes.watchers = map[*Watcher]struct{}{}
@@ -43,16 +44,30 @@ func (s *Store) Watch(keys ...ChangeKey) *Watcher {
 func (w *Watcher) Changes() <-chan struct{} {
 	w.store.changes.mu.Lock()
 	defer w.store.changes.mu.Unlock()
+	if w.current == nil {
+		if _, live := w.store.changes.watchers[w]; live {
+			w.current = make(chan struct{})
+		}
+	}
 	return w.current
+}
+
+// Version counts matching commits since registration, without allocating a
+// notification channel. It is local to this watcher and its Store lifetime.
+func (w *Watcher) Version() uint64 {
+	w.store.changes.mu.Lock()
+	defer w.store.changes.mu.Unlock()
+	return w.version
 }
 
 func (w *Watcher) Close() {
 	w.store.changes.mu.Lock()
 	defer w.store.changes.mu.Unlock()
+	delete(w.store.changes.watchers, w)
+	w.keys = nil
 	if w.current != nil {
-		delete(w.store.changes.watchers, w)
 		close(w.current)
-		w.current, w.keys = nil, nil
+		w.current = nil
 	}
 }
 
@@ -85,14 +100,20 @@ func (s *Store) Changes() <-chan struct{} {
 func (s *Store) notifyChanges(keys ...ChangeKey) {
 	s.changes.mu.Lock()
 	defer s.changes.mu.Unlock()
+	if s.postgres != nil {
+		s.postgres.hot.invalidate(keys)
+	}
 	if s.changes.current != nil {
 		close(s.changes.current)
 		s.changes.current = make(chan struct{})
 	}
 	for watcher := range s.changes.watchers {
 		if watcher.matches(keys) {
-			close(watcher.current)
-			watcher.current = make(chan struct{})
+			watcher.version++
+			if watcher.current != nil {
+				close(watcher.current)
+				watcher.current = nil
+			}
 		}
 	}
 }
@@ -106,6 +127,9 @@ func changedRows(result sql.Result, err error) bool {
 }
 
 func (s *Store) execKey(ctx context.Context, key ChangeKey, query string, args ...any) (sql.Result, error) {
+	if s.postgres != nil {
+		return s.postgresExec(ctx, key, query, args)
+	}
 	result, err := s.writeDB.ExecContext(ctx, query, args...)
 	if changedRows(result, err) {
 		if key.Kind == "" {

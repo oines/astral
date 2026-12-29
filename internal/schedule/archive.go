@@ -46,13 +46,16 @@ func PauseSessions(ctx context.Context, tx *persistence.Tx, sessionIDs []string)
 	return nil
 }
 
-func runnableTarget(ctx context.Context, store getter, mode, sessionID string) error {
+func (s *Service) runnableTarget(ctx context.Context, store getter, mode, sessionID string) error {
 	if mode == "new" {
 		return nil
 	}
 	var session domain.Session
 	if err := store.Get(ctx, "sessions", sessionID, &session); err != nil {
 		return err
+	}
+	if s.DeliveryEnabled != nil && !s.DeliveryEnabled(session) {
+		return domain.Conflict("this Session requires a disabled service")
 	}
 	return persistence.CheckSessionRunnable(ctx, session)
 }

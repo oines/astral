@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
 import { computed, ref, watch } from 'vue'
 import { listProviders, saveProvider, type AstralCoreModelsIntegrationProviderPreset as Preset } from '@astral/sdk'
 import { listProvidersQueryKey } from '@astral/sdk/colada'
@@ -10,6 +11,7 @@ import { request, newMeta, jsonEqual } from '../../lib/api'
 import { useSettingsSave } from '../../composables/useSettingsSave'
 import SettingsFeedback from './SettingsFeedback.vue'
 import ReasoningFormatSelect from './ReasoningFormatSelect.vue'
+const { sdk } = useAstralConnection()
 const props = defineProps<{ provider?: Provider; preset?: Preset; compact?: boolean }>()
 const emit = defineEmits<{ saved: [provider: Provider, autoImport: boolean, origin: string]; cancel: [] }>()
 const { t } = useI18n()
@@ -48,7 +50,7 @@ async function submit() {
   let beforeCredential: string | undefined
   let beforeHeaders: string | undefined
   const accept = (saved: Provider) => {
-    saves.confirm(listProvidersQueryKey(), saved)
+    saves.confirm(listProvidersQueryKey(sdk), saved)
     const confirmed = { ...snapshot, name: saved.name, base_url: saved.base_url, protocol: saved.protocol, dialect: saved.dialect, reasoning_format: saved.reasoning_format || '', reasoning_mapping: JSON.stringify(saved.reasoning_mapping || {}, null, 2), api_key: '', headers: '' }
     for (const field of Object.keys(snapshot) as (keyof Fields)[]) if (editing.fields[field] === snapshot[field]) editing.fields[field] = confirmed[field]
     editing.baseline = JSON.stringify(confirmed)
@@ -71,16 +73,16 @@ async function submit() {
         if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw { code: 'invalid', message: t('modelObjectRequired') }
         mapping = parsed as Provider['reasoning_mapping']
       }
-      const current = id ? (await request(listProviders())).find(p => p.id === id) : undefined
+      const current = id ? (await request(listProviders(sdk))).find(p => p.id === id) : undefined
       if (id && !current) throw { code: 'not_found', message: t('missing') }
       beforeCredential = current?.credential_id
       beforeHeaders = current?.headers_credential_id
-      const saved = await request(saveProvider({ body: { ...(current || newMeta()), preset_id: preset?.id, enabled: current?.enabled ?? true, name: snapshot.name.trim(), base_url: snapshot.base_url.trim(), protocol: snapshot.protocol, dialect: snapshot.dialect, reasoning_format: snapshot.reasoning_format, reasoning_mapping: mapping, ...(snapshot.api_key ? { api_key: snapshot.api_key } : {}), ...(headers ? { headers } : {}) } }))
+      const saved = await request(saveProvider({ ...sdk, body: { ...(current || newMeta()), preset_id: preset?.id, enabled: current?.enabled ?? true, name: snapshot.name.trim(), base_url: snapshot.base_url.trim(), protocol: snapshot.protocol, dialect: snapshot.dialect, reasoning_format: snapshot.reasoning_format, reasoning_mapping: mapping, ...(snapshot.api_key ? { api_key: snapshot.api_key } : {}), ...(headers ? { headers } : {}) } }))
       accept(saved)
     },
     reconcile: async () => {
       if (!id) return 'unknown'
-      const current = (await request(listProviders())).find(p => p.id === id)
+      const current = (await request(listProviders(sdk))).find(p => p.id === id)
       if (!current || current.name !== snapshot.name.trim() || current.base_url !== snapshot.base_url.trim() || current.protocol !== snapshot.protocol || current.dialect !== snapshot.dialect || (current.reasoning_format || '') !== snapshot.reasoning_format) return 'not-applied'
       if (snapshot.reasoning_format === 'custom' && !jsonEqual(current.reasoning_mapping, JSON.parse(snapshot.reasoning_mapping))) return 'not-applied'
       if (snapshot.api_key && current.credential_id === beforeCredential || snapshot.headers.trim() && current.headers_credential_id === beforeHeaders) return 'unknown'

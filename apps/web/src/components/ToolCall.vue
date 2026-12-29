@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralHost } from '../host'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
@@ -25,6 +26,7 @@ const TerminalViewer = defineAsyncComponent(() => import('./TerminalViewer.vue')
 const props = defineProps<{ entry: Entry; sessionID: string; live?: LiveTool; process?: ProcessStatus; activity?: { label: string; target: string }; initiallyOpen?: boolean }>()
 const emit = defineEmits<{ expand: [] }>()
 const { t } = useI18n()
+const { features } = useAstralHost()
 const app = useAppStore()
 const surface = useSurfaceStore()
 const open = ref(props.initiallyOpen)
@@ -122,7 +124,7 @@ const showFallbackText = computed(() => {
 <template>
   <div class="tool-call">
     <div
-      v-if="mode === 'static'"
+      v-if="mode === 'static' || (mode === 'file' && !features.files)"
       class="tool-call-heading tool-call-static"
     >
       <span class="tool-name">{{ label }}</span><span
@@ -266,7 +268,7 @@ const showFallbackText = computed(() => {
                 :patch="patch"
               />
               <button
-                v-if="patch && fileTarget"
+                v-if="features.files && patch && fileTarget"
                 type="button"
                 class="tool-file-link"
                 @click="openFile"

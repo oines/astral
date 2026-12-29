@@ -9,6 +9,7 @@ on:
     paths:
       - 'cmd/**'
       - 'internal/**'
+      - 'host/**'
       - 'apps/web/**'
       - 'apps/desktop/**'
       - 'packages/**'
@@ -26,6 +27,7 @@ on:
       - 'THIRD_PARTY.md'
       - 'scripts/build-distribution.mjs'
       - 'scripts/build-lib.mjs'
+      - 'scripts/web-package.mjs'
       - 'scripts/build-icons.mjs'
       - 'scripts/build-notices.mjs'
       - 'scripts/install-server.sh'
@@ -91,6 +93,14 @@ jobs:
         run: node scripts/rolling-release-version.mjs apply --metadata release-build-metadata/release-build.json
       - name: Build the six release programs once
         run: pnpm build:distribution
+      - name: Pack the Vue application and SDK at the frozen release version
+        run: pnpm pack:web
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: web-packages-${{ github.run_attempt }}
+          path: dist/packages/*.tgz
+          if-no-files-found: error
+          retention-days: 14
       - name: Read Host and Core migration metadata from the built program
         shell: bash
         env:

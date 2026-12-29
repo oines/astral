@@ -1,6 +1,25 @@
 package filestream
 
-import "testing"
+import (
+	"errors"
+	"testing"
+
+	"github.com/oines/astral/internal/domain"
+)
+
+func TestPathSourceWithoutComputers(t *testing.T) {
+	s := &Service{}
+	b := domain.ExecutionBinding{AgentID: "bot", SessionID: "session"}
+	uri := PathURL("pc", "/report.png")
+	_, statErr := s.StatSource(t.Context(), b, "", uri)
+	_, _, openErr := s.OpenSource(t.Context(), b, "", uri)
+	for _, err := range []error{statErr, openErr} {
+		var problem *domain.Error
+		if !errors.As(err, &problem) || problem.Code != "offline" {
+			t.Fatalf("expected disabled Computer error, got %v", err)
+		}
+	}
+}
 
 func TestPathURLEscapesNativePathOnce(t *testing.T) {
 	// The Web's file preview decodes the same Windows path from assistant Markdown.

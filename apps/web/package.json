@@ -4,8 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/main.ts",
-    "./App.vue": "./src/App.vue"
+    ".": "./src/index.ts",
+    "./App.vue": "./src/App.vue",
+    "./styles": "./src/styles.ts"
   },
   "scripts": {
     "dev": "node ../../scripts/build-icons.mjs --web && vite --host 127.0.0.1",

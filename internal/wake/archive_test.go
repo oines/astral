@@ -265,3 +265,37 @@ func TestPauseSessionsDiscardsOnlySelectedTargetsBuffers(t *testing.T) {
 		}
 	}
 }
+
+func TestDisabledTargetKeepsReceiptsWithoutDispatchingOrRetrying(t *testing.T) {
+	f := manualWorkerFixture(t, nil)
+	f.s.DeliveryEnabled = func(record domain.Session) bool { return record.BindingID == "" }
+	e := f.create(t)
+	event := Event{EventID: "old", Text: "earlier"}
+	old, err := f.s.Accept(f.ctx, e.ComputerID, e.ID, event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.session.BindingID = "im"
+	if err := f.store.Save(f.ctx, "sessions", &f.session.Meta, &f.session); err != nil {
+		t.Fatal(err)
+	}
+	workerClock(f, 2*MergeWindow)
+	f.s.cycle(f.ctx)
+	if len(f.delivered) != 0 || f.s.cycle(f.ctx) != time.Hour {
+		t.Fatal("disabled target dispatched or kept retrying")
+	}
+	if err := f.s.StopSession(f.ctx, e.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := f.store.PendingMaintenance(f.ctx, flowKind); err != nil || len(rows) != 0 {
+		t.Fatalf("explicit Stop retained dormant work: %d %v", len(rows), err)
+	}
+	f.session.BindingID = ""
+	if err := f.store.Save(f.ctx, "sessions", &f.session.Meta, &f.session); err != nil {
+		t.Fatal(err)
+	}
+	again, err := f.s.Accept(f.ctx, e.ComputerID, e.ID, event)
+	if err != nil || again != old {
+		t.Fatalf("lost receipt: %v %v", again, err)
+	}
+}

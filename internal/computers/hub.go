@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/oines/astral/host/schema"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/keylock"
 	"github.com/oines/astral/internal/persistence"
@@ -60,6 +61,8 @@ const (
 )
 
 type Hub struct {
+	toolUses             toolUses
+	AcquireComputer      schema.AcquireComputer
 	updates              daemonUpdates
 	Store                *persistence.Store
 	Skills               *skills.Service
@@ -76,7 +79,9 @@ type Hub struct {
 	attempts             map[string]authenticationBucket
 	mu                   sync.RWMutex
 	live                 map[string]*connection
+	waiting              map[string]map[chan struct{}]struct{}
 	nextConnection       uint64
+	statusRevision       uint64
 	admittedConnection   map[string]uint64
 	grants               map[string]domain.ExecutionBinding
 	grantPreparation     keylock.Locks
@@ -88,7 +93,8 @@ type Hub struct {
 func NewHub(store *persistence.Store) *Hub {
 	return &Hub{
 		Store: store, live: map[string]*connection{}, admittedConnection: map[string]uint64{},
-		grants: map[string]domain.ExecutionBinding{}, commandCredentials: map[string]*commandCredential{},
+		waiting: map[string]map[chan struct{}]struct{}{},
+		grants:  map[string]domain.ExecutionBinding{}, commandCredentials: map[string]*commandCredential{},
 		tempExpiryTimers: map[string]*time.Timer{}, tempGraceTimers: map[string]*time.Timer{},
 		pending: make(chan struct{}, 64), authenticating: map[string]int{}, attempts: map[string]authenticationBucket{},
 	}
@@ -237,11 +243,6 @@ func (h *Hub) Register(ctx context.Context, id string, request EnrollmentRequest
 		if err := validateHello(request.Hello); err != nil {
 			return err
 		}
-		token := domain.ID("computer_token")
-		credential, err := tx.PutSecret(ctx, token)
-		if err != nil {
-			return err
-		}
 		kind := "remote"
 		if e.Local {
 			kind = "local"
@@ -266,15 +267,16 @@ func (h *Hub) Register(ctx context.Context, id string, request EnrollmentRequest
 			expiresAt = &exp
 			apiDisabled = true
 		}
-		c := domain.Computer{Meta: domain.Meta{ID: domain.ID("computer")}, Name: request.Hello.Hostname, Hostname: request.Hello.Hostname,
-			Kind: kind, Local: e.Local && !e.Container && !e.Temporary, OS: request.Hello.OS, Arch: request.Hello.Arch, Shell: request.Hello.Shell, Home: request.Hello.Home,
-			TokenID: credential, ComputerAPIDisabled: apiDisabled, Temporary: e.Temporary, OwnerSessionID: e.OwnerSessionID, OwnerAgentID: e.OwnerAgentID, ExpiresAt: expiresAt}
+		c := domain.Computer{Name: request.Hello.Hostname,
+			Kind: kind, Local: e.Local && !e.Container && !e.Temporary,
+			ComputerAPIDisabled: apiDisabled, Temporary: e.Temporary, OwnerSessionID: e.OwnerSessionID, OwnerAgentID: e.OwnerAgentID, ExpiresAt: expiresAt}
 		applyEnvironment(&c, request.Hello)
-		if err = tx.Save(ctx, "computers", &c.Meta, &c); err != nil {
+		var err error
+		credentials, err = h.issueCredentials(ctx, tx, &c)
+		if err != nil {
 			return err
 		}
-		e.State, e.ComputerID, e.CredentialID, e.TokenHash = "registered", c.ID, credential, ""
-		credentials.ComputerID, credentials.Token, credentials.ServerPin, credentials.Temporary = c.ID, token, h.ServerPin(), e.Temporary
+		e.State, e.ComputerID, e.CredentialID, e.TokenHash = "registered", c.ID, c.TokenID, ""
 		return tx.Save(ctx, "enrollments", &e.Meta, &e)
 	})
 	if err != nil {
@@ -291,7 +293,7 @@ func validateHello(hello Hello) error {
 		return domain.Invalid("daemon reported an invalid local API address")
 	}
 	if hello.BootID == "" || len(hello.BootID) > 100 || hello.Hostname == "" || len(hello.Hostname) > 250 ||
-		(hello.OS != "darwin" && hello.OS != "linux" && hello.OS != "windows") || !AbsoluteTargetPath(hello.OS, hello.Home) || !AbsoluteTargetPath(hello.OS, hello.Shell) {
+		!supportedOS(hello.OS) || !AbsoluteTargetPath(hello.OS, hello.Home) || !AbsoluteTargetPath(hello.OS, hello.Shell) {
 		return domain.Invalid("daemon reported an unsupported or incomplete environment")
 	}
 	if hello.Root != "" && (!AbsoluteTargetPath(hello.OS, hello.Root) || len(hello.Root) > 1024) {
@@ -624,6 +626,7 @@ func (h *Hub) serveConnection(ctx context.Context, conn net.Conn, id string, hel
 		}
 	}
 	h.live[id] = active
+	h.signalComputerLocked(id)
 	onTempConnect := h.OnTemporaryConnected
 	h.mu.Unlock()
 	if current.Temporary && current.ExpiresAt != nil {
@@ -647,6 +650,7 @@ func (h *Hub) serveConnection(ctx context.Context, conn net.Conn, id string, hel
 	if h.live[id] == active {
 		h.dropConnectionGrantsLocked(active)
 		delete(h.live, id)
+		h.signalComputerLocked(id)
 		if active.temporary {
 			if active.gracefulLeave || (current.ExpiresAt != nil && time.Now().After(*current.ExpiresAt)) {
 				shouldCleanupNow = true
@@ -701,7 +705,7 @@ func (h *Hub) Bind(ctx context.Context, agentID, sessionID, computerID, cwd stri
 		return b, err
 	}
 	defer release()
-	if err := h.authorize(ctx, b); err != nil {
+	if err := h.CheckAccess(ctx, b); err != nil {
 		return b, err
 	}
 	h.mu.RLock()
@@ -779,13 +783,17 @@ func (h *Hub) ForgetSessionGrants(id string) {
 		}
 	}
 }
-func (h *Hub) authorize(ctx context.Context, b domain.ExecutionBinding) error {
+func (h *Hub) CheckAccess(ctx context.Context, b domain.ExecutionBinding) error {
+	var session domain.Session
+	return h.authorizeSession(ctx, b, &session)
+}
+
+func (h *Hub) authorizeSession(ctx context.Context, b domain.ExecutionBinding, session *domain.Session) error {
 	var agent domain.Agent
 	if err := h.Store.Get(ctx, "agents", b.AgentID, &agent); err != nil {
 		return err
 	}
-	var session domain.Session
-	if err := h.Store.Get(ctx, "sessions", b.SessionID, &session); err != nil {
+	if err := h.Store.Get(ctx, "sessions", b.SessionID, session); err != nil {
 		return err
 	}
 	if session.Deletion != nil {
@@ -804,7 +812,7 @@ func (h *Hub) authorize(ctx context.Context, b domain.ExecutionBinding) error {
 	if computer.Temporary && computer.ExpiresAt != nil && time.Now().After(*computer.ExpiresAt) {
 		return domain.Forbidden("temporary Computer expired")
 	}
-	if !domain.ComputerAllowedForSession(agent, session, computer) {
+	if !domain.ComputerAllowedForSession(agent, *session, computer) {
 		return domain.Forbidden("computer is not allowed for this session")
 	}
 	return nil
@@ -820,7 +828,7 @@ func (h *Hub) Validate(ctx context.Context, b domain.ExecutionBinding) error {
 	if active == nil || active.hello.BootID != b.BootID {
 		return domain.Offline("the original computer process is no longer connected")
 	}
-	return h.authorize(ctx, b)
+	return h.CheckAccess(ctx, b)
 }
 func (h *Hub) Peer(ctx context.Context, b domain.ExecutionBinding) (*transport.Peer, error) {
 	if err := h.Validate(ctx, b); err != nil {
@@ -911,9 +919,10 @@ func (h *Hub) Revoke(ctx context.Context, id string) error {
 	if err := h.Store.Save(ctx, "computers", &c.Meta, &c); err != nil {
 		return err
 	}
-	h.mu.RLock()
+	h.mu.Lock()
 	active := h.live[id]
-	h.mu.RUnlock()
+	h.signalComputerLocked(id)
+	h.mu.Unlock()
 	if active != nil {
 		h.revokeConnectionCredentials(active)
 		_ = active.peer.Close()
@@ -987,6 +996,7 @@ func (h *Hub) Forget(id string) {
 	active := h.live[id]
 	delete(h.live, id)
 	delete(h.admittedConnection, id)
+	h.signalComputerLocked(id)
 	if timer := h.tempExpiryTimers[id]; timer != nil {
 		timer.Stop()
 		delete(h.tempExpiryTimers, id)
@@ -1001,6 +1011,14 @@ func (h *Hub) Forget(id string) {
 		h.revokeConnectionCredentials(active)
 		_ = active.peer.Close()
 	}
+}
+
+// A temporary registration carries a grace period that cannot be restarted
+// by idle eviction. Ordinary disconnected registrations do not pin the host.
+func (h *Hub) RequiresRuntime() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.live) > 0 || len(h.tempExpiryTimers) > 0 || len(h.tempGraceTimers) > 0
 }
 
 func (h *Hub) Close() error {

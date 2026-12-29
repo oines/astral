@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralNavigation } from '../navigation'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watchEffect, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, ConfirmPopover, SettingsRow, SettingsSection, Switch, useDelayedPending } from '@astral/ui'
@@ -11,6 +12,7 @@ import { errorText, object } from '../lib/api'
 import { formatDateTime } from '../lib/timezone'
 import { wakeBlocked, wakeExample, type WakeEndpoint } from '../lib/wake-endpoints'
 import CopyValue from './CopyValue.vue'
+const nav = useAstralNavigation()
 
 const app = useAppStore()
 const { t, locale } = useI18n()
@@ -161,7 +163,7 @@ watch(() => app.activeAgentID, () => { deleting.value = '' })
         <strong>{{ endpoint.title }}</strong>
         <RouterLink
           class="schedule-session"
-          :to="`/sessions/${endpoint.session_id}`"
+          :to="nav.session(endpoint.session_id)"
         >
           {{ sessionName(endpoint.session_id) }}
         </RouterLink>
@@ -251,7 +253,7 @@ watch(() => app.activeAgentID, () => { deleting.value = '' })
         <span>{{ computerName(editor.computer_id) }}</span>
       </SettingsRow>
       <SettingsRow :label="t('wakeTarget')">
-        <RouterLink :to="`/sessions/${editor.session_id}`">
+        <RouterLink :to="nav.session(editor.session_id)">
           {{ sessionName(editor.session_id) }}
         </RouterLink>
       </SettingsRow>

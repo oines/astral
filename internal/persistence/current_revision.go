@@ -12,7 +12,7 @@ import (
 // or decoding its body. Normal Save transactions own revision changes.
 func (s *Store) CurrentRevision(ctx context.Context, kind, id string) (int64, error) {
 	var revision int64
-	err := s.readDB.QueryRowContext(ctx, "SELECT revision FROM documents WHERE kind=? AND id=?", kind, id).Scan(&revision)
+	err := s.scan(ctx, nil, s.queries.currentRevision, []any{kind, id}, &revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, domain.Missing(kind, id)
 	}

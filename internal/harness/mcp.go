@@ -427,17 +427,27 @@ func (r *runtime) syncMCPConfig(ctx context.Context, record domain.Session) erro
 		r.activateMCP(catalog)
 		return nil
 	}
+	return r.replaceTools(ctx, record, catalog, r.applicationTools)
+}
+
+// replaceTools swaps the Core tool registry only at idle boundaries. Both
+// application and ACP tools share the same rollback and event feed lifecycle.
+func (r *runtime) replaceTools(ctx context.Context, record domain.Session, catalog *mcpCatalog, application []core.Tool) error {
 	snapshot, err := r.snapshot()
 	if err != nil {
 		return err
 	}
 	if snapshot.Running || snapshot.Maintenance {
-		r.mcpDirty.Store(true)
+		if catalog != r.mcpDefinitions {
+			r.mcpDirty.Store(true)
+		} else {
+			return core.ErrBusy
+		}
 		return nil
 	}
 	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	previous := r.mcpDefinitions
+	previous, oldTools := r.mcpDefinitions, r.applicationTools
 	configuration := r.core.Load().Configuration()
 	r.eventsMu.Lock()
 	feed := r.events
@@ -463,7 +473,7 @@ func (r *runtime) syncMCPConfig(ctx context.Context, record domain.Session) erro
 			failFeed()
 		}
 	}
-	r.mcpDefinitions = catalog
+	r.mcpDefinitions, r.applicationTools = catalog, application
 	next, err := core.OpenSession(persist, r.coreConfig(record), r.id)
 	if err == nil {
 		configuration.Tools = r.configuredTools(record)
@@ -473,7 +483,7 @@ func (r *runtime) syncMCPConfig(ctx context.Context, record domain.Session) erro
 		if next != nil {
 			_ = next.Close(persist)
 		}
-		r.mcpDefinitions = previous
+		r.mcpDefinitions, r.applicationTools = previous, oldTools
 		recovery, rollbackErr := core.OpenSession(persist, r.coreConfig(record), r.id)
 		if rollbackErr != nil {
 			failFeed()

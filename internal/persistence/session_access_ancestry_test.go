@@ -9,13 +9,12 @@ import (
 )
 
 func TestSessionReadAccessAllowsPrivateDelegationAncestorsButNotForkOrigins(t *testing.T) {
+	RunStoreContract(t, checkSessionReadAccessAllowsPrivateDelegationAncestorsButNotForkOrigins)
+}
+
+func checkSessionReadAccessAllowsPrivateDelegationAncestorsButNotForkOrigins(t *testing.T, store *Store) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	store, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
 	records := map[string]domain.Session{}
 	for _, value := range []domain.Session{
 		{Meta: domain.Meta{ID: "root"}, AgentID: "bot", Private: true},
@@ -91,13 +90,12 @@ func TestSessionReadAccessAllowsPrivateDelegationAncestorsButNotForkOrigins(t *t
 }
 
 func TestSessionReadAccessUsesTransactionReaderWithoutOpeningAnotherConnection(t *testing.T) {
+	RunStoreContract(t, checkSessionReadAccessUsesTransactionReaderWithoutOpeningAnotherConnection)
+}
+
+func checkSessionReadAccessUsesTransactionReaderWithoutOpeningAnotherConnection(t *testing.T, store *Store) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	store, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
 	root := domain.Session{Meta: domain.Meta{ID: "root"}, AgentID: "bot", Private: true}
 	child := domain.Session{Meta: domain.Meta{ID: "child"}, AgentID: "bot", Private: true, SubagentParentID: root.ID}
 	grand := domain.Session{Meta: domain.Meta{ID: "grandchild"}, AgentID: "bot", Private: true, SubagentParentID: child.ID}

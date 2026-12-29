@@ -101,13 +101,20 @@ func (s *Service) InvalidateSessions(ids []string) {
 	s.configurationChanged()
 }
 
-func runnableTarget(ctx context.Context, store persistence.SessionAccessReader, agentID, id string) error {
+func (s *Service) runnableTarget(ctx context.Context, store persistence.SessionAccessReader, agentID, id string) error {
 	var session domain.Session
 	if err := store.Get(ctx, "sessions", id, &session); err != nil {
 		return err
 	}
+	return s.checkTarget(ctx, session, agentID)
+}
+
+func (s *Service) checkTarget(ctx context.Context, session domain.Session, agentID string) error {
 	if session.AgentID != agentID {
-		return domain.Missing("Session", id)
+		return domain.Missing("Session", session.ID)
+	}
+	if s.DeliveryEnabled != nil && !s.DeliveryEnabled(session) {
+		return domain.Conflict("this Session requires a disabled service")
 	}
 	return persistence.CheckSessionRunnable(ctx, session)
 }
@@ -117,8 +124,8 @@ var errInactiveFlow = errors.New("external event buffer is no longer active")
 // A Session archive transaction deletes the durable flow before invalidating
 // its in-memory copy. Recheck inside each worker write so neither side of an
 // in-flight callback can recreate a discarded buffer in that small interval.
-func activeFlow(ctx context.Context, tx *persistence.Tx, expected *flow) error {
-	if err := runnableTarget(ctx, tx, expected.AgentID, expected.SessionID); err != nil {
+func (s *Service) activeFlow(ctx context.Context, tx *persistence.Tx, expected *flow) error {
+	if err := s.runnableTarget(ctx, tx, expected.AgentID, expected.SessionID); err != nil {
 		var conflict *domain.Error
 		if domain.IsMissing(err) || errors.As(err, &conflict) && conflict.Status == 409 {
 			return errInactiveFlow

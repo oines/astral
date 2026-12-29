@@ -9,6 +9,7 @@ import (
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/persistence"
+	"github.com/oines/astral/internal/wake"
 )
 
 // DeleteComputer removes a revoked registration, its event endpoints, and
@@ -23,7 +24,13 @@ func (s *Service) DeleteComputer(ctx context.Context, id string, revision int64)
 	} else if err == nil && !current.Revoked {
 		return domain.Conflict("请先撤销连接，再删除电脑。")
 	}
-	targets, err := s.WakeEndpoints.SnapshotComputerTargets(ctx, id)
+	// A workspace can reopen without event delivery. Permanent removal of
+	// the Computer must still clean up its previously persisted endpoints.
+	endpoints := s.WakeEndpoints
+	if endpoints == nil {
+		endpoints = wake.New(s.Store, nil, nil)
+	}
+	targets, err := endpoints.SnapshotComputerTargets(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -52,7 +59,7 @@ func (s *Service) DeleteComputer(ctx context.Context, id string, revision int64)
 	if err != nil {
 		return err
 	}
-	err = s.WakeEndpoints.WithComputerDeletion(ctx, id, func(ctx context.Context, sessionID, batchID, digest string) (bool, error) {
+	err = endpoints.WithComputerDeletion(ctx, id, func(ctx context.Context, sessionID, batchID, digest string) (bool, error) {
 		receipt, err := s.CoreStore.LookupInput(ctx, sessionID, batchID)
 		if errors.Is(err, core.ErrNotFound) {
 			return false, nil
@@ -87,7 +94,7 @@ func (s *Service) DeleteComputer(ctx context.Context, id string, revision int64)
 			if err := json.Unmarshal(item.Data, &agent); err != nil {
 				return err
 			}
-			if !slices.Contains(agent.AllowedComputers, id) && agent.DefaultComputerID != id {
+			if !agent.AllowsComputer(id) && agent.DefaultComputerID != id {
 				continue
 			}
 			agent.AllowedComputers = slices.DeleteFunc(agent.AllowedComputers, func(value string) bool { return value == id })

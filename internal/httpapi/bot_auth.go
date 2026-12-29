@@ -61,11 +61,11 @@ func (a *API) authenticateBot(next http.Handler) http.Handler {
 		}
 		ctx = persistence.WithSessionScope(ctx, id, "")
 		ctx = context.WithValue(ctx, botRequestKey{}, id)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		serveAuthorized(w, r.WithContext(ctx), next)
 	})
 }
 
-func (a *API) botTokenRoutes() {
+func (a *API) RegisterBotTokens() {
 	route[httpcontract.Empty, BotAPITokens](a, http.MethodGet, "/agents/{id}/bot-api-tokens", "listBotAPITokens", "Agents", func(r *http.Request, _ httpcontract.Empty) (BotAPITokens, error) {
 		if a.botTokens == nil {
 			return BotAPITokens{}, domain.Offline("The Bot API is unavailable.")
@@ -100,5 +100,5 @@ func (a *API) botAPIEndpoint(r *http.Request) string {
 			target.Scheme = "https"
 		}
 	}
-	return (&url.URL{Scheme: target.Scheme, Host: target.Host, Path: BotAPIPrefix}).String()
+	return (&url.URL{Scheme: target.Scheme, Host: target.Host, Path: target.Path}).JoinPath(BotAPIPrefix).String()
 }

@@ -24,5 +24,22 @@ func ComputerAllowedForSession(agent Agent, session Session, computer Computer) 
 		}
 		return session.AgentID == computer.OwnerAgentID && RootSessionID(session) == computer.OwnerSessionID
 	}
-	return slices.Contains(agent.AllowedComputers, computer.ID)
+	return agent.AllowsComputer(computer.ID)
+}
+
+// AllowsComputer checks the permanent grant only. Sessions must additionally
+// validate current revocation and the root of a temporary attachment.
+func (a Agent) AllowsComputer(id string) bool {
+	return slices.Contains(a.AllowedComputers, id)
+}
+
+// CheckAssignment is shared by onboarding and ordinary Bot changes.
+func (c Computer) CheckAssignment() error {
+	if c.Revoked {
+		return Invalid("a revoked Computer cannot be assigned")
+	}
+	if c.Temporary {
+		return Invalid("a temporary Computer belongs only to its Session")
+	}
+	return nil
 }

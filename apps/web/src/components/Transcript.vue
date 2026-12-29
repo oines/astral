@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useAstralHost } from '../host'
+import { useAstralConnection } from '../connection'
 import { computed, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, useDelayedPending } from '@astral/ui'
@@ -23,6 +25,7 @@ import { messageAttachments } from '../lib/message-attachments'
 import { quoteTarget } from '../lib/file-quote'
 import { useImagePreviewStore } from '../stores/image-preview'
 import SubagentBubble from './SubagentBubble.vue'
+const connectionConfig = useAstralConnection()
 
 const props = defineProps<{ state: SessionState; sessionID: string; loadOlder: () => Promise<boolean>; loadingHistory?: boolean; readonly?: boolean }>()
 const emit = defineEmits<{ fork: [entryID: string]; position: [state: SessionState, position: TranscriptPosition] }>()
@@ -30,6 +33,7 @@ const { t, locale } = useI18n()
 const surface = useSurfaceStore()
 const imagePreview = useImagePreviewStore()
 const target = inject(quoteTarget, undefined)
+const { features } = useAstralHost()
 const app = useAppStore()
 const scroller = ref<HTMLElement>()
 const content = ref<HTMLElement>()
@@ -96,17 +100,17 @@ function attachments(entry: Entry) {
 }
 function openFile(file: FileRef) {
   if (file.media_type.startsWith('image/')) {
-    imagePreview.show([{ src: fileURL(file.id, props.sessionID), downloadUrl: fileURL(file.id, props.sessionID, true), name: file.display_name,
+    imagePreview.show([{ src: connectionConfig.resource(fileURL(file.id, props.sessionID)), downloadUrl: connectionConfig.resource(fileURL(file.id, props.sessionID, true)), name: file.display_name,
       quote: target && !props.readonly ? { target, sessionID: props.sessionID, file } : undefined }])
   } else surface.open({ kind: 'file', id: file.id, sessionID: props.sessionID, ref: file })
 }
 function openImage(entry: Entry, index: number) {
   imagePreview.show(attachments(entry).images.map(image => ({
-    src: imageURL(props.sessionID, entry.id, image.index),
-    originalSrc: image.file ? fileURL(image.file.id, props.sessionID) : undefined,
-    downloadUrl: image.file ? fileURL(image.file.id, props.sessionID, true) : imageURL(props.sessionID, entry.id, image.index),
+    src: connectionConfig.resource(imageURL(props.sessionID, entry.id, image.index)),
+    originalSrc: features.attachments && image.file ? connectionConfig.resource(fileURL(image.file.id, props.sessionID)) : undefined,
+    downloadUrl: features.attachments && image.file ? connectionConfig.resource(fileURL(image.file.id, props.sessionID, true)) : connectionConfig.resource(imageURL(props.sessionID, entry.id, image.index)),
     name: image.file?.display_name || t('imagePreviewTitle'),
-    quote: target && !props.readonly && image.file ? { target, sessionID: props.sessionID, file: image.file } : undefined,
+    quote: features.attachments && target && !props.readonly && image.file ? { target, sessionID: props.sessionID, file: image.file } : undefined,
   })), index)
 }
 function senderInfo(entry: Entry) {
@@ -264,7 +268,7 @@ function externalTime(entry: Entry) { return formatTimestamp.value(externalMessa
                   @click="openImage(entry, image.index)"
                 >
                   <img
-                    :src="imageURL(sessionID, entry.id, image.index)"
+                    :src="connectionConfig.resource(imageURL(sessionID, entry.id, image.index))"
                     :alt="image.file?.display_name || t('historicalImage')"
                     :width="imageDimensions(image.content).width"
                     :height="imageDimensions(image.content).height"
@@ -283,10 +287,15 @@ function externalTime(entry: Entry) { return formatTimestamp.value(externalMessa
                 :key="file.id"
                 type="button"
                 class="file-chip"
-                :title="file.display_name"
+                :disabled="!features.attachments"
+                :title="file.source_boot_id ? file.path : file.display_name"
                 @click="openFile(file)"
               >
                 <File /><span>{{ file.display_name }}</span>
+                <small
+                  v-if="file.source_boot_id"
+                  class="attachment-original"
+                >{{ t('originalFile') }}</small>
               </button>
             </div>
             <UserMessageText

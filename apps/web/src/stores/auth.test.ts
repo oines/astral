@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from './auth'
 const api = vi.hoisted(() => ({ status: vi.fn() }))
-vi.mock('../lib/auth', () => ({ authAPI: api }))
+vi.mock('../lib/auth', () => ({ useAuthAPI: () => api }))
 vi.mock('../lib/api', () => ({ errorText: (error: unknown) => error instanceof Error ? error.message : String(error) }))
 class Stream extends EventTarget {
   static instances: Stream[] = []

@@ -47,7 +47,7 @@ func (s *Service) Summary(ctx context.Context, id string) (SessionSummary, error
 	if err != nil {
 		return SessionSummary{}, err
 	}
-	return s.summary(ctx, record, s.Models.Availability)
+	return s.summary(ctx, record, s.Models.Availability, nil, nil)
 }
 
 // Summaries reads the directory once. Shared Agent and model checks belong to
@@ -75,6 +75,7 @@ func (s *Service) summarizeSessions(ctx context.Context, records []persistence.R
 	s.mu.Lock()
 	closed := s.closed
 	s.mu.Unlock()
+	reader, batch := s.CoreStore.(core.SessionMetadataReader)
 	agents := map[string]error{}
 	type availability struct {
 		available bool
@@ -84,13 +85,61 @@ func (s *Service) summarizeSessions(ctx context.Context, records []persistence.R
 	modelAvailability := func(ctx context.Context, id string) (bool, string) {
 		value, ok := models[id]
 		if !ok {
+			if batch {
+				return false, "model_missing"
+			}
 			value.available, value.reason = s.Models.Availability(ctx, id)
 			models[id] = value
 		}
 		return value.available, value.reason
 	}
+	// A cold directory must not load tools, prompts or message bodies. Read
+	// committed facts in bounded pages. A live snapshot takes precedence below.
+	var metadata map[string]core.SessionMetadata
+	var pauses map[[2]string]string
+
+	if batch && len(records) > 0 {
+		rows, err := s.Store.List(ctx, "agents")
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			var bot struct{ Deletion bool }
+			if !closed && json.Unmarshal(row.Data, &bot) == nil && !bot.Deletion {
+				agents[row.ID] = nil
+			}
+		}
+		profiles, err := s.Models.ListProfiles(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range profiles {
+			models[p.ID] = availability{p.Available != nil && *p.Available, p.UnavailableReason}
+		}
+		if im, ok := s.IM.(interface {
+			IMDeliveryErrors(context.Context) (map[[2]string]string, error)
+		}); ok {
+			pauses, err = im.IMDeliveryErrors(ctx)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	views := make([]SessionSummary, 0, len(records))
-	for _, stored := range records {
+	const batchSize = 512
+	for i, stored := range records {
+		if batch && i%batchSize == 0 {
+			chunk := records[i:min(len(records), i+batchSize)]
+			ids := make([]string, len(chunk))
+			for j, rec := range chunk {
+				ids[j] = rec.ID
+			}
+			var err error
+			metadata, err = reader.ReadSessionMetadata(ctx, ids)
+			if err != nil {
+				return nil, err
+			}
+		}
 		var record domain.Session
 		if err := json.Unmarshal(stored.Data, &record); err != nil {
 			return nil, err
@@ -100,7 +149,7 @@ func (s *Service) summarizeSessions(ctx context.Context, records []persistence.R
 		}
 		agentErr, checked := agents[record.AgentID]
 		if !checked {
-			if closed {
+			if closed || batch {
 				agentErr = core.ErrClosed
 			} else {
 				agentErr = s.agentAvailable(ctx, record.AgentID)
@@ -110,7 +159,7 @@ func (s *Service) summarizeSessions(ctx context.Context, records []persistence.R
 		var view SessionSummary
 		viewErr := agentErr
 		if viewErr == nil {
-			view, viewErr = s.summary(ctx, record, modelAvailability)
+			view, viewErr = s.summary(ctx, record, modelAvailability, metadata, pauses)
 		}
 		if viewErr != nil {
 			// A broken historical configuration must not hide other Sessions.
@@ -122,7 +171,7 @@ func (s *Service) summarizeSessions(ctx context.Context, records []persistence.R
 	return views, nil
 }
 
-func (s *Service) summary(ctx context.Context, record domain.Session, modelAvailability func(context.Context, string) (bool, string)) (SessionSummary, error) {
+func (s *Service) summary(ctx context.Context, record domain.Session, modelAvailability func(context.Context, string) (bool, string), metadata map[string]core.SessionMetadata, pauses map[[2]string]string) (SessionSummary, error) {
 	id := record.ID
 	view := SessionSummary{Session: record, Status: "idle"}
 	s.mu.Lock()
@@ -144,6 +193,11 @@ func (s *Service) summary(ctx context.Context, record domain.Session, modelAvail
 				// for Host admission/compaction. Unavailable handles use cold state.
 				value, snapshotErr := r.snapshot()
 				if snapshotErr == nil {
+					// Manual compaction can wait for the model before its first
+					// durable commit; it already owns the maintenance slot.
+					if r.compacting.Load() > 0 && !value.Running {
+						value.Maintenance = true
+					}
 					snapshot = &value
 					state = value.State
 				}
@@ -151,43 +205,44 @@ func (s *Service) summary(ctx context.Context, record domain.Session, modelAvail
 		default:
 		}
 	}
-	if snapshot == nil {
-		state, err = s.CoreStore.LoadState(ctx, id)
+	facts, found := metadata[id]
+	if metadata != nil && snapshot == nil && !found {
+		return view, core.ErrNotFound
+	}
+	if snapshot == nil && found && facts.Err != nil {
+		return view, facts.Err
+	}
+	if !found || (snapshot != nil && (facts.Version != state.Version || facts.Err != nil)) {
+		if snapshot == nil {
+			state, err = s.CoreStore.LoadState(ctx, id)
+			if err != nil {
+				return view, err
+			}
+		}
+		selection, err := s.selectionAtState(ctx, id, state)
 		if err != nil {
 			return view, err
 		}
-	}
-	selection, err := s.selectionAtState(ctx, id, state)
-	if err != nil {
-		return view, err
-	}
-	if err := json.Unmarshal(selection.value, &view.Selection); err != nil {
-		return view, err
-	}
-	if state.Branch.HeadID != "" {
-		headTime, readErr := s.sessionHeadTime(ctx, id, state.RolloutID, state.Branch.HeadID)
-		if readErr != nil {
-			return view, readErr
+		facts = core.SessionMetadata{LastRun: state.LastRun, HasPendingApproval: state.HasPendingApproval(), HasUnresolved: len(state.Branch.Unresolved) > 0}
+		if err := json.Unmarshal(selection.value, &facts.Selection); err != nil {
+			return view, err
 		}
-		if headTime.After(view.UpdatedAt) {
-			view.UpdatedAt = headTime
-		}
-	}
-	view.ProfileID, view.Reasoning = view.Selection.ID, view.Selection.Reasoning
-	view.ModelAvailable, view.ModelUnavailableReason = modelAvailability(ctx, view.ProfileID)
-	attention := len(state.Branch.Unresolved) > 0
-	for execution, approval := range state.Approvals {
-		if approval.Decision != nil {
-			continue
-		}
-		for _, work := range state.Tools {
-			if work.Prepared != nil && work.Prepared.Tool.Invocation.ExecutionID == execution && work.Result == nil && work.Control == nil && work.Unresolved == nil {
-				attention = true
+		if state.Branch.HeadID != "" {
+			facts.HeadTime, err = s.sessionHeadTime(ctx, id, state.RolloutID, state.Branch.HeadID)
+			if err != nil {
+				return view, err
 			}
 		}
 	}
-	if state.LastRun != nil && state.LastRun.Status == "failed" {
-		view.Error = state.LastRun.Error
+	if facts.HeadTime.After(view.UpdatedAt) {
+		view.UpdatedAt = facts.HeadTime
+	}
+	view.Selection = facts.Selection
+	view.ProfileID, view.Reasoning = view.Selection.ID, view.Selection.Reasoning
+	view.ModelAvailable, view.ModelUnavailableReason = modelAvailability(ctx, view.ProfileID)
+	attention := facts.HasUnresolved || facts.HasPendingApproval
+	if facts.LastRun != nil && facts.LastRun.Status == "failed" {
+		view.Error = facts.LastRun.Error
 	}
 	if snapshot != nil {
 		if view.Error == "" {
@@ -205,18 +260,20 @@ func (s *Service) summary(ctx context.Context, record domain.Session, modelAvail
 			view.Status = "stopping"
 		}
 	}
-	resolved := len(state.Branch.Unresolved) == 0 && state.LastRun != nil && strings.HasPrefix(state.LastRun.Error, core.ErrOutcomeUnknown.Error())
+	resolved := !facts.HasUnresolved && facts.LastRun != nil && strings.HasPrefix(facts.LastRun.Error, core.ErrOutcomeUnknown.Error())
 	if resolved {
 		view.Error = ""
 	}
 	working := snapshot != nil && (snapshot.Running || snapshot.Maintenance || pendingActivation)
-	if !working && view.Error == "" {
-		if view.Error, err = s.imDeliveryError(ctx, id); err != nil {
+	if !working && view.Error == "" && record.BindingID != "" {
+		if pauses != nil {
+			view.Error = pauses[[2]string{id, record.BindingID}]
+		} else if view.Error, err = s.imDeliveryError(ctx, id); err != nil {
 			return view, err
 		}
 		attention = attention || view.Error != ""
 	}
-	if attention || !working && (!view.ModelAvailable || !resolved && (view.Error != "" || state.LastRun != nil && (state.LastRun.Status == "failed" || state.LastRun.Status == "started"))) {
+	if attention || !working && (!view.ModelAvailable || !resolved && (view.Error != "" || facts.LastRun != nil && (facts.LastRun.Status == "failed" || facts.LastRun.Status == "started"))) {
 		view.Status = "needs_attention"
 	}
 	return view, nil

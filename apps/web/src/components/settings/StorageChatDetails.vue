@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
+import { useAstralNavigation } from '../../navigation'
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { cleanConversationArchive, resetStorageConversation, setConversationRetention } from '@astral/sdk'
@@ -7,6 +9,8 @@ import { request } from '../../lib/api'
 import { retentionNeedsConfirmation, storageSize, type StorageChat } from '../../lib/storage'
 import { useStorageAction, type StorageActionScope } from '../../composables/useStorageAction'
 import { useAppStore } from '../../stores/app'
+const { sdk } = useAstralConnection()
+const nav = useAstralNavigation()
 
 const props = defineProps<StorageActionScope & { chat: StorageChat }>()
 const emit = defineEmits<{ changed: [deleted?: boolean] }>()
@@ -36,21 +40,21 @@ async function saveRetention() {
   await run('retention', async () => {
     const days = nextDays.value
     if (days === undefined) return
-    const result = await request(setConversationRetention({ path: { id: props.chat.conversation_id }, body: { retention_days: days } }))
+    const result = await request(setConversationRetention({ ...sdk, path: { id: props.chat.conversation_id }, body: { retention_days: days } }))
     emit('changed', result.removed_count > 0)
   })
   nextDays.value = undefined
 }
 function clearArchive() {
   return run('archive', async () => {
-    const result = await request(cleanConversationArchive({ path: { id: props.chat.conversation_id } }))
+    const result = await request(cleanConversationArchive({ ...sdk, path: { id: props.chat.conversation_id } }))
     emit('changed', result.removed_count > 0)
   })
 }
 function reset() {
   return run('reset', async () => {
     const oldID = props.chat.session_id
-    await request(resetStorageConversation({ path: { id: props.chat.conversation_id }, body: { session_id: oldID, revision: props.chat.binding_revision } }))
+    await request(resetStorageConversation({ ...sdk, path: { id: props.chat.conversation_id }, body: { session_id: oldID, revision: props.chat.binding_revision } }))
     app.forgetSession(oldID)
     emit('changed', true)
     void app.refresh().catch(() => {})
@@ -151,7 +155,7 @@ function reset() {
       <RouterLink
         v-if="chat.session_id"
         class="button button-secondary button-small"
-        :to="`/sessions/${encodeURIComponent(chat.session_id)}`"
+        :to="nav.session(chat.session_id)"
       >
         {{ t('storageOpenSession') }}
       </RouterLink>

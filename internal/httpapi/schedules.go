@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"time"
 
 	"github.com/oines/astral/internal/domain"
@@ -22,7 +23,7 @@ type ScheduleUpdate struct {
 	schedule.Input
 }
 
-func (a *API) scheduleRoutes() {
+func (a *API) RegisterSchedules() {
 	h := a.Config.Harness
 	list := func(r *http.Request, _ httpcontract.Empty) ([]domain.Schedule, error) {
 		id, err := listedBotID(r)
@@ -48,7 +49,7 @@ func (a *API) scheduleRoutes() {
 	sharedBotRoute[httpcontract.Empty, httpcontract.OK](a, "DELETE", "/schedules/{id}", "deleteSchedule", "Schedules", func(r *http.Request, _ httpcontract.Empty) (httpcontract.OK, error) {
 		return httpcontract.OK{OK: true}, h.Schedules.Delete(r.Context(), botID(r), r.PathValue("id"), revision(r))
 	}, httpcontract.Parameter{Name: "revision", Type: "integer", Required: true})
-	a.Contract.Describe(httpcontract.Operation{Method: "GET", Path: "/api/v1/schedules/events", ID: "scheduleEvents", Tag: "Schedules", Auth: true, ContentType: "text/event-stream", Query: []httpcontract.Parameter{{Name: "agent_id"}}})
+	a.Contract.Describe(httpcontract.Operation{Method: "GET", Path: "/api/v1/schedules/events", ID: "scheduleEvents", Tag: "Schedules", Auth: true, ContentType: "text/event-stream", Events: map[string]reflect.Type{"schedules": reflect.TypeFor[[]domain.Schedule]()}, Query: []httpcontract.Parameter{{Name: "agent_id"}}})
 	a.mux.HandleFunc("GET /api/v1/schedules/events", a.scheduleEvents)
 }
 

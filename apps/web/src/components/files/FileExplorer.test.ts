@@ -10,7 +10,7 @@ import FileExplorer from './FileExplorer.vue'
 
 const fixture = vi.hoisted(() => ({ list: vi.fn<FileService['listDirectory']>(), download: vi.fn(), opened: vi.fn(), transitions: [] as Array<{ readonly css: boolean }> }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('../../composables/useFileService', async importOriginal => ({ ...await importOriginal<object>(), fileService: { listDirectory: fixture.list } }))
+vi.mock('../../composables/useFileService', async importOriginal => ({ ...await importOriginal<object>(), useFileService: () => ({ listDirectory: fixture.list }) }))
 vi.mock('../../lib/file-download', () => ({ downloadComputerFile: fixture.download }))
 vi.mock('../../composables/useFileReveal', async () => {
   const { ref } = await import('vue')
@@ -95,7 +95,7 @@ describe('file explorer context-menu downloads', () => {
     const labels = all(view.root).filter(value => value.props['data-menu-item']).map(text)
     expect(labels).toEqual(['download', 'filesCopyPath'])
     ;(view.download()!.props.onClick as () => void)()
-    await vi.waitFor(() => expect(fixture.download).toHaveBeenCalledExactlyOnceWith({ computer_id: 'office', path: '/work/report.md' }, 'source-session', 'report.md'))
+    await vi.waitFor(() => expect(fixture.download).toHaveBeenCalledExactlyOnceWith({ computer_id: 'office', path: '/work/report.md' }, 'source-session', 'report.md', expect.any(Function)))
     expect(fixture.opened).not.toHaveBeenCalled()
   })
 

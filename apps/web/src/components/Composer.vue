@@ -1,8 +1,11 @@
 <script setup lang="ts">
+import { useAstralHost } from '../host'
+import { useAstralConnection } from '../connection'
+import { useAstralNavigation } from '../navigation'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
-import { createSession, continueSession, decideApproval, disconnectTemporaryComputer, inputReceipt, movePending, removePending, updatePending, selectComputer, selectModel, stopSession, submitInput, uploadAttachment } from '@astral/sdk'
+import { createSession, continueSession, decideApproval, disconnectTemporaryComputer, inputReceipt, movePending, referenceAttachment, removePending, updatePending, selectComputer, selectModel, stopSession, submitInput, uploadAttachment } from '@astral/sdk'
 import { ArrowUp, ArrowDown, Square, Plus, X, CircleAlert, Monitor, File, ChevronDown, Check, Bot, ListEnd, CornerDownRight, Trash2, Ellipsis, Pencil, Settings2, Terminal } from '@astral/icons'
 import { Button, Popover, useDelayedPending } from '@astral/ui'
 import type { Computer, SessionView } from '../lib/types'
@@ -21,9 +24,13 @@ import type { FileRef } from '../lib/types'
 import type { PreviewFile } from '../lib/computer-file'
 import { revealOverflowLabel } from '../lib/overflow-label'
 import { formatDateTime } from '../lib/timezone'
+const connectionConfig = useAstralConnection()
+const { sdk } = connectionConfig
+const nav = useAstralNavigation()
 const props = defineProps<{ view: SessionView; live: boolean; allowModelReselect?: boolean }>()
 const showConnection = useDelayedPending(() => !props.live)
 const emit = defineEmits<{ compact: []; started: [id: string] }>()
+const { features, settings } = useAstralHost()
 const app = useAppStore()
 const images = useImagePreviewStore()
 const surface = useSurfaceStore()
@@ -38,12 +45,19 @@ const homeSelection = computed({ get: () => draft.selection || {}, set: value =>
 const view = computed(() => props.view.id ? props.view : { ...(draft.session || props.view), ...homeSelection.value })
 const busy = ref(false)
 const uploading = ref(false)
+const addingFiles = useDelayedPending(uploading)
 const error = ref('')
 const pick = ref<HTMLInputElement>()
 const textarea = ref<HTMLTextAreaElement>()
 const mode = ref(app.data?.preferences.running_input || 'follow_up')
 type Pending = SessionView['pending'][number]
 function fileName(file: FileRef) { return file.display_name.trim() || filePathName(file.path).trim() || t('workspaceFile') }
+function inlineImage(file: FileRef) {
+  // Large originals have no upload size limit. Wait for an explicit preview
+  // before fetching an image beyond the visual input budget.
+  return features.attachments && features.inlineFileImages && file.media_type.startsWith('image/') &&
+    (!file.source_boot_id || file.size <= 20 * 1024 * 1024)
+}
 const pendingRows = computed(() => view.value.pending?.map(pending => {
   const { display_text, files } = pending.metadata
   const label = display_text.trim() || files?.map(fileName).join(locale.value === 'zh' ? '、' : ', ')
@@ -94,12 +108,12 @@ const temporaryDialogOpen = ref(false)
 const disconnectingID = ref('')
 
 function canQuote(sessionID: string) {
-  return !!sessionID && sessionID === draftKey && props.view.id === sessionID && isRootSession.value &&
+  return (features.attachments || features.files) && !!sessionID && sessionID === draftKey && props.view.id === sessionID && isRootSession.value &&
     !view.value.archived && !busy.value && !uploading.value && !queueBusy.value && !editing.value
 }
 function quoteFile(sessionID: string, file: PreviewFile) {
   if (!canQuote(sessionID)) return
-  if (file.id && file.agent_id !== view.value.agent_id) return
+  if (file.id ? !features.attachments || file.agent_id !== view.value.agent_id : !features.files) return
   if (file.id && (file.version || !file.media_type.startsWith('image/'))) {
     const uri = `astral-file://${file.computer_id}/${file.id}`
     if (!files.value.some(item => item.uri === uri)) files.value.push({ file, uri })
@@ -144,7 +158,7 @@ async function disconnectTemporary(id: string) {
   disconnectingID.value = id
   try {
     await action(async () => {
-      await request(disconnectTemporaryComputer({ path: { id } }))
+      await request(disconnectTemporaryComputer({ ...sdk, path: { id } }))
       if (homeSelection.value.computer_id === id) {
         delete draft.selection?.computer_id
       }
@@ -159,8 +173,8 @@ async function disconnectTemporary(id: string) {
 }
 function previewAttachment(file: FileRef) {
   if (file.media_type.startsWith('image/')) {
-    const imageFiles = attachments.value.filter(item => item.media_type.startsWith('image/'))
-    images.show(imageFiles.map(item => ({ src: fileURL(item.id, view.value.id), downloadUrl: fileURL(item.id, view.value.id, true), name: item.display_name })), imageFiles.findIndex(item => item.id === file.id))
+    const imageFiles = attachments.value.filter(item => item.id === file.id || inlineImage(item))
+    images.show(imageFiles.map(item => ({ src: connectionConfig.resource(fileURL(item.id, view.value.id)), downloadUrl: connectionConfig.resource(fileURL(item.id, view.value.id, true)), name: item.display_name })), imageFiles.findIndex(item => item.id === file.id))
   } else surface.open({ kind: 'file', id: file.id, sessionID: view.value.id, ref: file })
 }
 async function action(fn: () => Promise<unknown>) {
@@ -173,33 +187,37 @@ async function ensureSession() {
   const desired = { ...view.value }
   const explicitModel = homeSelection.value.profile_id ? clone({ profile_id: homeSelection.value.profile_id, reasoning: homeSelection.value.reasoning }) : undefined
   if (!draft.session) {
-    const created = await request(createSession({ body: { agent_id: desired.agent_id, title: '' } }))
+    const created = await request(createSession({ ...sdk, body: { agent_id: desired.agent_id, title: '' } }))
     draft.session = created
   }
   const session = draft.session
-  if (desired.computer_id && desired.computer_id !== session.computer_id) {
-    await request(selectComputer({ path: { id: session.id }, body: { computer_id: desired.computer_id } }))
+  if (features.selectComputer && desired.computer_id && desired.computer_id !== session.computer_id) {
+    await request(selectComputer({ ...sdk, path: { id: session.id }, body: { computer_id: desired.computer_id } }))
     session.computer_id = desired.computer_id
   }
   // A matching active fallback model does not confirm the user's preference.
   if (explicitModel) {
-    await request(selectModel({ path: { id: session.id }, body: explicitModel }))
+    await request(selectModel({ ...sdk, path: { id: session.id }, body: explicitModel }))
     session.profile_id = explicitModel.profile_id
     session.reasoning = explicitModel.reasoning
   }
   draft.selection = undefined
 }
 async function changeComputer(id: string) {
-  if (view.value.archived) return
+  if (view.value.archived || uploading.value || busy.value) return
   if (!props.view.id) { homeSelection.value = { ...homeSelection.value, computer_id: id }; return }
-  await action(async () => { await request(selectComputer({ path: { id: view.value.id }, body: { computer_id: id } })); if (draft.session) draft.session.computer_id = id })
+  await action(async () => { await request(selectComputer({ ...sdk, path: { id: view.value.id }, body: { computer_id: id } })); if (draft.session) draft.session.computer_id = id })
+}
+function originalSourceChanged(file: FileRef) {
+  const pc = computer.value
+  return file.source_boot_id && (!pc?.online || file.computer_id !== pc.id || file.source_boot_id !== pc.boot_id)
 }
 async function send(overrideMode?: string) {
   if (view.value.archived) return
   if (editing.value) {
     const edit = editing.value
     await queueAction(async () => {
-      await request(updatePending({ path: { id: view.value.id, input: edit.id }, body: { text: edit.text } }))
+      await request(updatePending({ ...sdk, path: { id: view.value.id, input: edit.id }, body: { text: edit.text } }))
       editing.value = undefined
     })
     return
@@ -208,7 +226,7 @@ async function send(overrideMode?: string) {
   if (!text.value.trim() && !files.value.length) {
     if (canContinue.value) {
       busy.value = true
-      try { await action(() => request(continueSession({ path: { id: view.value.id } }))) }
+      try { await action(() => request(continueSession({ ...sdk, path: { id: view.value.id } }))) }
       finally { busy.value = false }
     }
     return
@@ -218,19 +236,21 @@ async function send(overrideMode?: string) {
   error.value = ''
   try {
     await ensureSession()
+    const sessionID = view.value.id
     const current = await prepareInputAttempt(attempt.value, { ...inputContent.value, mode: overrideMode || mode.value }, async id => {
-      const result = await inputReceipt({ path: { id: view.value.id, input: id }, throwOnError: false })
+      const result = await inputReceipt({ ...sdk, path: { id: sessionID, input: id }, throwOnError: false })
       if (result.response?.status !== 404 && result.error) throw result.error
       return result.data
     })
+    if (files.value.some(({ file }) => originalSourceChanged(file))) throw new Error(t('originalComputerChanged'))
     attempt.value = current
     try {
-      await request(submitInput({ path: { id: view.value.id }, body: current }))
+      await request(submitInput({ ...sdk, path: { id: sessionID }, body: current }))
     } catch (e) {
       // A transport failure can happen after durable acceptance. Reconcile by
       // the same input ID before showing a retry that reuses the exact payload.
-      const receipt = await request(inputReceipt({ path: { id: view.value.id, input: current.id } })).catch(() => undefined)
-      if (!receipt || (!receipt.input_id && receipt.state !== 'applied')) throw e
+      const receipt = await request(inputReceipt({ ...sdk, path: { id: sessionID, input: current.id } })).catch(() => undefined)
+      if (receipt?.input_id !== current.id || receipt.session_id !== sessionID) throw e
     }
     text.value = ''
     files.value = []
@@ -243,20 +263,53 @@ async function send(overrideMode?: string) {
   } catch (e) { error.value = errorText(e) }
   finally { busy.value = false }
 }
+function attachmentTarget() {
+  const pc = computer.value
+  return { id: view.value.computer_id, bootID: pc?.boot_id || '', local: pc?.local && pc.kind === 'local' && !pc.container }
+}
+let pickerTarget: ReturnType<typeof attachmentTarget> | undefined
+function chooseFiles() {
+  pickerTarget = attachmentTarget()
+  pick.value?.click()
+}
 async function upload(event: Event) {
   const input = event.target as HTMLInputElement
-  await uploadFiles(Array.from(input.files ?? []))
+  const selected = Array.from(input.files ?? [])
   input.value = ''
+  await uploadFiles(selected, pickerTarget)
 }
-async function uploadFiles(selected: globalThis.File[]) {
+async function uploadFiles(selected: globalThis.File[], target = attachmentTarget()) {
   if (view.value.archived) return
-  if (uploading.value || busy.value || editing.value || !view.value.computer_id) return
+  if (!selected.length || uploading.value || busy.value || editing.value || !target.id) return
+  const computerID = target.id
+  const desktop = globalThis.window?.astralDesktop
+  function checkTarget() {
+    const current = attachmentTarget()
+    if (view.value.archived || draftKey !== (props.view.id || `new:${props.view.agent_id}`) || current.id !== computerID || current.local !== target.local ||
+      (desktop && !computer.value) || (target.local && target.bootID !== current.bootID)) throw new Error(t('attachmentComputerChanged'))
+  }
   uploading.value = true
   error.value = ''
   try {
+    checkTarget()
     await ensureSession()
+    const path = { id: view.value.id }
     for (const file of selected) {
-      const result = await request(uploadAttachment({ path: { id: view.value.id }, query: { name: file.name, computer_id: view.value.computer_id }, body: file }))
+      checkTarget()
+      let original: string | undefined
+      if (desktop && target.local) {
+        // Only a pathless clipboard image falls through to upload. A stale
+        // registration or a missing file must never turn into a copy.
+        try { original = await desktop.files.originalPath(file, computerID, target.bootID) }
+        catch { throw new Error(t('originalFileUnavailable')) }
+        checkTarget()
+      }
+      const result = original
+        ? await request(referenceAttachment({ ...sdk, path, body: { computer_id: computerID, boot_id: target.bootID, path: original } }))
+        : await request(uploadAttachment({ ...sdk, path, query: { name: file.name, computer_id: computerID }, body: file }))
+      checkTarget()
+      if (original && (result.file.computer_id !== computerID || result.file.source_boot_id !== target.bootID)) throw new Error(t('attachmentComputerChanged'))
+      if (original && result.file.size !== file.size) throw new Error(t('originalFileUnavailable'))
       files.value.push(result)
     }
   } catch (e) { error.value = `${t('attachmentError')}: ${errorText(e)}` }
@@ -264,19 +317,19 @@ async function uploadFiles(selected: globalThis.File[]) {
 }
 function paste(event: ClipboardEvent) {
   const selected = Array.from(event.clipboardData?.files ?? [])
-  if (!selected.length || editing.value) return
+  if (!features.attachments || !selected.length || editing.value) return
   event.preventDefault()
   void uploadFiles(selected)
 }
 function dragFiles(event: DragEvent) {
-  if (!event.dataTransfer?.types.includes('Files') || editing.value) return
+  if (!features.attachments || !event.dataTransfer?.types.includes('Files') || editing.value) return
   event.preventDefault()
   event.dataTransfer.dropEffect = 'copy'
   fileDrag.value = true
 }
 function dropFiles(event: DragEvent) {
   fileDrag.value = false
-  if (!event.dataTransfer?.files.length || editing.value) return
+  if (!features.attachments || !event.dataTransfer?.files.length || editing.value) return
   event.preventDefault()
   void uploadFiles(Array.from(event.dataTransfer.files))
 }
@@ -299,12 +352,12 @@ async function editPending(pending: Pending) {
 }
 async function deletePending(id: string) {
   await queueAction(async () => {
-    await request(removePending({ path: { id: view.value.id, input: id } }))
+    await request(removePending({ ...sdk, path: { id: view.value.id, input: id } }))
     if (editing.value?.id === id) editing.value = undefined
   })
 }
 function moveInput(id: string, beforeID = '') {
-  return queueAction(() => request(movePending({ path: { id: view.value.id, input: id }, body: { before_id: beforeID } })))
+  return queueAction(() => request(movePending({ ...sdk, path: { id: view.value.id, input: id }, body: { before_id: beforeID } })))
 }
 function dragStart(event: DragEvent, id: string) {
   dragging.value = id
@@ -337,7 +390,7 @@ async function changeModel(selection: Selection) {
   selectingIDs.add(targetID)
   error.value = ''
   try {
-    await request(selectModel({ path: { id: targetID }, body: selection }))
+    await request(selectModel({ ...sdk, path: { id: targetID }, body: selection }))
     if (view.value.id === targetID && draft.session?.id === targetID) Object.assign(draft.session, selection)
     void app.refreshSessions?.().catch(() => undefined)
   } catch (e) {
@@ -370,11 +423,11 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
         <div class="row">
           <Button
             variant="primary"
-            @click="action(() => request(decideApproval({ path: { id: view.id, approval: approval.ID }, body: { decision: { approved: true } } })))"
+            @click="action(() => request(decideApproval({ ...sdk, path: { id: view.id, approval: approval.ID }, body: { decision: { approved: true } } })))"
           >
             {{ t('allow') }}
           </Button>
-          <Button @click="action(() => request(decideApproval({ path: { id: view.id, approval: approval.ID }, body: { decision: { approved: false } } })))">
+          <Button @click="action(() => request(decideApproval({ ...sdk, path: { id: view.id, approval: approval.ID }, body: { decision: { approved: false } } })))">
             {{ t('deny') }}
           </Button>
         </div>
@@ -433,7 +486,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
             class="queue-steer"
             :disabled="queueBusy || pending.kind === 'steer'"
             :title="t('steer')"
-            @click="queueAction(() => request(updatePending({ path: { id: view.id, input: pending.id }, body: { mode: 'steer' } })))"
+            @click="queueAction(() => request(updatePending({ ...sdk, path: { id: view.id, input: pending.id }, body: { mode: 'steer' } })))"
           >
             <CornerDownRight /><span>{{ t(pending.kind === 'steer' ? 'applying' : 'steerNow') }}</span>
           </button>
@@ -520,24 +573,25 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
             </button>
           </div>
           <div
-            v-if="attachments.length || uploading"
+            v-if="attachments.length || addingFiles"
             class="attachment-tray"
           >
             <span
               v-for="(file, i) in attachments"
               :key="file.id"
               class="attachment-chip"
-              :class="{ 'attachment-image': file.media_type.startsWith('image/') }"
+              :class="{ 'attachment-image': inlineImage(file) }"
+              :title="file.source_boot_id ? file.path : undefined"
             >
               <button
-                v-if="file.media_type.startsWith('image/')"
+                v-if="inlineImage(file)"
                 type="button"
                 class="attachment-preview-image"
                 :aria-label="t('previewImage', { name: fileName(file) })"
                 @click="previewAttachment(file)"
               >
                 <img
-                  :src="fileURL(file.id, view.id)"
+                  :src="connectionConfig.resource(fileURL(file.id, view.id))"
                   :alt="fileName(file)"
                 >
               </button>
@@ -545,8 +599,13 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                 v-else
                 type="button"
                 class="attachment-preview-file"
+                :disabled="!features.attachments"
                 @click="previewAttachment(file)"
               ><File /><span>{{ fileName(file) }}</span></button>
+              <small
+                v-if="file.source_boot_id"
+                class="attachment-original"
+              >{{ t('originalFile') }}</small>
               <button
                 v-if="!busy && !editing"
                 type="button"
@@ -556,12 +615,13 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
               ><X /></button>
             </span>
             <span
-              v-if="uploading"
+              v-if="addingFiles"
               class="attachment-chip muted"
             ><span class="spinner" />{{ t('upload') }}</span>
           </div>
           <div class="composer-input-row">
             <input
+              v-if="features.attachments"
               ref="pick"
               type="file"
               hidden
@@ -577,8 +637,8 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                 <button
                   type="button"
                   class="composer-add"
-                  :aria-label="t('attach')"
-                  :title="t('attach')"
+                  :aria-label="t(features.attachments ? 'attach' : 'common.more')"
+                  :title="t(features.attachments ? 'attach' : 'common.more')"
                 >
                   <Plus />
                 </button>
@@ -594,10 +654,11 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                 />
                 <template v-else>
                   <button
+                    v-if="features.attachments"
                     type="button"
                     class="menu-item"
                     :disabled="!view.computer_id || uploading || busy || Boolean(editing)"
-                    @click="pick?.click(); close()"
+                    @click="chooseFiles(); close()"
                   >
                     <Plus />{{ t('attach') }}
                   </button>
@@ -655,7 +716,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                 :aria-label="t('stop')"
                 :title="t('stop')"
                 :disabled="view.status === 'stopping'"
-                @click="action(() => request(stopSession({ path: { id: view.id } })))"
+                @click="action(() => request(stopSession({ ...sdk, path: { id: view.id } })))"
               >
                 <Square />
               </Button>
@@ -683,6 +744,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
         <div class="composer-environment">
           <div class="composer-environment-left">
             <Popover
+              v-if="features.selectComputer && (features.computers || computers.length)"
               side="top"
               :label="t('computer')"
             >
@@ -712,7 +774,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                   <button
                     type="button"
                     class="menu-item computer-menu-choice"
-                    :disabled="running"
+                    :disabled="running || uploading || busy"
                     @click="changeComputer(c.id); close()"
                   >
                     <Monitor />
@@ -734,7 +796,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                     <Check v-if="view.computer_id === c.id" />
                   </button>
                   <button
-                    v-if="c.temporary && !view.archived"
+                    v-if="features.computers && c.temporary && !view.archived"
                     type="button"
                     class="computer-menu-disconnect"
                     :disabled="disconnectingID === c.id"
@@ -743,9 +805,12 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                     {{ t('temporaryComputer.disconnect') }}
                   </button>
                 </div>
-                <hr class="separator">
+                <hr
+                  v-if="features.computers"
+                  class="separator"
+                >
                 <button
-                  v-if="isRootSession && !view.archived"
+                  v-if="features.computers && isRootSession && !view.archived"
                   type="button"
                   class="menu-item"
                   @click="temporaryDialogOpen = true; close()"
@@ -753,8 +818,9 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                   <Terminal />{{ t('temporaryComputer.action') }}
                 </button>
                 <RouterLink
+                  v-if="features.computers && settings.includes('agents')"
                   class="menu-item"
-                  :to="{ path: '/settings/agents', query: { agent: view.agent_id, tab: 'computers' } }"
+                  :to="{ path: nav.settings('agents'), query: { agent: view.agent_id, tab: 'computers' } }"
                   @click="close()"
                 >
                   <Settings2 />{{ t('manageComputers') }}

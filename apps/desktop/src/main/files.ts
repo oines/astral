@@ -50,6 +50,19 @@ export class DesktopFiles {
     return { id: credential.computer_id, bootID: computer.boot_id }
   }
 
+  async originalPath(value: unknown): Promise<string> {
+    const { computerID, bootID, size, modified, path } = object(value)
+    const source = localPath(path)
+    const identity = await this.localComputer()
+    if (identity.id !== computerID || identity.bootID !== bootID) throw new Error('The selected Computer is no longer this Desktop’s local Computer.')
+    // Preserve the selected name (including symlinks) and never open or hash
+    // the file here. The Server pins the same boot when registering the path.
+    const info = await stat(source).catch(() => undefined)
+    if (!this.dependencies.alive() || !info?.isFile() || info.size !== size || typeof modified !== 'number' ||
+      !Number.isFinite(modified) || Math.abs(info.mtimeMs - modified) >= 1) throw new Error('The selected file changed. Select it again.')
+    return source
+  }
+
   private async source(target: DesktopFileTarget): Promise<{ path: string; directory: boolean }> {
     const d = this.dependencies
     const query = new URLSearchParams({ session_id: target.sessionID })
@@ -104,6 +117,7 @@ export function registerDesktopFileHandlers(
   assertSender: (event: IpcMainInvokeEvent) => void,
   files: DesktopFiles,
 ) {
+  ipc.handle('astral:files-original-path', (event, target) => { assertSender(event); return files.originalPath(target) })
   ipc.handle('astral:files-can-reveal', (event, target) => { assertSender(event); return files.canReveal(target) })
   ipc.handle('astral:files-reveal', (event, target) => { assertSender(event); return files.reveal(target) })
 }

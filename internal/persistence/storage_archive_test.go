@@ -60,18 +60,16 @@ func TestArchivePruneKeepsDedupeSequenceAndHidesBodyAcrossReopen(t *testing.T) {
 }
 
 func TestArchivePrunePagesEligibleBodiesAndPreservesPendingMessages(t *testing.T) {
-	ctx := context.Background()
-	directory := t.TempDir()
-	store, err := persistence.Open(directory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	persistence.RunStoreContract(t, checkArchivePrunePages)
+}
+
+func checkArchivePrunePages(t *testing.T, store *persistence.Store) {
+	ctx := t.Context()
 	now := time.Now().UTC()
 	before := now.AddDate(0, 0, -30)
 	var expired []string
 	var recent []string
-	err = store.Update(ctx, func(tx *persistence.Tx) error {
+	err := store.Update(ctx, func(tx *persistence.Tx) error {
 		for i := 0; i < 530; i++ {
 			id := fmt.Sprintf("event-%03d", i)
 			received := now.AddDate(0, 0, -100)

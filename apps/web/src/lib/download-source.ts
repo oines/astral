@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, hasInjectionContext, inject, ref, watch, type InjectionKey } from 'vue'
 
 export interface DownloadSourcePreset {
   id: 'direct' | 'edgeone' | 'cdn' | 'ghproxy' | 'ipv6'
@@ -71,9 +71,9 @@ interface StoredSource {
 
 const VALID_PRESETS = new Set<string>(['direct', 'edgeone', 'cdn', 'ghproxy', 'ipv6', 'custom'])
 
-function loadStoredSource(): StoredSource {
+function loadStoredSource(key: string): StoredSource {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = localStorage.getItem(key)
     if (!raw) return { preset: 'direct', custom: '' }
     const parsed = JSON.parse(raw) as Partial<StoredSource>
     const preset = typeof parsed.preset === 'string' && VALID_PRESETS.has(parsed.preset)
@@ -86,21 +86,26 @@ function loadStoredSource(): StoredSource {
   }
 }
 
-const initial = loadStoredSource()
-const preset = ref<DownloadSourcePresetID>(initial.preset)
-const customURL = ref(initial.custom)
+export const downloadSourceKey: InjectionKey<ReturnType<typeof createDownloadSource>> = Symbol('Astral download source')
+export function createDownloadSource(keyFor = (name: string) => name) {
+  const key = keyFor(STORAGE_KEY)
+  const initial = loadStoredSource(key)
+  const preset = ref<DownloadSourcePresetID>(initial.preset)
+  const customURL = ref(initial.custom)
 
-watch([preset, customURL], ([nextPreset, nextCustom]) => {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ preset: nextPreset, custom: nextCustom }))
-  } catch {
-    // Ignore storage quota or private-mode failures.
-  }
-})
+  watch([preset, customURL], ([nextPreset, nextCustom]) => {
+    try {
+      localStorage.setItem(key, JSON.stringify({ preset: nextPreset, custom: nextCustom }))
+    } catch {
+      // Ignore storage quota or private-mode failures.
+    }
+  })
+  return { preset, customURL }
+}
 
+let defaults: ReturnType<typeof createDownloadSource> | undefined
 export function resetDownloadSourceState() {
-  preset.value = 'direct'
-  customURL.value = ''
+  defaults = undefined
   try {
     localStorage.removeItem(STORAGE_KEY)
   } catch {
@@ -109,6 +114,8 @@ export function resetDownloadSourceState() {
 }
 
 export function useDownloadSource() {
+  const local = hasInjectionContext() ? inject(downloadSourceKey, undefined) : undefined
+  const { preset, customURL } = local ?? (defaults ??= createDownloadSource())
   const validation = computed<ProxyValidationResult>(() => {
     if (preset.value === 'custom') {
       if (!customURL.value.trim()) return { ok: false, reason: 'empty' }

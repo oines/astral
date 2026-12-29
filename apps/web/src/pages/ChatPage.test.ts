@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRenderer, createSSRApp, defineComponent, getCurrentInstance, h, nextTick, reactive, ref, ssrContextKey, type Component, type PropType } from 'vue'
 import { renderToString } from 'vue/server-renderer'
+import { hostKey, resolveHost } from '../host'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { Agent, Profile, SessionView } from '../lib/types'
 import ChatPage from './ChatPage.vue'
@@ -68,6 +69,15 @@ describe('starting conversations with an ordered model policy', () => {
     await fixture.restore!()
     expect(fixture.presentation).toHaveBeenCalledWith('sealed', { archived: false })
     expect(fixture.views).toEqual([])
+  })
+  it('keeps history and restore available without rollout export', async () => {
+    fixture.current = { id: 'sealed', agent_id: 'bot', archived: true } as SessionView
+    const app = createSSRApp(ChatPage).use(await routerAt('/sessions/sealed'))
+    app.provide(hostKey, resolveHost({ features: { diagnostics: false } }))
+    const html = await renderToString(app)
+    expect(html).toContain('archiveReadOnly')
+    expect(html).toContain('restoreSession')
+    expect(html).not.toContain('/rollout')
   })
   it('keeps Composer available when the preferred resource is disabled but an alternative is usable', async () => {
     const html = await render()

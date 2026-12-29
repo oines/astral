@@ -13,6 +13,7 @@ import (
 	core "github.com/oines/astral-core"
 
 	"github.com/oines/astral-core/standardtools"
+	"github.com/oines/astral/host/schema"
 	"github.com/oines/astral/internal/computers"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/filestream"
@@ -26,7 +27,20 @@ import (
 	"github.com/oines/astral/internal/wake"
 )
 
+type Options struct {
+	Lifetime         context.Context
+	Services         schema.Services
+	ConfigureSession schema.ConfigureSession
+	DescribeComputer schema.DescribeComputer
+	AcquireComputer  schema.AcquireComputer
+}
+
+func FullServices() schema.Services {
+	return schema.Services{Computers: true, ManagedSkills: true, Channels: true, Search: true, Subagents: true, Schedules: true, WakeEndpoints: true, Recall: true}
+}
+
 type Service struct {
+	options                 Options
 	Store                   *persistence.Store
 	CoreStore               core.Store
 	Models                  *modelbridge.Bridge
@@ -54,11 +68,13 @@ type Service struct {
 	closed                  bool
 	changes                 chan string
 	sessionChanges          sessionChangeSignal
+	directoryRevision       atomic.Uint64
 	workers                 sync.WaitGroup
 	reaperDone              chan struct{}
 	treeLocks               keylock.Locks
 	modelPriorityRuns       keylock.Locks
 	subagentWake            chan struct{}
+	subagentIdle            chan chan bool
 	subagentWakeMu          sync.Mutex
 	subagentDirty           map[string]struct{}
 	subagentRescan          bool
@@ -79,6 +95,8 @@ type Service struct {
 }
 
 type runtime struct {
+	application              schema.SessionConfig
+	applicationTools         []core.Tool
 	service                  *Service
 	id                       string
 	agentID                  string
@@ -89,7 +107,7 @@ type runtime struct {
 	lastActive               atomic.Int64
 	runtimeUsers             atomic.Int64
 	passiveInputs            map[*passiveAdmission]struct{}
-	compacting               int
+	compacting               atomic.Int32
 	activateAfterMaintenance atomic.Bool
 	preparingInputs          keylock.Locks
 	core                     atomic.Pointer[core.Session]
@@ -124,31 +142,63 @@ type runtime struct {
 }
 
 func New(store *persistence.Store, coreStore core.Store, models *modelbridge.Bridge, hub *computers.Hub) *Service {
-	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{Store: store, CoreStore: coreStore, Models: models, Hub: hub,
+	s := Assemble(store, coreStore, models, hub, store.Directory, Options{Services: FullServices()})
+	s.StartWorkers()
+	return s
+}
+
+// Assemble wires services without starting workers. The rebuildable index has a
+// workspace-local directory even when history lives in PostgreSQL.
+func Assemble(store *persistence.Store, coreStore core.Store, models *modelbridge.Bridge, hub *computers.Hub, directory string, opts Options) *Service {
+	life := opts.Lifetime
+	if life == nil {
+		life = context.Background()
+	}
+	ctx, cancel := context.WithCancel(life)
+	s := &Service{options: opts, Store: store, CoreStore: coreStore, Models: models, Hub: hub,
 		Files: &filestream.Service{Store: store, Hub: hub}, Search: &search.Service{Store: store},
-		Recall:    recall.New(store, coreStore),
-		RuntimeID: domain.ID("server"), wakeStartedAt: time.Now(), ctx: ctx, cancel: cancel, runtimes: map[string]*runtime{}, changes: make(chan string, 256), subagentWake: make(chan struct{}, 1),
+		Recall:    recall.New(store, coreStore, directory),
+		RuntimeID: domain.ID("server"), wakeStartedAt: time.Now(), ctx: ctx, cancel: cancel, runtimes: map[string]*runtime{}, changes: make(chan string, 256), subagentWake: make(chan struct{}, 1), subagentIdle: make(chan chan bool),
 		modelFallbackProbes:  map[string]*modelFallbackProbe{},
 		modelFallbackUpdates: map[string]modelFallbackScheduleUpdate{}, modelFallbackWake: make(chan struct{}, 1)}
 	s.Timezone = timezone.New(store)
-	s.Schedules = schedule.New(store, s.deliverSchedule, s.scheduleAccepted, func() { s.notify("") }, s.Timezone)
-	s.WakeEndpoints = wake.New(store, s.deliverWake, func() { s.notify("") })
-	s.WakeEndpoints.SetComputerURLResolver(hub.ComputerEventURL)
+	if opts.Services.Schedules {
+		s.Schedules = schedule.New(store, s.deliverSchedule, s.scheduleAccepted, func() { s.notify("") }, s.Timezone)
+	}
+	if opts.Services.WakeEndpoints {
+		s.WakeEndpoints = wake.New(store, s.deliverWake, func() { s.notify("") })
+		if hub != nil {
+			s.WakeEndpoints.SetComputerURLResolver(hub.ComputerEventURL)
+		}
+	}
+	s.configureDelivery()
 	if hub != nil {
+		hub.AcquireComputer = opts.AcquireComputer
 		hub.OnTemporaryConnected = s.handleTemporaryComputerConnected
 		hub.CleanupTemporary = s.cleanupTemporaryComputerAsync
 	}
+	return s
+}
+
+// StartWorkers must run once, after the channel and computer adapters have
+// been attached. Recovery may immediately access either adapter.
+func (s *Service) StartWorkers() {
 	s.subagentWorkers.Add(1)
 	go s.subagentWorker()
 	s.startModelFallbackWorker()
 	s.reaperDone = make(chan struct{})
 	go s.reapIdleRuntimes()
-	s.RecoverTemporaryComputers(ctx)
-	return s
+	if s.Hub != nil {
+		s.RecoverTemporaryComputers(s.ctx)
+	}
 }
 func (s *Service) Changes() <-chan string { return s.changes }
+
+// DirectoryRevision covers transient status as well as durable Core commits.
+func (s *Service) DirectoryRevision() uint64 { return s.directoryRevision.Load() }
+
 func (s *Service) notify(id string) {
+	s.directoryRevision.Add(1)
 	s.sessionChanges.notify(id)
 	// Host operations notify after Core releases its Run/maintenance state.
 	// Store commit notifications alone can precede that final idle boundary.
@@ -177,7 +227,7 @@ func (s *Service) openMode(ctx context.Context, id string, execution bool) (*run
 		return nil, domain.Missing("Session", id)
 	}
 	if execution {
-		if err := persistence.CheckSessionRunnable(ctx, record, s.Store); err != nil {
+		if err := s.checkRunnable(ctx, record); err != nil {
 			return nil, err
 		}
 	}
@@ -272,9 +322,19 @@ func (r *runtime) initialize(ctx context.Context) (err error) {
 	if agent.Deletion {
 		return domain.Missing("Bot", agent.ID)
 	}
-	r.tools, err = standardtools.New(&trackedBackend{runtime: r, backend: &computers.Backend{Hub: s.Hub}})
-	if err != nil {
-		return err
+	if setup := r.creationSetup(ctx); setup != nil {
+		r.application, r.applicationTools = setup.config, setup.tools
+	} else if s.options.ConfigureSession != nil {
+		r.application, r.applicationTools, err = s.configureApplication(ctx, schema.SessionScope{BotID: agent.ID, SessionID: r.id, RootSessionID: r.prefixRootID})
+		if err != nil {
+			return err
+		}
+	}
+	if r.usesComputers() {
+		r.tools, err = standardtools.New(&trackedBackend{runtime: r, backend: &computers.Backend{Hub: s.Hub}})
+		if err != nil {
+			return err
+		}
 	}
 	defer func() {
 		if err != nil {
@@ -283,7 +343,9 @@ func (r *runtime) initialize(ctx context.Context) (err error) {
 			if r.core.Load() != nil {
 				_ = r.closeCore(cleanup)
 			}
-			_ = r.tools.Close(cleanup)
+			if r.tools != nil {
+				_ = r.tools.Close(cleanup)
+			}
 		}
 	}()
 	config := r.coreConfig(prefix)
@@ -382,9 +444,17 @@ func (r *runtime) coreConfig(record domain.Session) core.Config {
 	config := core.Config{
 		Store: r.sessionCoreStore(), ResolveModel: r.resolveModel, RestoreModel: r.restoreModel, EstimateTokensReadOnly: modelbridge.EstimateTokens,
 		SystemPrompt: systemPromptFor(record), Tools: r.hostTools(), ToolSession: r.bindToolSession,
-		Compaction: core.CompactionPolicy{SystemPrompt: r.compactionPrompt, ResolveHandoff: r.resolveHandoff, ToolBatchOverflowNotice: toolBatchOverflowNotice}, CollectContextReadOnly: r.collectContext,
+		Compaction: core.CompactionPolicy{SystemPrompt: r.compactionPrompt, ResolveHandoff: r.resolveHandoff, ToolBatchOverflowNotice: toolBatchOverflowNotice}, BeforeToolCall: r.application.BeforeToolCall, AfterToolCall: r.application.AfterToolCall,
 		MaxContextBytes: 64 << 20, MaxParallelTools: 114514,
 		Retry: core.RetryPolicy{MaxAttempts: 5},
+	}
+	if r.usesComputers() && r.service.Hub.AcquireComputer != nil && r.application.BeforeToolCall != nil {
+		config.BeforeToolCall = r.beforeComputerTool
+	}
+	if r.application.CollectContext != nil {
+		config.CollectContext = r.collectRequestContext
+	} else {
+		config.CollectContextReadOnly = r.collectRequestContext
 	}
 	if r.subagent != nil {
 		config.Selection = r.subagent.Configuration.Selection
@@ -417,21 +487,6 @@ func (r *runtime) restoreModel(ctx context.Context, snapshot core.ModelSnapshot)
 	}
 	profileID, _, _ := strings.Cut(snapshot.Spec.ID, "~")
 	return sessionModel{Model: model, runtime: r, selection: core.ModelSelection{ID: profileID}}, nil
-}
-
-func (r *runtime) currentBinding(ctx context.Context) (domain.ExecutionBinding, error) {
-	var record domain.Session
-	if err := r.service.Store.Get(ctx, "sessions", r.id, &record); err != nil {
-		return domain.ExecutionBinding{}, err
-	}
-	if record.ComputerID == "" {
-		return domain.ExecutionBinding{}, domain.Conflict("select a Computer before using execution tools")
-	}
-	b, err := r.service.Hub.Bind(ctx, r.agentID, r.id, record.ComputerID, record.CWD)
-	if err == nil {
-		err = r.rememberBinding(ctx, b)
-	}
-	return b, err
 }
 
 // Core returns the current handle and a release function. The caller must
@@ -486,6 +541,9 @@ func (s *Service) createSession(ctx context.Context, agentID, title, id, source 
 	}
 	record := domain.Session{Meta: domain.Meta{ID: id}, AgentID: agentID, Title: strings.TrimSpace(title), TitleSource: domain.TitleManual, Source: source,
 		ComputerID: agent.DefaultComputerID, Private: private}
+	if s.Hub == nil {
+		record.ComputerID = ""
+	}
 	if cwd != "" && record.ComputerID != "" {
 		var computer domain.Computer
 		if err := s.Store.Get(ctx, "computers", record.ComputerID, &computer); err != nil {
@@ -502,6 +560,13 @@ func (s *Service) createSession(ctx context.Context, agentID, title, id, source 
 	if defaultSessionTitle(record.Title) {
 		record.Title = "New session"
 		record.TitleSource = domain.TitleDefault
+	}
+	initCtx := ctx
+	if !reuse {
+		initCtx, err = s.prepareCreation(ctx, agent, record)
+		if err != nil {
+			return domain.Session{}, err
+		}
 	}
 	if err = s.Store.Update(ctx, func(tx *persistence.Tx) error {
 		if err := availableAgent(ctx, tx, agentID); err != nil {
@@ -523,7 +588,7 @@ func (s *Service) createSession(ctx context.Context, agentID, title, id, source 
 	}); err != nil {
 		return record, err
 	}
-	err = s.InitializeSession(ctx, record.ID)
+	err = s.InitializeSession(initCtx, record.ID)
 	if err == nil {
 		err = s.Store.Get(ctx, "sessions", record.ID, &record)
 		s.notify(record.ID)

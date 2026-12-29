@@ -507,7 +507,10 @@ func (r *runtime) identityContext(ctx context.Context, boundary core.ContextBoun
 	if record.SubagentParentID != "" {
 		text += "\nRole: subagent\nName: " + string(encode(record.Title)) + "\nParent session: " + record.SubagentParentID + "\n\n" + subagentCoordinationInstructions
 	} else {
-		text += "\nRole: root\n\n" + rootCoordinationInstructions
+		text += "\nRole: root"
+		if r.usesSubagents() {
+			text += "\n\n" + rootCoordinationInstructions
+		}
 	}
 	return []core.Message{{Role: core.RoleUser, ContextKind: identityKind, Metadata: encode(metadata), Content: core.Text(text)}}, nil
 }
@@ -578,7 +581,7 @@ func (s *Service) reconcileSubagentsObserved(ctx context.Context, observed func(
 		if err = json.Unmarshal(item.Data, &record); err != nil {
 			return err
 		}
-		if record.Deletion != nil || record.Archived || record.SubagentParentID == "" && record.BindingID == "" {
+		if !s.tracksSession(record) {
 			continue
 		}
 		if record.SubagentParentID == "" {

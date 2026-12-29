@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
 import { computed, ref, watch } from 'vue'
 import { resourceUsage, type AstralInternalHttpapiUsage } from '@astral/sdk'
 import { Button, Modal } from '@astral/ui'
 import { useI18n } from 'vue-i18n'
 import { request, errorText } from '../../lib/api'
+const { sdk } = useAstralConnection()
 const props = defineProps<{ open: boolean; kind: string; id: string; name: string; busy?: boolean; actionLabel?: string; description?: string; errorMessage?: string }>()
 defineEmits<{ 'update:open': [value: boolean]; confirm: [] }>()
 const { t } = useI18n()
@@ -18,7 +20,7 @@ watch(() => [props.open, props.id], async () => {
   if (!props.open || !props.id) return
   usage.value = undefined
   error.value = ''
-  try { usage.value = await request(resourceUsage({ path: { kind: props.kind, id: props.id } })) }
+  try { usage.value = await request(resourceUsage({ ...sdk, path: { kind: props.kind, id: props.id } })) }
   catch (e) { error.value = errorText(e) }
 }, { immediate: true })
 </script>

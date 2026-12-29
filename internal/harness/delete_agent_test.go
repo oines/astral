@@ -7,6 +7,7 @@ import (
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/persistence"
 	"github.com/oines/astral/internal/recall"
 )
 
@@ -90,6 +91,62 @@ func TestDeleteAgentErasesAllSessionsAndKeepsOtherBots(t *testing.T) {
 	}
 	if f.count() != requests {
 		t.Fatal("deletion invoked a model")
+	}
+}
+
+func TestDeleteAgentWithoutChannels(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		removed, committed bool
+	}{
+		{name: "active account"},
+		{name: "removed account", removed: true},
+		{name: "resume", committed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, 0, func(context.Context, int, map[string]any) any {
+				t.Error("deletion invoked a model")
+				return nil
+			})
+			account := domain.Connection{Meta: domain.Meta{ID: "account"}, AgentID: f.agent.ID, Enabled: true}
+			if err := f.store.Save(f.ctx, "connections", &account.Meta, &account); err != nil {
+				t.Fatal(err)
+			}
+			if tc.removed {
+				if err := f.store.Update(f.ctx, func(tx *persistence.Tx) error {
+					return tx.Delete(f.ctx, "connections", account.ID, account.Revision)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.committed {
+				// The previous process stopped after sealing the Bot and its sessions.
+				if err := f.service.sealAgentSessionsForDeletion(f.ctx, f.agent.ID, f.agent.Revision); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				err := f.service.DeleteAgent(f.ctx, f.agent.ID, f.agent.Revision)
+				var conflict *domain.Error
+				if !errors.As(err, &conflict) || conflict.Status != 409 {
+					t.Fatalf("expected an IM cleanup conflict, got %v", err)
+				}
+			}
+			f.restart(t)
+			if err := f.service.ResumeSessionDeletions(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			for kind, original := range map[string]domain.Meta{"agents": f.agent.Meta, "sessions": f.session.Meta, "connections": account.Meta} {
+				var current domain.Meta
+				err := f.store.Get(f.ctx, kind, original.ID, &current)
+				if tc.committed || kind == "connections" && tc.removed {
+					if !domain.IsMissing(err) {
+						t.Fatalf("expected %s to be absent: %v", kind, err)
+					}
+				} else if err != nil || current.Revision != original.Revision {
+					t.Fatalf("%s changed during refused deletion: %+v %v", kind, current, err)
+				}
+			}
+		})
 	}
 }
 

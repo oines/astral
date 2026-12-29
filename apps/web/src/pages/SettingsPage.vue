@@ -1,16 +1,17 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../connection'
+import { useAstralHost } from '../host'
+import { useAstralNavigation } from '../navigation'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { usePreferredReducedMotion } from '@vueuse/core'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { getPreferences } from '@astral/sdk'
 import { ArrowLeft, Settings2, Sun, SlidersHorizontal, Github, Globe, Monitor, Bot, HardDrive, Shield, Terminal, AstralLogo, Copy, ChartNoAxesColumn } from '@astral/icons'
 import { Button, Select, Switch, SettingsSection, SettingsRow } from '@astral/ui'
 import { useAppStore } from '../stores/app'
 import { useAction } from '../composables/useAction'
 import { useClipboard } from '../composables/useClipboard'
 import { useSettingsSave } from '../composables/useSettingsSave'
-import { request } from '../lib/api'
 import ModelsSettings from '../components/settings/ModelsSettings.vue'
 import ComputersSettings from '../components/settings/ComputersSettings.vue'
 import AgentsSettings from '../components/settings/AgentsSettings.vue'
@@ -22,15 +23,21 @@ import AuthSettings from '../components/settings/AuthSettings.vue'
 import DesktopUpdates from '../components/settings/DesktopUpdates.vue'
 import TimezonePicker from '../components/settings/TimezonePicker.vue'
 import StorageSettings from '../components/settings/StorageSettings.vue'
+const connectionConfig = useAstralConnection()
+const nav = useAstralNavigation()
+const host = useAstralHost()
 const app = useAppStore()
 const route = useRoute()
 const { t } = useI18n()
 const action = useAction()
 const { copy } = useClipboard()
 const saves = useSettingsSave()
-const section = ref(typeof route.params.section === 'string' ? route.params.section : 'general')
-watch(() => route.path, path => { if (path.startsWith('/settings')) section.value = typeof route.params.section === 'string' ? route.params.section : 'general' })
-const panes = { models: ModelsSettings, usage: defineAsyncComponent(() => import('../components/settings/usage/UsageSettings.vue')), computers: ComputersSettings, agents: AgentsSettings, search: SearchSettings, storage: StorageSettings }
+function activeSection() {
+  return host.settings.find(section => section === route.params.section) ?? host.settings[0] ?? ''
+}
+const section = ref(activeSection())
+watch(() => route.path, path => { if (nav.inSettings(path)) section.value = activeSection() })
+const panes = { models: ModelsSettings, usage: defineAsyncComponent(() => import('../components/settings/usage/UsageSettings.vue')), computers: host.computers ?? ComputersSettings, agents: AgentsSettings, search: SearchSettings, storage: StorageSettings }
 const activeComponent = computed(() => panes[section.value as keyof typeof panes])
 const currentBot = computed(() => section.value === 'agents' ? app.agents.find(a => a.id === route.query.agent) : undefined)
 const scroll = ref<HTMLElement>()
@@ -50,7 +57,7 @@ onDeactivated(cancelReveal)
 watch(reducedMotion, cancelReveal)
 const scrollPositions: Record<string, number> = {}
 watch(() => route.fullPath, async (next, previous) => {
-  if (!next.startsWith('/settings')) return
+  if (!nav.inSettings(next)) return
   scrollPositions[previous] = scroll.value?.scrollTop || 0
   await nextTick()
   if (scroll.value) scroll.value.scrollTop = scrollPositions[next] || 0
@@ -60,9 +67,9 @@ watch(() => route.fullPath, async (next, previous) => {
   }
 })
 async function copyDiagnostics() { if (await copy(JSON.stringify({ version: app.data?.version, host: app.data?.host, computers: app.computers.map(c => ({ name: c.name, online: c.online, error: c.last_error })) }, null, 2))) action.success.value = t('copied') }
-const links = [
+const links = ([
   ['general', 'general', Settings2], ['appearance', 'appearance', Sun], ['models', 'models', SlidersHorizontal], ['usage', 'modelUsage', ChartNoAxesColumn], ['search', 'webSearch', Globe], ['computers', 'computers', Monitor], ['agents', 'agents', Bot], ['storage', 'storage', HardDrive], ['security', 'security', Shield], ['advanced', 'advanced', Terminal],
-] as const
+] as const).filter(([path]) => host.settings.includes(path))
 watch(section, () => { action.success.value = ''; action.error.value = '' })
 const title = computed(() => links.find(l => l[0] === section.value)?.[1] || 'general')
 const desktop = Boolean(window.astralDesktop)
@@ -71,8 +78,7 @@ async function setPreference(patch: Parameters<typeof app.preferences>[0]) {
   await saves.run('preferences', field, {
     write: () => app.preferences(patch),
     reconcile: async () => {
-      const current = await request(getPreferences())
-      await app.refresh().catch(() => undefined)
+      const current = await app.readPreferences()
       return Object.entries(patch).every(([key, value]) => (key === 'timezone' ? current.timezone || '' : current[key as keyof typeof current]) === value) ? 'applied' : 'not-applied'
     },
   }, Object.values(patch)[0])
@@ -80,41 +86,47 @@ async function setPreference(patch: Parameters<typeof app.preferences>[0]) {
 </script>
 <template>
   <div class="settings-layout">
-    <BotSettingsNav
-      v-if="currentBot"
+    <slot
+      name="navigation"
+      :section="section"
       :bot="currentBot"
-    />
-    <aside
-      v-else
-      class="settings-nav"
     >
-      <RouterLink
-        :to="app.lastChatPath"
-        class="settings-back"
+      <BotSettingsNav
+        v-if="currentBot"
+        :bot="currentBot"
+      />
+      <aside
+        v-else
+        class="settings-nav"
       >
-        <ArrowLeft />{{ t('back') }}
-      </RouterLink>
-      <h1>{{ t('settings') }}</h1>
-      <nav ref="navigation">
-        <template
-          v-for="([path, label, icon]) in links"
-          :key="path"
+        <RouterLink
+          :to="app.lastChatPath"
+          class="settings-back"
         >
-          <p
-            v-if="path === 'models' || path === 'storage'"
-            class="settings-nav-group"
+          <ArrowLeft />{{ t('back') }}
+        </RouterLink>
+        <h1>{{ t('settings') }}</h1>
+        <nav ref="navigation">
+          <template
+            v-for="([path, label, icon]) in links"
+            :key="path"
           >
-            {{ t(path === 'models' ? 'workspace' : 'application') }}
-          </p>
-          <RouterLink
-            :to="`/settings/${path}`"
-            :class="{ selected: section === path }"
-          >
-            <component :is="icon" />{{ t(label) }}
-          </RouterLink>
-        </template>
-      </nav>
-    </aside>
+            <p
+              v-if="path === 'models' || path === 'storage'"
+              class="settings-nav-group"
+            >
+              {{ t(path === 'models' ? 'workspace' : 'application') }}
+            </p>
+            <RouterLink
+              :to="nav.settings(path)"
+              :class="{ selected: section === path }"
+            >
+              <component :is="icon" />{{ t(label) }}
+            </RouterLink>
+          </template>
+        </nav>
+      </aside>
+    </slot>
     <main
       ref="scroll"
       class="settings-main"
@@ -124,7 +136,7 @@ async function setPreference(patch: Parameters<typeof app.preferences>[0]) {
         class="settings-content"
       >
         <div
-          v-if="section !== 'models' && section !== 'storage' && section !== 'usage' && !currentBot"
+          v-if="section && section !== 'models' && section !== 'storage' && section !== 'usage' && !currentBot"
           class="settings-title"
         >
           <h1>{{ t(title) }}</h1><span
@@ -236,7 +248,7 @@ async function setPreference(patch: Parameters<typeof app.preferences>[0]) {
           </SettingsSection>
         </div>
         <div
-          v-else-if="section === 'security'"
+          v-else-if="section === 'security' && !host.identity"
           class="settings-sections"
         >
           <NetworkSettings />
@@ -275,7 +287,7 @@ async function setPreference(patch: Parameters<typeof app.preferences>[0]) {
               </p>
             </div>
           </SettingsSection>
-          <DesktopUpdates />
+          <DesktopUpdates v-if="!host.identity" />
           <SettingsSection :title="t('diagnostics')">
             <SettingsRow
               :label="t('copyDiagnostics')"
@@ -290,24 +302,27 @@ async function setPreference(patch: Parameters<typeof app.preferences>[0]) {
             </SettingsRow>
           </SettingsSection>
           <p
-            v-if="app.data?.host.local_error || app.data?.host.container_error"
+            v-if="host.settings.includes('computers') && (app.data?.host.local_error || app.data?.host.container_error)"
             class="error-box"
           >
             {{ app.data.host.local_error || app.data.host.container_error }}
           </p>
           <RouterLink
-            v-if="app.data?.host.local_error || app.data?.host.container_error"
-            to="/settings/computers"
+            v-if="host.settings.includes('computers') && (app.data?.host.local_error || app.data?.host.container_error)"
+            :to="nav.settings('computers')"
             class="small"
           >
             {{ t('manageComputers') }}
           </RouterLink>
-          <SettingsSection :title="t('developerResources')">
+          <SettingsSection
+            v-if="!host.identity"
+            :title="t('developerResources')"
+          >
             <SettingsRow
               :label="t('apiReference')"
             >
               <a
-                href="/openapi.json"
+                :href="connectionConfig.resource('/openapi.json')"
                 target="_blank"
                 class="button button-secondary button-small"
               >OpenAPI</a>

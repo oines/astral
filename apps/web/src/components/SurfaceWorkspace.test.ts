@@ -8,6 +8,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import type { FileRef } from '../lib/types'
 import type { SurfaceTab } from '../stores/surface'
 import { useSurfaceStore } from '../stores/surface'
+import { useChatWorkspace } from '../composables/useChatWorkspace'
 import SurfaceWorkspace from './SurfaceWorkspace.vue'
 
 type RootSession = { id: string; agent_id: string; computer_id: string; cwd: string }
@@ -119,7 +120,11 @@ function mount() {
   surface.setSession('root')
   surface.reopen()
   const root = node('root')
-  const app = renderer.createApp(Object.assign({}, SurfaceWorkspace, { render: clientRender() }), { rootID: 'root', activities: {} })
+  const panel = Object.assign({}, SurfaceWorkspace, { render: clientRender() })
+  const app = renderer.createApp({ render: () => Vue.h(panel, { rootID: 'root', activities: {} }, {
+    tab: ({ id }: { id: string }) => Vue.h('div', { 'data-host-tab': id }),
+    actions: () => Vue.h('button', { 'data-host-action': true }),
+  }) })
   app.use(pinia)
   app.provide(ssrContextKey, { modules: new Set() })
   app.mount(root)
@@ -133,6 +138,63 @@ beforeEach(() => {
   fixture.contents = []
 })
 afterEach(() => { unmount?.(); unmount = undefined })
+
+describe('host workspace content', () => {
+  it('only mounts host content while visible and keeps the tab when opening native content', async () => {
+    const { root, surface } = mount()
+    const workspace = useChatWorkspace()
+    const host = () => all(root).find(item => item.props['data-host-tab'] === 'board')
+    const actions = () => all(root).filter(item => item.props['data-host-action'])
+    workspace.openTab({ id: 'board', title: 'Board' })
+    await nextTick()
+    expect(host()).toBeDefined()
+    expect(actions()).toHaveLength(1)
+    expect(workspace.activeTab).toBe('board')
+    surface.open({ kind: 'subagents', id: 'root' })
+    await nextTick()
+    expect(host()).toBeUndefined()
+    expect(workspace.activeTab).toBeUndefined()
+    expect(workspace.hasTab('board')).toBe(true)
+    expect(workspace.visible).toBe(true)
+    workspace.openTab({ id: 'board', title: 'Board' })
+    await nextTick()
+    expect(surface.tabs).toHaveLength(2)
+    workspace.close()
+    await nextTick()
+    expect(actions()).toHaveLength(0)
+    expect(host()).toBeUndefined()
+    expect(workspace.visible).toBe(false)
+    expect(workspace.hasTab('board')).toBe(true)
+    surface.reopen()
+    await nextTick()
+    expect(host()).toBeDefined()
+    workspace.closeTab('board')
+    await nextTick()
+    expect(workspace.hasTab('board')).toBe(false)
+    expect(surface.current?.kind).toBe('subagents')
+  })
+
+  it('opens the specified directory with the root Session and previews files without changing its execution target', async () => {
+    const { surface } = mount()
+    const workspace = useChatWorkspace()
+    const source = { computer_id: 'other', path: '/shared' }
+    const target = { ...source, title: 'Shared' }
+    expect(workspace.openDirectory(target)).toBe(true)
+    await nextTick()
+    const explorer = fixture.explorers[0]!
+    expect(explorer.source).toEqual(source)
+    expect(explorer.sessionID).toBe('root')
+    const file = { computer_id: 'other', path: '/shared/report.txt' }
+    explorer.open(file)
+    await nextTick()
+    expect(surface.current).toMatchObject({ kind: 'file', sessionID: 'root', ref: file })
+    workspace.openDirectory(target)
+    await nextTick()
+    expect(surface.tabs.map(tab => tab.kind)).toEqual(['subagents', 'directory', 'file'])
+    expect(surface.current).toMatchObject({ kind: 'directory', source })
+    expect(fixture.app.sessionViews.root).toMatchObject({ computer_id: 'office', cwd: '/work/project' })
+  })
+})
 
 describe('directory browsing before a file tab exists', () => {
   it('offers Files on the subagent list and waits for the click before mounting its directory', async () => {

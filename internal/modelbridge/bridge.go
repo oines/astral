@@ -31,6 +31,7 @@ import (
 type RequestValidator func(context.Context) error
 
 type Bridge struct {
+	SessionPrefix string
 	Store         *persistence.Store
 	UsageRecorder UsageRecorder
 	HTTPClient    *http.Client
@@ -422,7 +423,7 @@ func (b *Bridge) Resolve(ctx context.Context, ref string, validate RequestValida
 	if err != nil {
 		return nil, err
 	}
-	return &boundModel{adapter: model, validate: validate, presetID: connection.PresetID, sessionID: sessionID(ctx)}, nil
+	return &boundModel{adapter: model, validate: validate, presetID: connection.PresetID, sessionID: b.providerSessionID(ctx)}, nil
 }
 
 type frozenModel struct {
@@ -487,7 +488,7 @@ func (b *Bridge) resolveSelection(ctx context.Context, selection core.ModelSelec
 	if identity != nil {
 		*identity = identityOf(&p)
 	}
-	return core.ResolvedModel{Model: &boundModel{adapter: model, presetID: connection.PresetID, sessionID: sessionID(ctx)}, Options: options, Snapshot: snapshot}, nil
+	return core.ResolvedModel{Model: &boundModel{adapter: model, presetID: connection.PresetID, sessionID: b.providerSessionID(ctx)}, Options: options, Snapshot: snapshot}, nil
 }
 
 // RestoreModel never reads live profiles, directory metadata or provider defaults.
@@ -520,7 +521,15 @@ func (b *Bridge) RestoreModel(ctx context.Context, snapshot core.ModelSnapshot) 
 	if err != nil {
 		return nil, err
 	}
-	return &boundModel{adapter: model, presetID: frozen.PresetID, sessionID: sessionID(ctx)}, nil
+	return &boundModel{adapter: model, presetID: frozen.PresetID, sessionID: b.providerSessionID(ctx)}, nil
+}
+
+func (b *Bridge) providerSessionID(ctx context.Context) string {
+	id := sessionID(ctx)
+	if id == "" {
+		return ""
+	}
+	return b.SessionPrefix + id
 }
 
 type boundModel struct {

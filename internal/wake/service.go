@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -66,6 +65,9 @@ type eventReceipt struct {
 }
 
 type Service struct {
+	// Set at assembly. The check runs on the record read in the admission transaction.
+	DeliveryEnabled func(domain.Session) bool
+
 	store       *persistence.Store
 	deliver     Deliver
 	changed     func()
@@ -282,14 +284,14 @@ func (s *Service) Create(ctx context.Context, agentID string, input CreateInput)
 		if err := target(ctx, tx, agentID, e.SessionID); err != nil {
 			return err
 		}
-		if err := runnableTarget(ctx, tx, agentID, e.SessionID); err != nil {
+		if err := s.runnableTarget(ctx, tx, agentID, e.SessionID); err != nil {
 			return err
 		}
 		var a domain.Agent
 		if err := tx.Get(ctx, "agents", agentID, &a); err != nil {
 			return err
 		}
-		if !slices.Contains(a.AllowedComputers, computerID) {
+		if !a.AllowsComputer(computerID) {
 			return domain.Forbidden("the endpoint Computer is not allowed for this Bot")
 		}
 		var c domain.Computer
@@ -399,7 +401,7 @@ func (s *Service) Update(ctx context.Context, agentID, id string, p Patch) (doma
 		}
 		if p.Enabled != nil {
 			if *p.Enabled {
-				if err := runnableTarget(ctx, tx, e.AgentID, e.SessionID); err != nil {
+				if err := s.runnableTarget(ctx, tx, e.AgentID, e.SessionID); err != nil {
 					return err
 				}
 			}
@@ -479,7 +481,7 @@ func (s *Service) checkLocked(ctx context.Context, computerID, id string) (domai
 	if e.ComputerID != computerID {
 		return e, domain.Forbidden("this endpoint belongs to another Computer")
 	}
-	if err := runnableTarget(ctx, s.store, e.AgentID, e.SessionID); err != nil {
+	if err := s.runnableTarget(ctx, s.store, e.AgentID, e.SessionID); err != nil {
 		return e, err
 	}
 	if !e.Enabled {
@@ -598,10 +600,7 @@ func (s *Service) Accept(ctx context.Context, computerID, id string, event Event
 		if err := tx.Get(ctx, "sessions", e.SessionID, &session); err != nil {
 			return err
 		}
-		if session.AgentID != e.AgentID {
-			return domain.Missing("Session", e.SessionID)
-		}
-		if err := persistence.CheckSessionRunnable(ctx, session); err != nil {
+		if err := s.checkTarget(ctx, session, e.AgentID); err != nil {
 			return err
 		}
 		if !e.Enabled {
@@ -641,7 +640,7 @@ func (s *Service) Accept(ctx context.Context, computerID, id string, event Event
 		if err := persistence.CheckSessionAccess(ctx, session); err != nil {
 			return err
 		}
-		if !slices.Contains(a.AllowedComputers, computerID) {
+		if !a.AllowsComputer(computerID) {
 			return domain.Forbidden("Computer is no longer allowed for this Bot")
 		}
 		var c domain.Computer
@@ -725,6 +724,13 @@ func (s *Service) BatchActive(b Batch) bool {
 	f := s.flows[b.SessionID]
 	return f != nil && f.Generation == b.Generation
 }
+
+// DiscardPending honors an explicit Stop even while the delivery worker is
+// disabled. Keep the endpoint definition and previously issued event receipts.
+func DiscardPending(ctx context.Context, store *persistence.Store, id string) error {
+	return store.DeleteMaintenance(ctx, flowKind, id)
+}
+
 func (s *Service) StopSession(ctx context.Context, id string) error {
 	unlock, err := s.lockFlow(ctx, id)
 	if err != nil {
@@ -735,7 +741,8 @@ func (s *Service) StopSession(ctx context.Context, id string) error {
 	f := s.flows[id]
 	if f == nil {
 		s.mu.Unlock()
-		return nil
+		// A disabled target can have an unclaimed durable buffer only.
+		return DiscardPending(ctx, s.store, id)
 	}
 	s.generation++
 	next := flow{AgentID: f.AgentID, SessionID: id, Generation: s.generation}
@@ -942,7 +949,7 @@ func (s *Service) dispatch(ctx context.Context, id string) {
 		next.Due = time.Time{}
 		next.Flood = false
 		err := s.store.Update(ctx, func(tx *persistence.Tx) error {
-			if err := activeFlow(ctx, tx, f); err != nil {
+			if err := s.activeFlow(ctx, tx, f); err != nil {
 				return err
 			}
 			return tx.SaveMaintenance(ctx, flowKind, id, "pending", next)
@@ -1032,7 +1039,7 @@ func (s *Service) dispatch(ctx context.Context, id string) {
 		}
 		s.mu.Unlock()
 		saveErr := s.store.Update(ctx, func(tx *persistence.Tx) error {
-			if err := activeFlow(ctx, tx, f); err != nil {
+			if err := s.activeFlow(ctx, tx, f); err != nil {
 				return err
 			}
 			if err := tx.SaveMaintenance(ctx, flowKind, id, state, next); err != nil {

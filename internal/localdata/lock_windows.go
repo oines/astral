@@ -1,4 +1,4 @@
-package platform
+package localdata
 
 import (
 	"os"

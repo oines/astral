@@ -197,37 +197,136 @@ type ConnectionView struct {
 	Capabilities channels.Capabilities `json:"capabilities"`
 }
 
+// New installs the complete standalone product, including account and deployment routes.
 func New(config Config) *API {
-	if config.ACP == nil && config.Harness != nil {
-		config.ACP = acp.New(config.Harness)
+	a := NewWorkspace(config)
+	a.RegisterBots(true, true, true, true)
+	a.RegisterModels()
+	a.RegisterModelUsage()
+	a.RegisterSearch()
+	a.RegisterChannels()
+	a.RegisterACP()
+	a.RegisterBotAPI()
+	a.RegisterSessions()
+	a.RegisterBotTokens()
+	a.RegisterACPTokens()
+	if a.hasComputers() {
+		a.RegisterComputerSelection()
+		a.RegisterFiles()
+		a.RegisterAttachments()
+		route[ReferenceAttachmentInput, UploadedAttachment](a, "POST", "/sessions/{id}/attachments/reference", "referenceAttachment", "Files", a.referenceAttachment)
 	}
+	a.RegisterDiagnostics()
+	a.RegisterSchedules()
+	a.RegisterWakeEndpoints()
+	a.RegisterOverview(true, true)
+	a.RegisterPreferences()
+	a.RegisterComputers()
+	a.RegisterComputerEnrollment()
+	a.RegisterComputerManagement()
+	a.deploymentRoutes()
+	a.authRoutes()
+	a.handler = a.authenticate(a.mux)
+	return a
+}
+
+// NewWorkspace starts with no routes. The caller installs the selected groups
+// before serving requests and wraps the owner mux with its own authorization.
+func NewWorkspace(config Config) *API {
 	a := &API{Config: config, Contract: httpcontract.New(), mux: http.NewServeMux(), botMux: http.NewServeMux()}
 	if config.Harness != nil {
 		a.botTokens = botaccess.New(config.Harness.Store)
 		rand.Read(a.botCursorKey[:])
 	}
-	a.resources()
-	a.acpRoutes()
-	a.botTokenRoutes()
-	a.botResourceRoutes()
-	a.sessionRoutes()
-	a.scheduleRoutes()
-	a.wakeRoutes()
-	a.attemptRoutes()
-	a.modelUsageRoutes()
-	a.systemRoutes()
-	a.storageRoutes()
-	a.storageConversationRoutes()
-	a.networkRoutes()
-	a.updateRoutes()
-	a.streamRoutes()
-	a.fileRoutes()
-	a.authRoutes()
-	a.handler = a.authenticate(a.mux)
-	a.botMux.HandleFunc("GET "+BotAPIPrefix+"/openapi.json", a.botOpenAPI)
-	a.botHandler = a.authenticateBot(a.botMux)
+
+	a.handler = a.mux
+	a.botHandler = http.NotFoundHandler()
 	return a
 }
+
+// NewEmbedded uses the same route definitions. Disabled Bot protocols do
+// not register a second copy of each shared handler.
+func NewEmbedded(config Config, botAPI bool) *API {
+	a := NewWorkspace(config)
+	a.Contract = httpcontract.Deferred()
+	if !botAPI {
+		a.botMux = nil
+	}
+	return a
+}
+
+func (a *API) ensureACP() {
+	if a.Config.ACP == nil && a.Config.Harness != nil {
+		a.Config.ACP = acp.New(a.Config.Harness)
+	}
+}
+
+func (a *API) RegisterBotAPI() {
+	a.botResourceRoutes()
+	a.botMux.HandleFunc("GET "+BotAPIPrefix+"/openapi.json", a.botOpenAPI)
+	a.botHandler = a.authenticateBot(a.botMux)
+}
+
+func (a *API) RegisterSessions() {
+	a.sessionRoutes()
+	a.streamRoutes()
+}
+
+func (a *API) RegisterComputerSelection() {
+	h := a.Config.Harness
+	sessionRoute[SelectComputer, httpcontract.OK](a, "POST", "/sessions/{id}/computer", "selectComputer", "Sessions", func(r *http.Request, input SelectComputer) (httpcontract.OK, error) {
+		return httpcontract.OK{OK: true}, h.SelectComputer(r.Context(), r.PathValue("id"), input.ComputerID, input.CWD)
+	})
+}
+
+func (a *API) SetOwnerAuthorization(authorize func(*http.Request) context.Context) {
+	a.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var lifetime context.Context
+		if authorize != nil {
+			lifetime = authorize(r)
+		}
+		if lifetime == nil {
+			httpcontract.JSON(w, 401, httpcontract.Error{Code: "unauthorized", Message: "Workspace authorization required."})
+			return
+		}
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		stop := context.AfterFunc(lifetime, cancel)
+		defer stop()
+		if lifetime.Err() != nil {
+			httpcontract.JSON(w, 401, httpcontract.Error{Code: "unauthorized", Message: "Workspace authorization expired."})
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		serveAuthorized(w, r.WithContext(ctx), a.mux)
+	})
+}
+
+// Cancellation alone cannot unblock a socket read of an incomplete body or a
+// stalled download. Wait for any deadline update before the writer is reused.
+func serveAuthorized(w http.ResponseWriter, r *http.Request, next http.Handler) {
+	controller := http.NewResponseController(w)
+	hasBody := r.Body != nil && r.Body != http.NoBody
+	done := make(chan struct{})
+	stop := context.AfterFunc(r.Context(), func() {
+		defer close(done)
+		if hasBody {
+			_ = controller.SetReadDeadline(time.Now())
+		}
+		// Give a responsive SSE stream time to finish its final chunk.
+		_ = controller.SetWriteDeadline(time.Now().Add(time.Second))
+	})
+	defer func() {
+		if !stop() {
+			<-done
+		}
+	}()
+	next.ServeHTTP(w, r)
+}
+
+func (a *API) hasComputers() bool { return a.Config.Harness == nil || a.Config.Harness.Hub != nil }
+
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/acp" {
 		a.ACPHandler().ServeHTTP(w, r)
@@ -289,6 +388,9 @@ func (a *API) preferences(ctx context.Context) (Preferences, error) {
 	return p, err
 }
 func (a *API) computers(ctx context.Context) ([]domain.OwnerComputerStatus, error) {
+	if !a.hasComputers() {
+		return []domain.OwnerComputerStatus{}, nil
+	}
 	records, err := readAll[domain.Computer](ctx, a.Config.Harness.Store, "computers")
 	if err != nil {
 		return nil, err
@@ -299,7 +401,8 @@ func (a *API) computers(ctx context.Context) ([]domain.OwnerComputerStatus, erro
 	}
 	return result, nil
 }
-func (a *API) systemRoutes() {
+
+func (a *API) RegisterOverview(includeSchedules, includeComputers bool) {
 	h := a.Config.Harness
 	route[httpcontract.Empty, Bootstrap](a, "GET", "/bootstrap", "bootstrap", "System", func(r *http.Request, _ httpcontract.Empty) (Bootstrap, error) {
 		v := Bootstrap{Version: a.Config.Version, PublicURL: a.publicURL()}
@@ -329,31 +432,45 @@ func (a *API) systemRoutes() {
 		if v.Agents, err = readAll[domain.Agent](r.Context(), h.Store, "agents"); err != nil {
 			return v, err
 		}
-		if v.Sessions, err = readAll[domain.Session](r.Context(), h.Store, "sessions"); err != nil {
-			return v, err
+		compact := r.URL.Query().Get("compact") == "true"
+		v.Sessions = []domain.Session{}
+		if !compact {
+			if v.Sessions, err = readAll[domain.Session](r.Context(), h.Store, "sessions"); err != nil {
+				return v, err
+			}
+			visibleSessions := v.Sessions[:0]
+			for _, session := range v.Sessions {
+				if session.Deletion == nil {
+					visibleSessions = append(visibleSessions, session)
+				}
+			}
+			v.Sessions = visibleSessions
 		}
-		visibleSessions := v.Sessions[:0]
-		for _, session := range v.Sessions {
-			if session.Deletion == nil {
-				visibleSessions = append(visibleSessions, session)
+		v.Schedules = []domain.Schedule{}
+		if includeSchedules && h.Schedules != nil {
+			if v.Schedules, err = h.Schedules.List(r.Context(), ""); err != nil {
+				return v, err
 			}
 		}
-		v.Sessions = visibleSessions
-		if v.Schedules, err = h.Schedules.List(r.Context(), ""); err != nil {
-			return v, err
-		}
-		if v.Computers, err = a.computers(r.Context()); err != nil {
-			return v, err
+		v.Computers = []domain.OwnerComputerStatus{}
+		if includeComputers && !compact {
+			if v.Computers, err = a.computers(r.Context()); err != nil {
+				return v, err
+			}
 		}
 		v.Models, err = h.Models.ListProfiles(r.Context())
 		if err != nil {
 			return v, err
 		}
 		return v, err
+	}, httpcontract.Parameter{Name: "compact", Type: "boolean", Description: "Return empty session and computer directories when the client loads them separately."})
+	route[httpcontract.Empty, Usage](a, "GET", "/resources/{kind}/{id}/usage", "resourceUsage", "System", func(r *http.Request, _ httpcontract.Empty) (Usage, error) {
+		return a.usage(r.Context(), r.PathValue("kind"), r.PathValue("id"))
 	})
-	route[harness.OnboardingInput, domain.Agent](a, "POST", "/onboarding/complete", "completeOnboarding", "System", func(r *http.Request, input harness.OnboardingInput) (domain.Agent, error) {
-		return h.CompleteOnboarding(r.Context(), input)
-	})
+}
+
+func (a *API) RegisterPreferences() {
+	h := a.Config.Harness
 	route[httpcontract.Empty, Preferences](a, "GET", "/preferences", "getPreferences", "System", func(r *http.Request, _ httpcontract.Empty) (Preferences, error) { return a.preferences(r.Context()) })
 	route[Preferences, Preferences](a, "PUT", "/preferences", "savePreferences", "System", func(r *http.Request, p Preferences) (Preferences, error) {
 		if p.Theme != "system" && p.Theme != "light" && p.Theme != "dark" {
@@ -372,26 +489,14 @@ func (a *API) systemRoutes() {
 		err := h.Store.Save(r.Context(), "preferences", &p.Meta, &p)
 		return p, err
 	})
-	route[httpcontract.Empty, StorageInfo](a, "GET", "/storage", "storageInfo", "System", func(r *http.Request, _ httpcontract.Empty) (StorageInfo, error) {
-		value := StorageInfo{Directory: a.Config.DataDirectory, FileStorage: "Work files and original attachments stay on their source Computers.", MediaStorage: "Core rollout retains the actual model image payload independently of original attachments."}
-		for _, name := range []string{"astral.db", "astral.db-wal", "astral.db-shm"} {
-			if info, err := os.Stat(filepath.Join(a.Config.DataDirectory, name)); err == nil {
-				value.DatabaseBytes += info.Size()
-			}
-		}
-		for _, name := range []string{"core.db", "core.db-wal", "core.db-shm"} {
-			if info, err := os.Stat(filepath.Join(a.Config.DataDirectory, name)); err == nil {
-				value.RolloutBytes += info.Size()
-			}
-		}
-		return value, nil
-	})
-	route[httpcontract.Empty, Usage](a, "GET", "/resources/{kind}/{id}/usage", "resourceUsage", "System", func(r *http.Request, _ httpcontract.Empty) (Usage, error) {
-		return a.usage(r.Context(), r.PathValue("kind"), r.PathValue("id"))
-	})
-	route[httpcontract.Empty, []domain.OwnerComputerStatus](a, "GET", "/computers", "listComputers", "Computers", func(r *http.Request, _ httpcontract.Empty) ([]domain.OwnerComputerStatus, error) {
-		return a.computers(r.Context())
-	})
+}
+
+func (a *API) RegisterComputers() {
+	directoryRoute(a, "/computers", "listComputers", "Computers", func() uint64 { return a.Config.Harness.Hub.StatusRevision() }, a.computers, "computers")
+}
+
+func (a *API) RegisterComputerManagement() {
+	h := a.Config.Harness
 	a.registerComputerMaintenance()
 	route[ComputerUpdate, domain.OwnerComputerStatus](a, "PATCH", "/computers/{id}", "updateComputer", "Computers", func(r *http.Request, input ComputerUpdate) (domain.OwnerComputerStatus, error) {
 		c, err := h.Hub.UpdateComputer(r.Context(), r.PathValue("id"), input.Revision, input.Name, input.ComputerAPIDisabled)
@@ -406,6 +511,10 @@ func (a *API) systemRoutes() {
 	route[httpcontract.Empty, httpcontract.OK](a, "DELETE", "/computers/{id}", "deleteComputer", "Computers", func(r *http.Request, _ httpcontract.Empty) (httpcontract.OK, error) {
 		return httpcontract.OK{OK: true}, h.DeleteComputer(r.Context(), r.PathValue("id"), revision(r))
 	}, httpcontract.Parameter{Name: "revision", Type: "integer", Required: true})
+}
+
+func (a *API) RegisterComputerEnrollment() {
+	h := a.Config.Harness
 	route[EnrollmentInput, computers.EnrollmentResult](a, "POST", "/computers/enrollments", "enrollComputer", "Computers", func(r *http.Request, input EnrollmentInput) (computers.EnrollmentResult, error) {
 		server := input.ServerURL
 		if server == "" {
@@ -446,18 +555,39 @@ func (a *API) systemRoutes() {
 		disabled := input.ComputerAPIDisabled == nil || *input.ComputerAPIDisabled
 		return h.Hub.Enroll(r.Context(), server, computers.EnrollmentOptions{Container: input.Container, ComputerAPIDisabled: disabled})
 	})
-	route[ShortCommandInput, ShortCommand](a, "POST", "/computers/enrollments/{id}/short-command", "createEnrollmentShortCommand", "Computers", a.createEnrollmentShortCommand)
 	route[httpcontract.Empty, EnrollmentStatus](a, "GET", "/computers/enrollments/{id}", "getEnrollment", "Computers", func(r *http.Request, _ httpcontract.Empty) (EnrollmentStatus, error) {
-		var e domain.Enrollment
-		if err := h.Store.Get(r.Context(), "enrollments", r.PathValue("id"), &e); err != nil {
+		e, err := h.Hub.EnrollmentStatus(r.Context(), r.PathValue("id"))
+		if err != nil {
 			return EnrollmentStatus{}, err
-		}
-		e.TokenHash, e.CredentialID = "", ""
-		if e.State == "waiting" && !time.Now().Before(e.ExpiresAt) {
-			e.State = "expired"
 		}
 		return EnrollmentStatus{Enrollment: e, ShortCommandState: a.shortCommands.state(e.ID)}, nil
 	})
+}
+
+func (a *API) deploymentRoutes() {
+	h := a.Config.Harness
+	a.storageRoutes()
+	a.storageConversationRoutes()
+	a.networkRoutes()
+	a.updateRoutes()
+	route[harness.OnboardingInput, domain.Agent](a, "POST", "/onboarding/complete", "completeOnboarding", "System", func(r *http.Request, input harness.OnboardingInput) (domain.Agent, error) {
+		return h.CompleteOnboarding(r.Context(), input)
+	})
+	route[httpcontract.Empty, StorageInfo](a, "GET", "/storage", "storageInfo", "System", func(r *http.Request, _ httpcontract.Empty) (StorageInfo, error) {
+		value := StorageInfo{Directory: a.Config.DataDirectory, FileStorage: "Work files and original attachments stay on their source Computers.", MediaStorage: "Core rollout retains the actual model image payload independently of original attachments."}
+		for _, name := range []string{"astral.db", "astral.db-wal", "astral.db-shm"} {
+			if info, err := os.Stat(filepath.Join(a.Config.DataDirectory, name)); err == nil {
+				value.DatabaseBytes += info.Size()
+			}
+		}
+		for _, name := range []string{"core.db", "core.db-wal", "core.db-shm"} {
+			if info, err := os.Stat(filepath.Join(a.Config.DataDirectory, name)); err == nil {
+				value.RolloutBytes += info.Size()
+			}
+		}
+		return value, nil
+	})
+	route[ShortCommandInput, ShortCommand](a, "POST", "/computers/enrollments/{id}/short-command", "createEnrollmentShortCommand", "Computers", a.createEnrollmentShortCommand)
 	route[httpcontract.Empty, domain.OwnerComputerStatus](a, "POST", "/computers/local", "useLocalComputer", "Computers", func(r *http.Request, _ httpcontract.Empty) (domain.OwnerComputerStatus, error) {
 		if a.Config.UseLocal == nil {
 			return domain.OwnerComputerStatus{}, domain.Offline("this Server cannot manage a local Daemon")
@@ -543,22 +673,42 @@ func (a *API) usage(ctx context.Context, kind, id string) (Usage, error) {
 	}
 	return value, nil
 }
-func (a *API) resources() {
-	h, c := a.Config.Harness, a.Config.Channels
-	route[httpcontract.Empty, []domain.Agent](a, "GET", "/agents", "listAgents", "Agents", func(r *http.Request, _ httpcontract.Empty) ([]domain.Agent, error) {
-		return readAll[domain.Agent](r.Context(), h.Store, "agents")
-	})
-	route[domain.Agent, domain.Agent](a, "POST", "/agents", "saveAgent", "Agents", func(r *http.Request, input domain.Agent) (domain.Agent, error) {
-		err := h.SaveAgent(r.Context(), &input)
-		return input, err
-	})
-	route[httpcontract.Empty, AppliedModelPriority](a, "POST", "/agents/{id}/apply-model-priority", "applyAgentModelPriority", "Agents", func(r *http.Request, _ httpcontract.Empty) (AppliedModelPriority, error) {
-		updated, err := h.ApplyAgentModelPriority(r.Context(), r.PathValue("id"))
-		return AppliedModelPriority{Updated: updated}, err
-	})
-	route[httpcontract.Empty, httpcontract.OK](a, "DELETE", "/agents/{id}", "deleteAgent", "Agents", func(r *http.Request, _ httpcontract.Empty) (httpcontract.OK, error) {
-		return httpcontract.OK{OK: true}, h.DeleteAgent(r.Context(), r.PathValue("id"), revision(r))
-	}, httpcontract.Parameter{Name: "revision", Type: "integer", Required: true})
+
+func (a *API) RegisterBots(list, create, update, remove bool) {
+	h := a.Config.Harness
+	if list {
+		route[httpcontract.Empty, []domain.Agent](a, "GET", "/agents", "listAgents", "Agents", func(r *http.Request, _ httpcontract.Empty) ([]domain.Agent, error) {
+			return readAll[domain.Agent](r.Context(), h.Store, "agents")
+		})
+	}
+	if create || update {
+		route[domain.Agent, domain.Agent](a, "POST", "/agents", "saveAgent", "Agents", func(r *http.Request, input domain.Agent) (domain.Agent, error) {
+			save := h.SaveAgent
+			if !create {
+				save = h.UpdateAgent
+			} else if !update {
+				save = h.CreateAgent
+			}
+			err := save(r.Context(), &input)
+			return input, err
+		})
+	}
+	if update {
+		route[httpcontract.Empty, AppliedModelPriority](a, "POST", "/agents/{id}/apply-model-priority", "applyAgentModelPriority", "Agents", func(r *http.Request, _ httpcontract.Empty) (AppliedModelPriority, error) {
+			updated, err := h.ApplyAgentModelPriority(r.Context(), r.PathValue("id"))
+			return AppliedModelPriority{Updated: updated}, err
+		})
+	}
+	if remove {
+		route[httpcontract.Empty, httpcontract.OK](a, "DELETE", "/agents/{id}", "deleteAgent", "Agents", func(r *http.Request, _ httpcontract.Empty) (httpcontract.OK, error) {
+			return httpcontract.OK{OK: true}, h.DeleteAgent(r.Context(), r.PathValue("id"), revision(r))
+		}, httpcontract.Parameter{Name: "revision", Type: "integer", Required: true})
+	}
+}
+
+func (a *API) RegisterModels() {
+	h := a.Config.Harness
+
 	route[httpcontract.Empty, []domain.Provider](a, "GET", "/providers", "listProviders", "Models", func(r *http.Request, _ httpcontract.Empty) ([]domain.Provider, error) {
 		return readAll[domain.Provider](r.Context(), h.Store, "providers")
 	})
@@ -608,6 +758,16 @@ func (a *API) resources() {
 		defer cancel()
 		return h.Models.Verify(ctx, r.PathValue("id"))
 	})
+	route[httpcontract.Empty, httpcontract.OK](a, "DELETE", "/providers/{id}", "deleteProvider", "Models", func(r *http.Request, _ httpcontract.Empty) (httpcontract.OK, error) {
+		return httpcontract.OK{OK: true}, h.Models.DeleteProvider(r.Context(), r.PathValue("id"), revision(r))
+	}, httpcontract.Parameter{Name: "revision", Type: "integer", Required: true})
+	route[httpcontract.Empty, httpcontract.OK](a, "DELETE", "/models/{id}", "deleteModel", "Models", func(r *http.Request, _ httpcontract.Empty) (httpcontract.OK, error) {
+		return httpcontract.OK{OK: true}, h.Models.DeleteProfile(r.Context(), r.PathValue("id"), revision(r))
+	}, httpcontract.Parameter{Name: "revision", Type: "integer", Required: true})
+}
+
+func (a *API) RegisterSearch() {
+	h := a.Config.Harness
 	route[httpcontract.Empty, []search.Adapter](a, "GET", "/search-adapters", "listSearchAdapters", "Search", func(_ *http.Request, _ httpcontract.Empty) ([]search.Adapter, error) {
 		return search.Adapters(), nil
 	})
@@ -630,6 +790,13 @@ func (a *API) resources() {
 	route[SearchQuery, search.Response](a, "POST", "/search-providers/{id}/test", "testSearchProvider", "Search", func(r *http.Request, input SearchQuery) (search.Response, error) {
 		return h.Search.Query(r.Context(), r.PathValue("id"), input)
 	})
+	route[httpcontract.Empty, httpcontract.OK](a, "DELETE", "/search-providers/{id}", "deleteSearchProvider", "Resources", func(r *http.Request, _ httpcontract.Empty) (httpcontract.OK, error) {
+		return httpcontract.OK{OK: true}, h.DeleteSearchProvider(r.Context(), r.PathValue("id"), revision(r))
+	}, httpcontract.Parameter{Name: "revision", Type: "integer", Required: true})
+}
+
+func (a *API) RegisterChannels() {
+	h, c := a.Config.Harness, a.Config.Channels
 	route[channels.WeixinLoginInput, channels.WeixinLoginView](a, "POST", "/agents/{id}/weixin/login", "startWeixinLogin", "Channels", func(r *http.Request, input channels.WeixinLoginInput) (channels.WeixinLoginView, error) {
 		return c.StartWeixinLogin(r.Context(), r.PathValue("id"), input)
 	})
@@ -709,23 +876,12 @@ func (a *API) resources() {
 		}
 		return result, nil
 	}, httpcontract.Parameter{Name: "session_id"})
-	route[httpcontract.Empty, httpcontract.OK](a, "DELETE", "/providers/{id}", "deleteProvider", "Models", func(r *http.Request, _ httpcontract.Empty) (httpcontract.OK, error) {
-		return httpcontract.OK{OK: true}, h.Models.DeleteProvider(r.Context(), r.PathValue("id"), revision(r))
-	}, httpcontract.Parameter{Name: "revision", Type: "integer", Required: true})
-	route[httpcontract.Empty, httpcontract.OK](a, "DELETE", "/models/{id}", "deleteModel", "Models", func(r *http.Request, _ httpcontract.Empty) (httpcontract.OK, error) {
-		return httpcontract.OK{OK: true}, h.Models.DeleteProfile(r.Context(), r.PathValue("id"), revision(r))
-	}, httpcontract.Parameter{Name: "revision", Type: "integer", Required: true})
-	route[httpcontract.Empty, httpcontract.OK](a, "DELETE", "/search-providers/{id}", "deleteSearchProvider", "Resources", func(r *http.Request, _ httpcontract.Empty) (httpcontract.OK, error) {
-		return httpcontract.OK{OK: true}, h.DeleteSearchProvider(r.Context(), r.PathValue("id"), revision(r))
-	}, httpcontract.Parameter{Name: "revision", Type: "integer", Required: true})
 }
 func (a *API) sessionRoutes() {
 	h := a.Config.Harness
-	sharedBotRoute[httpcontract.Empty, []harness.SessionSummary](a, "GET", "/sessions", "listSessions", "Sessions", func(r *http.Request, _ httpcontract.Empty) ([]harness.SessionSummary, error) {
-		if bot := botID(r); bot != "" {
-			return h.BotSummaries(r.Context(), bot, "")
-		}
-		return h.Summaries(r.Context())
+	directoryRoute(a, "/sessions", "listSessions", "Sessions", func() uint64 { return h.DirectoryRevision() }, func(ctx context.Context) ([]harness.SessionSummary, error) { return h.Summaries(ctx) }, "sessions", "agents", "models", "providers", "im_inbox_pause", "bindings")
+	botRoute[httpcontract.Empty, []harness.SessionSummary](a, "GET", "/sessions", "listSessions", "Sessions", func(r *http.Request, _ httpcontract.Empty) ([]harness.SessionSummary, error) {
+		return h.BotSummaries(r.Context(), botID(r), "")
 	})
 	create := func(r *http.Request, agentID, title string) (harness.View, error) {
 		record, err := h.CreateSession(r.Context(), agentID, title)
@@ -770,9 +926,6 @@ func (a *API) sessionRoutes() {
 	})
 	sessionRoute[Compact, httpcontract.OK](a, "POST", "/sessions/{id}/compact", "compactSession", "Sessions", func(r *http.Request, input Compact) (httpcontract.OK, error) {
 		return httpcontract.OK{OK: true}, h.Compact(r.Context(), r.PathValue("id"), input.Instructions)
-	})
-	sessionRoute[SelectComputer, httpcontract.OK](a, "POST", "/sessions/{id}/computer", "selectComputer", "Sessions", func(r *http.Request, input SelectComputer) (httpcontract.OK, error) {
-		return httpcontract.OK{OK: true}, h.SelectComputer(r.Context(), r.PathValue("id"), input.ComputerID, input.CWD)
 	})
 	sessionRoute[SelectModel, httpcontract.OK](a, "POST", "/sessions/{id}/model", "selectModel", "Sessions", func(r *http.Request, input SelectModel) (httpcontract.OK, error) {
 		return httpcontract.OK{OK: true}, h.SelectModel(r.Context(), r.PathValue("id"), input.ProfileID, input.Reasoning)
@@ -843,21 +996,6 @@ func (a *API) sessionRoutes() {
 		return ContextStats{EstimatedInput: view.EstimatedInput, ContextWindow: spec.ContextWindow, MaxInputTokens: spec.MaxInputTokens, OutputReservation: view.Request.MaxOutputTokens, HeadID: view.HeadID}, nil
 
 	})
-	sessionRoute[httpcontract.Empty, gateway.HistoryPage](a, "GET", "/sessions/{id}/history", "sessionHistory", "Sessions", func(r *http.Request, _ httpcontract.Empty) (gateway.HistoryPage, error) {
-		view := historyView(r, "history")
-		cursor, err := a.historyCursor(r, view)
-		if err != nil {
-			return gateway.HistoryPage{}, err
-		}
-		page, err := gateway.History(r.Context(), h, r.PathValue("id"), cursor, limit(r, 50), r.URL.Query().Get("trace") == "true", false)
-		page.NextCursor = a.historyNextCursor(r, view, page.NextCursor)
-		return page, err
-	}, httpcontract.Parameter{Name: "cursor"}, httpcontract.Parameter{Name: "limit", Type: "integer"}, httpcontract.Parameter{Name: "trace", Type: "boolean"})
-	sessionRoute[httpcontract.Empty, core.Entry](a, "GET", "/sessions/{id}/entries/{entry}", "sessionEntry", "Sessions", func(r *http.Request, _ httpcontract.Empty) (core.Entry, error) {
-		entry, err := a.readSessionEntry(r, r.PathValue("entry"))
-		gateway.RemoveImageData(&entry)
-		return entry, err
-	})
 	botSessionRoute[httpcontract.Empty, []harness.SessionSummary](a, "GET", "/sessions/{id}/subagents", "listSubagents", "Sessions", func(r *http.Request, _ httpcontract.Empty) ([]harness.SessionSummary, error) {
 		return h.BotSummaries(r.Context(), botID(r), r.PathValue("id"))
 	})
@@ -910,4 +1048,24 @@ func Contract() *httpcontract.Contract {
 	a := New(Config{})
 	a.Contract.Merge(gateway.New(nil, nil).Contract)
 	return a.Contract
+}
+
+// Raw entries include injected context that the chat projection omits.
+func (a *API) registerRawHistory() {
+	h := a.Config.Harness
+	sessionRoute[httpcontract.Empty, gateway.HistoryPage](a, "GET", "/sessions/{id}/history", "sessionHistory", "Sessions", func(r *http.Request, _ httpcontract.Empty) (gateway.HistoryPage, error) {
+		view := historyView(r, "history")
+		cursor, err := a.historyCursor(r, view)
+		if err != nil {
+			return gateway.HistoryPage{}, err
+		}
+		page, err := gateway.History(r.Context(), h, r.PathValue("id"), cursor, limit(r, 50), r.URL.Query().Get("trace") == "true", false)
+		page.NextCursor = a.historyNextCursor(r, view, page.NextCursor)
+		return page, err
+	}, httpcontract.Parameter{Name: "cursor"}, httpcontract.Parameter{Name: "limit", Type: "integer"}, httpcontract.Parameter{Name: "trace", Type: "boolean"})
+	sessionRoute[httpcontract.Empty, core.Entry](a, "GET", "/sessions/{id}/entries/{entry}", "sessionEntry", "Sessions", func(r *http.Request, _ httpcontract.Empty) (core.Entry, error) {
+		entry, err := a.readSessionEntry(r, r.PathValue("entry"))
+		gateway.RemoveImageData(&entry)
+		return entry, err
+	})
 }

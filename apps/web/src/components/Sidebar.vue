@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useAstralHost } from '../host'
+import { useAstralNavigation } from '../navigation'
 import { computed, nextTick, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -13,6 +15,8 @@ import SessionAutomations from './SessionAutomations.vue'
 import { useSessionTitles } from '../composables/useSessionTitles'
 import { indexSessionAutomations, sidebarGroups, visibleSidebarSessions } from '../lib/sidebar-groups'
 import { activeSessionTreeIDs } from '../lib/session-tree-activity'
+const { features, settings } = useAstralHost()
+const nav = useAstralNavigation()
 const app = useAppStore()
 const { titles, typing } = useSessionTitles(() => app.data ? app.sessions : undefined)
 const route = useRoute()
@@ -39,7 +43,7 @@ function selectAgent(id: string) {
   if (id === app.activeAgentID) return
   app.activeAgentID = id
   search.value = ''
-  void router.push(route.path === '/schedules' ? '/schedules' : '/')
+  void router.push(route.path === nav.schedules ? nav.schedules : nav.home)
 }
 function beginRename(session: Session) {
   renameTarget.value = session
@@ -111,11 +115,17 @@ async function presentation(session: Session, patch: { title?: string; pinned?: 
             </MenuItemIndicator>
           </MenuRadioItem>
         </MenuRadioGroup>
-        <hr class="separator sidebar-agent-separator">
-        <MenuItem as-child>
+        <hr
+          v-if="settings.includes('agents')"
+          class="separator sidebar-agent-separator"
+        >
+        <MenuItem
+          v-if="settings.includes('agents')"
+          as-child
+        >
           <RouterLink
             class="menu-item"
-            :to="{ path: '/settings/agents', query: { agent: app.activeAgentID } }"
+            :to="{ path: nav.settings('agents'), query: { agent: app.activeAgentID } }"
             @click="manageBot"
           >
             <Settings2 aria-hidden="true" />{{ t('manageBot') }}
@@ -124,17 +134,18 @@ async function presentation(session: Session, patch: { title?: string; pinned?: 
       </Menu>
     </div>
     <RouterLink
-      to="/"
+      :to="nav.home"
       class="button button-ghost new-session"
       @click="navigate"
     >
       <Plus />{{ t('newSession') }}<kbd>⌘ N</kbd>
     </RouterLink>
     <RouterLink
-      to="/schedules"
+      v-if="features.schedules || features.wakeEndpoints"
+      :to="nav.schedules"
       class="button button-ghost new-session"
-      :class="{ selected: route.path === '/schedules' }"
-      :aria-current="route.path === '/schedules' ? 'page' : undefined"
+      :class="{ selected: route.path === nav.schedules }"
+      :aria-current="route.path === nav.schedules ? 'page' : undefined"
       @click="navigate"
     >
       <Clock3 />{{ t('schedules') }}
@@ -162,7 +173,7 @@ async function presentation(session: Session, patch: { title?: string; pinned?: 
           :style="automations.has(s.id) ? { '--session-automation-width': automations.get(s.id)!.timed.length && automations.get(s.id)!.events.length ? '44px' : '24px' } : undefined"
         >
           <RouterLink
-            :to="`/sessions/${s.id}`"
+            :to="nav.session(s.id)"
             class="session-link"
             :class="{ selected: route.params.id === s.id }"
             :title="`${s.title} · ${agentName(s.agent_id)}`"
@@ -221,7 +232,8 @@ async function presentation(session: Session, patch: { title?: string; pinned?: 
       {{ actionError }}
     </p>
     <RouterLink
-      to="/settings/general"
+      v-if="settings[0]"
+      :to="nav.settings(settings[0])"
       class="sidebar-settings"
     >
       <Settings2 />{{ t('settings') }}<span class="version">v{{ app.data?.version }}</span>

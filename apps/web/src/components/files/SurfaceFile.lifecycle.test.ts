@@ -14,7 +14,7 @@ const fixture = vi.hoisted(() => ({
   resources: [] as Array<{ fileID: string; released: boolean }>,
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('../../composables/useFileService', () => ({ resolveFile: fixture.resolveFile }))
+vi.mock('../../composables/useFileService', () => ({ useFileService: () => ({ resolveFile: fixture.resolveFile }) }))
 vi.mock('@astral/ui', async () => {
   const { computed, defineComponent, h } = await import('vue')
   return {

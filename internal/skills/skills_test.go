@@ -138,7 +138,7 @@ func exportFixture(data []byte, base int64) func() ([]byte, int64, error) {
 func TestSharedSkillCurrentPublicationSurvivesRestartAndDeletion(t *testing.T) {
 	ctx := context.Background()
 	store, binding := fixtureStore(t)
-	service, err := New(store)
+	service, err := New(store, store.Directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestSharedSkillCurrentPublicationSurvivesRestartAndDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	service, err = New(reopened)
+	service, err = New(reopened, reopened.Directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestSharedPublicationsAndDownloadsAreScopedToBot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	service, err := New(store)
+	service, err := New(store, store.Directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func TestPublishHonorsExistingComputerAPIAccess(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			ctx := context.Background()
 			store, binding := fixtureStore(t)
-			service, err := New(store)
+			service, err := New(store, store.Directory)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -397,7 +397,7 @@ func TestPublishHonorsExistingComputerAPIAccess(t *testing.T) {
 func TestEmbeddedBuiltinDownloadsAtManifestDigest(t *testing.T) {
 	ctx := context.Background()
 	store, binding := fixtureStore(t)
-	service, err := New(store)
+	service, err := New(store, store.Directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,7 +426,7 @@ func TestEmbeddedBuiltinDownloadsAtManifestDigest(t *testing.T) {
 func TestConcurrentPublishHonorsReceiptAndBase(t *testing.T) {
 	ctx := context.Background()
 	store, binding := fixtureStore(t)
-	service, err := New(store)
+	service, err := New(store, store.Directory)
 	if err != nil {
 		t.Fatal(err)
 	}

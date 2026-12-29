@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, Menu, MenuItem, useDelayedPending } from '@astral/ui'
@@ -11,6 +12,7 @@ import { useFileReveal } from '../../composables/useFileReveal'
 import { revealOverflowLabel } from '../../lib/overflow-label'
 import { errorText } from '../../lib/api'
 import { downloadComputerFile } from '../../lib/file-download'
+const connectionConfig = useAstralConnection()
 
 const props = withDefaults(defineProps<{ source: FileExplorerSource; sessionID: string; computerName?: string }>(), { computerName: '' })
 const emit = defineEmits<{ openFile: [file: ComputerFile] }>()
@@ -56,7 +58,7 @@ function restoreRow(element: Element) {
 }
 function download(entry: DirectoryEntry) {
   if (entry.is_dir) return
-  try { downloadComputerFile({ computer_id: props.source.computer_id, path: entry.path }, props.sessionID, entry.name) }
+  try { downloadComputerFile({ computer_id: props.source.computer_id, path: entry.path }, props.sessionID, entry.name, connectionConfig.resource) }
   catch (cause) { error.value = errorText(cause) }
 }
 function actions(event: MouseEvent | KeyboardEvent, entry: DirectoryEntry) {

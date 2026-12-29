@@ -5,10 +5,11 @@ import { Button, useDelayedPending } from '@astral/ui'
 import type { PreviewFile } from '../../lib/computer-file'
 import type { FileRef } from '../../lib/types'
 import type { SurfaceTab } from '../../stores/surface'
-import { resolveFile } from '../../composables/useFileService'
+import { useFileService } from '../../composables/useFileService'
 import { errorText } from '../../lib/api'
 import FilePreview from './FilePreview.vue'
 import { workspaceTabKeys } from './workspace-context'
+const { resolveFile } = useFileService()
 
 const props = defineProps<{ tab: Extract<SurfaceTab, { kind: 'file' }>; computerName: string }>()
 const emit = defineEmits<{ resolved: [key: string, file: FileRef, sessionID: string] }>()

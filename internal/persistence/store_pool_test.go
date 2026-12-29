@@ -29,6 +29,25 @@ func TestStoreReadPoolSeesCommittedStateWhileWriterIsActive(t *testing.T) {
 	if _, err := reader.ExecContext(ctx, "CREATE TABLE read_pool_must_not_write (id TEXT)"); err == nil {
 		t.Fatal("read pool accepted a schema write")
 	}
+	checkSnapshot(t, s)
+	if s.readDB.Stats().OpenConnections < 2 {
+		t.Fatal("concurrent read did not use a second read connection")
+	}
+}
+
+func TestPostgresReadSnapshot(t *testing.T) {
+	pool := postgresPool(t)
+	s, err := OpenPostgres(t.Context(), pool, postgresNamespace(t, pool), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	checkSnapshot(t, s)
+}
+
+func checkSnapshot(t *testing.T, s *Store) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	const id = "bot"
 	base := domain.Agent{Meta: domain.Meta{ID: id}, Name: "committed"}
 	if err := s.Save(ctx, "agents", &base.Meta, &base); err != nil {
@@ -71,14 +90,10 @@ func TestStoreReadPoolSeesCommittedStateWhileWriterIsActive(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 
-	// One read connection is reserved and the writer is holding an uncommitted
-	// update. Get must open a second read connection and see the committed state.
+	// A read outside the transaction must only see committed state.
 	var current domain.Agent
 	if err := s.Get(ctx, "agents", id, &current); err != nil || current.Name != base.Name || current.Revision != base.Revision {
 		t.Fatalf("concurrent read returned %+v, %v", current, err)
-	}
-	if s.readDB.Stats().OpenConnections < 2 {
-		t.Fatal("concurrent read did not use a second read connection")
 	}
 	if err := s.View(ctx, func(tx *ReadTx) error {
 		var initial, stillCurrent domain.Agent

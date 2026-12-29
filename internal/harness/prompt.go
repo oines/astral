@@ -17,25 +17,42 @@ import (
 // saved before the role-specific coordination instructions were split out.
 const legacyHostPromptHeading = "Use spawn_agent proactively for long-running work, independent investigations and work that can proceed in parallel."
 const sessionIdentityHeading = "Current Astral Session identity:"
-const hostPromptHeading = `Use the latest Host message headed "` + sessionIdentityHeading + `" for your role, session ID and API targets, even when the shared system prompt names the root session. Only the root may spawn subagents or call send_message. Use agent_control only for your own direct children.`
+const identityInstruction = `Use the latest Host message headed "` + sessionIdentityHeading + `" for your role, session ID and API targets, even when the shared system prompt names the root session.`
+const delegationHeading = identityInstruction + " Only the root may spawn subagents"
+const controlInstruction = ". Use agent_control only for your own direct children."
+const hostPromptHeading = delegationHeading + " or call send_message" + controlInstruction
 
-const commonSystemPrompt = hostPromptHeading + `
+const progressInstructions = `
 Subagent progress reports reach the parent without waking it. A natural run end or failure reactivates an idle parent. Check the report for the actual outcome.
-Use the latest "` + environmentSnapshotHeading + `" and subsequent updates. Each update replaces only the fields it names. Environment and <current_time> messages are informational. Use event timestamps and the configured timezone. <current_time> records the time of the Host update.
+`
+const coordinationInstructions = hostPromptHeading + progressInstructions
+
+const environmentInstructions = `Use the latest "` + environmentSnapshotHeading + `" and subsequent updates. Each update replaces only the fields it names. Environment and <current_time> messages are informational. Use event timestamps and the configured timezone. <current_time> records the time of the Host update.`
+const computerBasics = environmentInstructions + `
 File and shell tools use the selected Computer and session working directory. A shell cd or per-command workdir does not change that directory. Existing processes and file references stay on their original Computer. Sessions sharing an AgentHome share its files.
 In Web replies, link files with [name](astral-file://<computer_id>?path=<URL-encoded-path>) or embed images with ![description](astral-file://<computer_id>?path=<URL-encoded-path>).
-Follow discovery.agents_md.content for the current directory. After switching directories, use the new AGENTS.md. Read each relevant SKILL.md before use. If discovery is unavailable, files may still exist.
-When local_api is available, use exec_command on the selected Computer to GET local_api.capabilities_url. The directory covers history, chats, files and more. Scripts can also call mounted MCP tools through the mcp capability. Resolve paths against local_api.base_url.
+`
+const defaultDiscoveryInstructions = `Follow discovery.agents_md.content for the current directory. After switching directories, use the new AGENTS.md. Read each relevant SKILL.md before use. If discovery is unavailable, files may still exist.
+`
+const computerAPIInstructions = `When local_api is available, use exec_command on the selected Computer to GET local_api.capabilities_url. The directory covers history, chats, files and more. Scripts can also call mounted MCP tools through the mcp capability. Resolve paths against local_api.base_url.
 Every request, including discovery, needs an Authorization header with Bearer followed by a space and the current command's ASTRAL_API_TOKEN. Read it from the environment. Keep this command-scoped token out of URLs, logs, files and process arguments. It can be revoked even while the command is running.`
 
-const webSystemPrompt = commonSystemPrompt + `
-The root replies directly on Astral Web. Share reviewable drafts as file or image links while work continues. Keep versions separate for comparison.`
+const computerInstructions = computerBasics + defaultDiscoveryInstructions + computerAPIInstructions
+const selectedEnvironmentInstructions = `Use current_computer.instructions only for the currently selected Computer. An available Computer can be used directly. Follow any guidance provided in discovery.agents_md or discovery.guidance for the current directory. Read relevant discovered skills before use.
+`
+
+const commonSystemPrompt = coordinationInstructions + computerInstructions
+
+const webReplyInstructions = "\nThe root replies directly on Astral Web."
+const webFileInstructions = " Share reviewable drafts as file or image links while work continues. Keep versions separate for comparison."
+const webSystemPrompt = commonSystemPrompt + webReplyInstructions + webFileInstructions
 
 const imPromptHeading = "For a user-facing root Session bound to an IM chat,"
 
-const imSystemPrompt = commonSystemPrompt + "\n" + imPromptHeading + ` text you output directly is shown only on the web page; the user in the IM chat cannot see it. Use send_message to send replies to that chat. The system supplies the bound destination. Messages identify their source and author. IM observations are passive context; an IM trigger asks you to handle the referenced message. Finishing without send_message sends nothing to the IM chat.
+const imReplyInstructions = "\n" + imPromptHeading + ` text you output directly is shown only on the web page; the user in the IM chat cannot see it. Use send_message to send replies to that chat. The system supplies the bound destination. Messages identify their source and author. IM observations are passive context; an IM trigger asks you to handle the referenced message. Finishing without send_message sends nothing to the IM chat.
 Each IM observation's conversation-id identifies its historical source; the current binding does not change the source of earlier observations.
 ` + messages.ChatMetadataNotice + "\n" + messages.ReactionContextNotice
+const imSystemPrompt = commonSystemPrompt + imReplyInstructions
 
 const personaSeparator = "\n\n"
 const identityHeading = "Current Astral identity:\n"
@@ -115,12 +132,55 @@ func (r *runtime) currentSystemPrompt(ctx context.Context, hostPrompt string) (s
 		if connection.AgentID != r.agentID {
 			return "", domain.Forbidden("chat account belongs to another Bot")
 		}
-		hostPrompt = imSystemPrompt + personaSeparator + messages.ChatContext(connection, conversation)
+		hostPrompt = r.activeInstructions(true) + personaSeparator + messages.ChatContext(connection, conversation)
 	} else {
-		hostPrompt = webSystemPrompt
+		hostPrompt = r.activeInstructions(false)
 	}
 	hostPrompt += personaSeparator + identityHeading + string(encode(identity))
+	if resolve := r.application.Instructions; resolve != nil {
+		instructions, err := resolve(ctx)
+		if err != nil {
+			return "", err
+		}
+		if instructions != "" {
+			hostPrompt += personaSeparator + instructions
+		}
+	}
 	return composeSystemPrompt(hostPrompt, agent.Persona, agent.IntelligentUIEnabled), nil
+}
+
+// Keep the identity marker even for a child with no delegation tools.
+// Core's frozen prompt is also used to distinguish main calls from summaries.
+func (r *runtime) activeInstructions(im bool) string {
+	// Keep the full standalone variants as constants on the request path.
+	computer := r.usesComputers() && !r.application.OmitComputerInstructions
+	delegation := r.usesSubagents()
+	channels := r.service.options.Services.Channels
+	if computer && r.service.options.DescribeComputer == nil && delegation && channels {
+		if im {
+			return imSystemPrompt
+		}
+		return webSystemPrompt
+	}
+	coordination := identityInstruction + "\n"
+	if delegation {
+		coordination = coordinationInstructions
+		if !channels {
+			coordination = delegationHeading + controlInstruction + progressInstructions
+		}
+	}
+	environment, reply := environmentInstructions, webReplyInstructions
+	if computer {
+		environment = computerInstructions
+		if r.service.options.DescribeComputer != nil {
+			environment = computerBasics + selectedEnvironmentInstructions + computerAPIInstructions
+		}
+		reply = webReplyInstructions + webFileInstructions
+	}
+	if im {
+		reply = imReplyInstructions
+	}
+	return coordination + environment + reply
 }
 
 func (r *runtime) prefixSourceID() string {
@@ -134,7 +194,7 @@ func (r *runtime) prefixSourceID() string {
 // block therefore identifies the selected variant even after wording changes.
 // Later blocks, including a persona's examples, cannot select another chat.
 func hostPromptMetadata(prompt string) (string, bool) {
-	if !strings.HasPrefix(prompt, hostPromptHeading+"\n") && !strings.HasPrefix(prompt, legacyHostPromptHeading+"\n") {
+	if !strings.HasPrefix(prompt, identityInstruction) && !strings.HasPrefix(prompt, legacyHostPromptHeading+"\n") {
 		return "", false
 	}
 	_, tail, found := strings.Cut(prompt, personaSeparator)

@@ -24,18 +24,24 @@ type preparingHostTool struct {
 
 func (r *runtime) hostTools() []core.Tool {
 	var tools []core.Tool
-	for _, tool := range r.tools.Tools() {
-		wrapped := hostTool{Tool: tool, runtime: r}
-		if preparer, ok := tool.(core.ToolArgumentPreparer); ok {
-			tools = append(tools, preparingHostTool{wrapped, preparer})
-		} else {
-			tools = append(tools, wrapped)
+	if r.tools != nil {
+		for _, tool := range r.tools.Tools() {
+			wrapped := hostTool{Tool: tool, runtime: r}
+			if preparer, ok := tool.(core.ToolArgumentPreparer); ok {
+				tools = append(tools, preparingHostTool{wrapped, preparer})
+			} else {
+				tools = append(tools, wrapped)
+			}
 		}
 	}
-	tools = append(tools,
-		spawnAgentTool{runtime: r}, agentControlTool{runtime: r},
-		sendMessageTool{runtime: r},
-		core.ToolFunc{Spec: core.ToolDefinition{Name: "switch_computer", Version: "astral-1", Description: "Switch Computers or change the session working directory. Call alone. Existing processes and file references stay on their original Computer.", Exclusive: true,
+	if r.usesSubagents() {
+		tools = append(tools, spawnAgentTool{runtime: r}, agentControlTool{runtime: r})
+	}
+	if r.service.options.Services.Channels {
+		tools = append(tools, sendMessageTool{runtime: r})
+	}
+	if r.tools != nil {
+		tools = append(tools, core.ToolFunc{Spec: core.ToolDefinition{Name: "switch_computer", Version: "astral-1", Description: "Switch Computers or change the session working directory. Call alone. Existing processes and file references stay on their original Computer.", Exclusive: true,
 			Parameters: json.RawMessage(`{"type":"object","properties":{"computer_id":{"type":"string","minLength":1,"description":"Choose an available ID from allowed_computers. Use current_computer.id to change directories on this Computer."},"cwd":{"type":"string","description":"An existing absolute directory on the target. Omit or leave empty to reset to the default, normally the Bot's home. A temporary Computer uses its startup directory when available."}},"required":["computer_id"],"additionalProperties":false}`)},
 			Run: func(ctx context.Context, inv core.Invocation, _ func(core.ToolProgress)) (core.ToolExecution, error) {
 				var args struct {
@@ -46,7 +52,8 @@ func (r *runtime) hostTools() []core.Tool {
 					return core.ToolExecution{}, notExecuted("invalid_computer", err)
 				}
 				r.mu.Lock()
-				b, err := r.selectComputer(ctx, args.ComputerID, args.CWD)
+				// The tool result includes the real AgentHome, Shell and API URL.
+				b, err := r.selectComputer(ctx, args.ComputerID, args.CWD, true)
 				r.mu.Unlock()
 				if err != nil {
 					return core.ToolExecution{}, notExecuted("computer_selection", err)
@@ -56,8 +63,17 @@ func (r *runtime) hostTools() []core.Tool {
 					result["api_url"] = b.APIURL
 				}
 				return resultJSON(result), nil
-			}},
-		core.ToolFunc{Spec: core.ToolDefinition{Name: "web_search", Version: "astral-3", Description: "Search the web with the Bot's configured provider. Results include titles, URLs and summaries of up to 2,000 characters each, plus dates and authors when available. Read the source page if needed. For bulk filtering or untruncated summaries, use POST /v1/web-search when the Computer API offers it. Unsupported filters return an error.",
+			}})
+	}
+	if r.usesSearch() {
+		const summary = "Search the web with the Bot's configured provider. Results include titles, URLs and summaries of up to 2,000 characters each, plus dates and authors when available. Read the source page if needed."
+		const computerHint = " For bulk filtering or untruncated summaries, use POST /v1/web-search when the Computer API offers it."
+		const limits = " Unsupported filters return an error."
+		description := summary + limits
+		if r.usesComputers() {
+			description = summary + computerHint + limits
+		}
+		tools = append(tools, core.ToolFunc{Spec: core.ToolDefinition{Name: "web_search", Version: "astral-3", Description: description,
 			Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","minLength":1,"description":"Search terms. A query alone uses provider defaults."},"domains":{"type":"array","items":{"type":"string"},"description":"Domain names only, such as example.com. Omit schemes, paths, ports, wildcards and IP addresses."},"recency":{"type":"integer","minimum":1,"description":"Past N days. Some providers accept only specific day counts."},"limit":{"type":"integer","minimum":1,"description":"Requested number of results, where supported. Omit for the provider default."}},"required":["query"],"additionalProperties":false}`)},
 			Run: func(ctx context.Context, inv core.Invocation, _ func(core.ToolProgress)) (core.ToolExecution, error) {
 				var args search.Request
@@ -73,7 +89,9 @@ func (r *runtime) hostTools() []core.Tool {
 				}
 				return webSearchResult(response), nil
 			}},
-	)
+		)
+	}
+	tools = append(tools, r.applicationTools...)
 	return append(tools, r.mountedTools()...)
 }
 
@@ -109,28 +127,28 @@ func (t hostTool) Bind(ctx context.Context, inv core.Invocation) (json.RawMessag
 		if err != nil {
 			return nil, err
 		}
-		if err := t.validateBinding(ctx, original); err != nil {
+		if _, err := t.validateBinding(ctx, original); err != nil {
 			return nil, err
 		}
 		return original, nil
 	}
-	b, err := r.currentBinding(ctx)
+	b, err := r.bindComputer(ctx, inv.ExecutionID)
 	if err != nil {
 		return nil, notExecuted("computer_unavailable", err)
 	}
 	return encode(b), nil
 }
 
-func (t hostTool) validateBinding(ctx context.Context, raw json.RawMessage) error {
+func (t hostTool) validateBinding(ctx context.Context, raw json.RawMessage) (domain.ExecutionBinding, error) {
 	r := t.runtime
 	var binding domain.ExecutionBinding
 	if json.Unmarshal(raw, &binding) != nil || binding.SessionID != r.id || binding.AgentID != r.agentID {
-		return notExecuted("invalid_binding", domain.Forbidden("tool has no valid execution binding"))
+		return binding, notExecuted("invalid_binding", domain.Forbidden("tool has no valid execution binding"))
 	}
 	if err := r.service.Hub.Validate(ctx, binding); err != nil {
-		return notExecuted("computer_unavailable", err)
+		return binding, notExecuted("computer_unavailable", err)
 	}
-	return nil
+	return binding, nil
 }
 
 func (t hostTool) Execute(ctx context.Context, inv core.Invocation, emit func(core.ToolProgress)) (execution core.ToolExecution, callErr error) {
@@ -152,12 +170,23 @@ func (t hostTool) Execute(ctx context.Context, inv core.Invocation, emit func(co
 		}
 	}()
 	r := t.runtime
+	hub := r.service.Hub
+	startUse := hub != nil && hub.AcquireComputer != nil && inv.Call.Name != "write_stdin"
+	if startUse {
+		defer hub.FinishToolUse(inv.ExecutionID)
+	}
 	if err := r.requireRunnable(ctx); err != nil {
 		return core.ToolExecution{}, notExecuted("session_archived", err)
 	}
 	// Recheck the grant at dispatch, including after a queued approval.
-	if err := t.validateBinding(ctx, inv.Binding); err != nil {
+	binding, err := t.validateBinding(ctx, inv.Binding)
+	if err != nil {
 		return core.ToolExecution{}, err
+	}
+	if startUse {
+		if err := hub.StartToolUse(ctx, inv.ExecutionID, binding); err != nil {
+			return core.ToolExecution{}, notExecuted("computer_unavailable", err)
+		}
 	}
 	execution, callErr = t.Tool.Execute(ctx, inv, emit)
 	if inv.Call.Name == "exec_command" {
@@ -193,7 +222,7 @@ func (r *runtime) snapshotAfterInterruptedTools(ctx context.Context) (core.Sessi
 			result.Content = append(core.Text("The tool response was interrupted; its effects are unconfirmed."), result.Content...)
 			result.Outcome, result.IsError = core.OutcomeFailed, true
 		}
-		if record.Invocation.Call.Name == "send_message" {
+		if r.service.options.Services.Channels && record.Invocation.Call.Name == "send_message" {
 			result.Content = core.Text(`{"sent":null,"error":"message send attempt was interrupted"}`)
 		}
 		if err := session.ResolveTool(ctx, record.Invocation.ExecutionID, core.ToolExecution{Result: &result}); err != nil {

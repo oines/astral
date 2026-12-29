@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -47,32 +48,38 @@ type Event struct {
 	ActivityStatus         *harness.ActivityStatus   `json:"activity_status,omitempty"`
 }
 
+type Resync struct {
+	Reason string `json:"reason"`
+}
+
 const sessionTimelineOperation = "sessionTimeline"
 
-func (a *API) streamRoutes() {
-	for _, spec := range []struct {
-		path, id, content string
-		handler           http.HandlerFunc
-		botSession        func(*http.Request) string
-	}{
-		{"/sessions/{id}/events", "sessionEvents", "text/event-stream", a.events, sessionPathID},
-		{"/sessions/{id}/processes/{execution}/output", "sessionProcessOutput", "text/event-stream", a.processOutput, sessionPathID},
-		{"/sessions/{id}/rollout", "exportRollout", "application/x-ndjson", a.exportRollout, nil},
-		{"/sessions/{id}/entries/{entry}/images/{index}", "historyImage", "application/octet-stream", a.historyImage, sessionPathID},
-		{"/files/{id}/content", "fileContent", "application/octet-stream", a.fileContent, sessionQueryID},
-	} {
-		path := "/api/v1" + spec.path
-		op := httpcontract.Operation{Method: "GET", Path: path, ID: spec.id, Tag: "Streams", Auth: true, ContentType: spec.content, Query: []httpcontract.Parameter{{Name: "session_id"}, {Name: "download", Type: "boolean"}}}
-		describe := a.Contract.Describe
-		if spec.id == "fileContent" {
-			describe = a.Contract.DescribeContent
-		}
-		describe(op)
-		a.mux.HandleFunc("GET "+path, spec.handler)
-		if spec.botSession != nil {
-			describe(a.botRawRoute(op, spec.handler, spec.botSession))
-		}
+func (a *API) stream(suffix, id, content string, handler http.HandlerFunc, botSession func(*http.Request) string) {
+	path := "/api/v1" + suffix
+	op := httpcontract.Operation{Method: "GET", Path: path, ID: id, Tag: "Streams", Auth: true, ContentType: content, Query: []httpcontract.Parameter{{Name: "session_id"}, {Name: "download", Type: "boolean"}}}
+	switch id {
+	case "sessionEvents":
+		op.Events = map[string]reflect.Type{"snapshot": reflect.TypeFor[Snapshot](), "state": reflect.TypeFor[Event](), "event": reflect.TypeFor[Event](), "resync": reflect.TypeFor[Resync]()}
+	case "sessionProcessOutput":
+		op.Events = map[string]reflect.Type{"snapshot": reflect.TypeFor[harness.ProcessOutputSnapshot](), "update": reflect.TypeFor[harness.ProcessOutputUpdate](), "done": reflect.TypeFor[harness.ProcessOutputUpdate]()}
 	}
+	describe := a.Contract.Describe
+	if id == "fileContent" {
+		describe = a.Contract.DescribeContent
+	}
+	describe(op)
+	a.mux.HandleFunc("GET "+path, handler)
+	if botSession != nil && a.botMux != nil {
+		describe(a.botRawRoute(op, handler, botSession))
+	}
+}
+
+func (a *API) streamRoutes() {
+	a.stream("/sessions/{id}/events", "sessionEvents", "text/event-stream", a.events, sessionPathID)
+	if a.hasComputers() {
+		a.stream("/sessions/{id}/processes/{execution}/output", "sessionProcessOutput", "text/event-stream", a.processOutput, sessionPathID)
+	}
+	a.stream("/sessions/{id}/entries/{entry}/images/{index}", "historyImage", "application/octet-stream", a.historyImage, sessionPathID)
 	sessionRoute[httpcontract.Empty, gateway.HistoryPage](a, "GET", "/sessions/{id}/timeline", sessionTimelineOperation, "Sessions", func(r *http.Request, _ httpcontract.Empty) (gateway.HistoryPage, error) {
 		query := r.URL.Query()
 		page := gateway.HistoryPage{Entries: []core.Entry{}}
@@ -98,17 +105,6 @@ func (a *API) streamRoutes() {
 		return page, nil
 	}, httpcontract.Parameter{Name: "cursor"}, httpcontract.Parameter{Name: "activity_cursor"}, httpcontract.Parameter{Name: "limit", Type: "integer"}, httpcontract.Parameter{Name: "trace", Type: "boolean"})
 
-	const attachmentPath = "/sessions/{id}/attachments"
-	upload := httpcontract.Operation{Method: "POST", Path: "/api/v1" + attachmentPath, ID: "uploadAttachment", Tag: "Files", Auth: true, Response: reflect.TypeFor[UploadedAttachment](),
-		Query: []httpcontract.Parameter{{Name: "name", Required: true}, {Name: "computer_id"}}}
-	a.Contract.Describe(upload)
-	a.mux.HandleFunc("POST "+upload.Path, a.upload)
-	a.Contract.Describe(a.botRawRoute(upload, a.upload, sessionPathID))
-	for _, path := range []string{upload.Path, BotAPIPrefix + attachmentPath} {
-		a.Contract.Paths[path].(map[string]any)["post"].(map[string]any)["requestBody"] = map[string]any{
-			"required": true, "content": map[string]any{"application/octet-stream": map[string]any{"schema": map[string]any{"type": "string", "format": "binary"}}},
-		}
-	}
 	// Event schemas are part of the contract even though EventSource has its own
 	// lifecycle and must not be represented as a normal JSON mutation.
 	sessionRoute[httpcontract.Empty, Snapshot](a, "GET", "/sessions/{id}/snapshot", "sessionSnapshot", "Sessions", func(r *http.Request, _ httpcontract.Empty) (Snapshot, error) {
@@ -267,7 +263,7 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 		for {
 			page, err := h.SubagentActivities(r.Context(), r.PathValue("id"), activityCursor, 100, false)
 			if err != nil {
-				_ = send("resync", "", map[string]string{"reason": "Subagent activity changed"})
+				_ = send("resync", "", Resync{Reason: "Subagent activity changed"})
 				return false
 			}
 			if len(page.Activities) == 0 {
@@ -285,7 +281,7 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 	refresh := func() bool {
 		view, viewErr := h.View(r.Context(), r.PathValue("id"))
 		if viewErr != nil {
-			_ = send("resync", "", map[string]string{"reason": "Session view changed"})
+			_ = send("resync", "", Resync{Reason: "Session view changed"})
 			return false
 		}
 		raw, _ := json.Marshal(view)
@@ -324,7 +320,7 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 			}
 		case frame, ok := <-subscription.Events:
 			if !ok {
-				_ = send("resync", "", map[string]string{"reason": "event subscription ended; reconnect to reconcile durable history"})
+				_ = send("resync", "", Resync{Reason: "event subscription ended; reconnect to reconcile durable history"})
 				return
 			}
 			if frame.Activity != nil {
@@ -362,7 +358,7 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 			if refreshView {
 				view, viewErr := h.View(r.Context(), r.PathValue("id"))
 				if viewErr != nil {
-					_ = send("resync", "", map[string]string{"reason": "Session view changed"})
+					_ = send("resync", "", Resync{Reason: "Session view changed"})
 					return
 				}
 				envelope.View = &view
@@ -572,18 +568,34 @@ func (a *API) upload(w http.ResponseWriter, r *http.Request) {
 	if computerID == "" {
 		computerID = session.ComputerID
 	}
-	b, err := h.Hub.Bind(r.Context(), session.AgentID, session.ID, computerID, "")
+	b, releaseB, err := h.Hub.Acquire(r.Context(), session.AgentID, session.ID, computerID, "")
 	if err != nil {
 		httpcontract.Failure(w, r, err)
 		return
+	}
+	if releaseB != nil {
+		defer releaseB()
 	}
 	name := r.URL.Query().Get("name")
 	if name == "" {
 		httpcontract.Failure(w, r, domain.Invalid("attachment filename is required"))
 		return
 	}
-	ref, err := h.Files.Upload(r.Context(), b, name, http.MaxBytesReader(w, r.Body, 512<<20))
+	// The embedding host may impose an account-specific http.MaxBytesReader.
+	// Preserve its read error through the transfer so partial uploads are cancelled.
+	ref, err := h.Files.Upload(r.Context(), b, name, r.Body)
 	if err != nil {
+		var oversized *http.MaxBytesError
+		switch {
+		case errors.As(err, &oversized):
+			limit := fmt.Sprintf("%d bytes", oversized.Limit)
+			if oversized.Limit%(1<<20) == 0 {
+				limit = fmt.Sprintf("%d MiB", oversized.Limit>>20)
+			}
+			err = &domain.Error{Status: http.StatusRequestEntityTooLarge, Code: "attachment_too_large", Message: "Attachment exceeds the upload limit of " + limit + "."}
+		case errors.Is(err, io.ErrUnexpectedEOF):
+			err = domain.Invalid("Attachment upload interrupted before all bytes were received.")
+		}
 		httpcontract.Failure(w, r, err)
 		return
 	}
@@ -605,10 +617,13 @@ func (a *API) fileContent(w http.ResponseWriter, r *http.Request) {
 		httpcontract.Failure(w, r, domain.Invalid("Session is required for source Computer access"))
 		return
 	}
-	b, err := h.Hub.Bind(r.Context(), ref.AgentID, sessionID, ref.ComputerID, "")
+	b, releaseB, err := h.Hub.Acquire(r.Context(), ref.AgentID, sessionID, ref.ComputerID, "")
 	if err != nil {
 		httpcontract.Failure(w, r, err)
 		return
+	}
+	if releaseB != nil {
+		defer releaseB()
 	}
 	a.streamComputerFile(w, r, computers.Call{Binding: b, Path: ref.Path, Version: ref.Version}, ref.DisplayName, &ref.Size)
 }

@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"slices"
 
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/transport"
@@ -54,7 +53,7 @@ func (h *Hub) issueCommandCredential(ctx context.Context, binding domain.Executi
 	if grant, exists := h.grants[binding.GrantID]; !exists || grant != binding {
 		return "", nil, domain.Forbidden("execution binding is no longer valid")
 	}
-	if err := h.authorize(ctx, binding); err != nil {
+	if err := h.CheckAccess(ctx, binding); err != nil {
 		return "", nil, err
 	}
 	if active.computerAPIDisabled {
@@ -104,7 +103,7 @@ func (h *Hub) ReconcileAgentCommands(ctx context.Context, agentID string) {
 	err := h.Store.Get(ctx, "agents", agentID, &agent)
 	var revoked []*commandCredential
 	for hash, credential := range h.commandCredentials {
-		if credential.binding.AgentID == agentID && (err != nil || agent.Deletion || !slices.Contains(agent.AllowedComputers, credential.binding.ComputerID)) {
+		if credential.binding.AgentID == agentID && (err != nil || agent.Deletion || !agent.AllowsComputer(credential.binding.ComputerID)) {
 			delete(h.commandCredentials, hash)
 			revoked = append(revoked, credential)
 		}

@@ -41,7 +41,7 @@ func (r *runtime) preparePassiveLocked(ctx context.Context, childID string, exte
 }
 
 func (r *runtime) maintenanceTrackedLocked() bool {
-	return len(r.passiveInputs) > 0 || r.compacting > 0
+	return len(r.passiveInputs) > 0 || r.compacting.Load() > 0
 }
 
 func (r *runtime) clearPendingActivationIfQueueEmptyLocked() {

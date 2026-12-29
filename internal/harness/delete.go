@@ -263,7 +263,7 @@ func (s *Service) ResumeSessionDeletions(ctx context.Context) error {
 	if err := s.ResumeSessionArchives(ctx); err != nil {
 		return err
 	}
-	agents, err := s.Store.List(ctx, "agents")
+	agents, err := s.Store.Deleting(ctx, "agents")
 	if err != nil {
 		return err
 	}
@@ -278,7 +278,7 @@ func (s *Service) ResumeSessionDeletions(ctx context.Context) error {
 			}
 		}
 	}
-	items, err := s.Store.List(ctx, "sessions")
+	items, err := s.Store.Deleting(ctx, "sessions")
 	if err != nil {
 		return err
 	}

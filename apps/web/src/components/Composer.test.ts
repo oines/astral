@@ -1,13 +1,15 @@
 /* eslint-disable vue/one-component-per-file -- UI primitives are isolated test stubs. */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setImmediate } from 'node:timers/promises'
 import { createSSRApp as createVueSSRApp, defineComponent, getCurrentInstance, h, reactive, type VNode } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import type { ModelSelection } from '../lib/model-reasoning'
-import type { SessionView } from '../lib/types'
+import type { FileRef, SessionView } from '../lib/types'
 import type { QuoteTarget } from '../lib/file-quote'
+import { hostKey, resolveHost } from '../host'
+import { useSurfaceStore } from '../stores/surface'
 import Composer from './Composer.vue'
 
 const fixture = vi.hoisted(() => ({
@@ -22,7 +24,9 @@ const fixture = vi.hoisted(() => ({
   continueSession: vi.fn(async () => ({ data: { ok: true } })),
   submitInput: vi.fn(async (options: { body: { id: string; text: string; mode: string } }) => ({ data: { ok: true }, options })),
   updatePending: vi.fn(async () => ({ data: { ok: true } })),
-  inputReceipt: vi.fn(async () => ({ data: undefined, response: { status: 404 } })),
+  referenceAttachment: vi.fn(),
+  uploadAttachment: vi.fn(),
+  inputReceipt: vi.fn<({ path }: { path: { id: string; input: string } }) => Promise<{ data?: unknown; response: { status: number } }>>(async () => ({ response: { status: 404 } })),
   createSession: vi.fn(async () => ({ data: undefined as unknown as SessionView })),
   selectComputer: vi.fn(async () => ({ data: { ok: true } })),
   selectModel: vi.fn(async () => ({ data: { ok: true } })),
@@ -30,7 +34,13 @@ const fixture = vi.hoisted(() => ({
   closeComputerMenu: vi.fn(),
   computerMenu: [] as VNode[],
   send: undefined as undefined | (() => Promise<void>),
-  handlers: undefined as undefined | QuoteTarget & { keyboard: (event: KeyboardEvent) => void; composerText: string; sendLabel: string; error: string; toggleQueue: () => Promise<void>; editPending: (item: SessionView['pending'][number]) => Promise<void>; ensureSessionForTemporary: () => Promise<string>; modelBusy: boolean; changeModel: (selection: ModelSelection) => Promise<void> },
+  handlers: undefined as undefined | QuoteTarget & {
+    uploadFiles: (files: File[]) => Promise<void>; paste: (event: ClipboardEvent) => void; dropFiles: (event: DragEvent) => void
+    chooseFiles: () => void; upload: (event: Event) => Promise<void>; previewAttachment: (file: FileRef) => void
+    keyboard: (event: KeyboardEvent) => void; composerText: string; sendLabel: string; error: string; toggleQueue: () => Promise<void>
+    editPending: (item: SessionView['pending'][number]) => Promise<void>; ensureSessionForTemporary: () => Promise<string>
+    modelBusy: boolean; changeModel: (selection: ModelSelection) => Promise<void>
+  },
 }))
 vi.mock('../stores/app', () => ({ useAppStore: () => reactive(fixture.app) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({
@@ -46,6 +56,8 @@ vi.mock('@astral/sdk', async (importOriginal) => ({
   ...await importOriginal<object>(),
   continueSession: fixture.continueSession,
   submitInput: fixture.submitInput,
+  referenceAttachment: fixture.referenceAttachment,
+  uploadAttachment: fixture.uploadAttachment,
   updatePending: fixture.updatePending,
   inputReceipt: fixture.inputReceipt,
   createSession: fixture.createSession,
@@ -244,6 +256,19 @@ describe('Composer keyboard input', () => {
   })
 })
 describe('Composer slow and failed submissions', () => {
+  it.each(['same', 'other session', 'other input'])('reconciles a lost response only with a matching receipt (%s)', async kind => {
+    fixture.submitInput.mockRejectedValueOnce(new TypeError('response lost'))
+    fixture.inputReceipt.mockImplementationOnce(async ({ path }) => ({
+      response: { status: 200 },
+      data: { session_id: kind === 'other session' ? 'wrong' : path.id, input_id: kind === 'other input' ? 'wrong' : path.input, state: 'applied' },
+    }))
+    await renderInput()
+    await fixture.send!()
+    const attempt = fixture.submitInput.mock.calls[0]![0].body
+    expect(fixture.inputReceipt).toHaveBeenCalledWith({ path: { id: 'session', input: attempt.id } })
+    expect(fixture.app.drafts.session).toMatchObject(kind === 'same' ? { text: '', attempt: undefined } : { text: 'hello', attempt })
+    expect(fixture.submitInput).toHaveBeenCalledOnce()
+  })
   it('ignores repeated Enter while awaiting acceptance and does not label the active request as a retry', async () => {
     let release!: () => void
     const pending = new Promise<void>(resolve => { release = resolve })
@@ -288,6 +313,97 @@ describe.each(['', 'binding'])('Composer running-input preference (binding=%s)',
     expect(fixture.submitInput.mock.calls[0]![0].body).toMatchObject({ text: 'hello', mode: preference || 'follow_up' })
   })
 })
+describe('Desktop originals', () => {
+  const path = '/实验/散热 数据 #1 + 50%\n.txt'
+  const selected = new File(['abc'], '数据.txt')
+  const originalPath = vi.fn<() => Promise<string | undefined>>()
+  const original = { file: { id: 'ref', agent_id: 'agent', computer_id: 'pc', source_boot_id: 'boot',
+    path, size: 3, display_name: selected.name, version: 'v1', media_type: 'text/plain', revision: 1, created_at: '', updated_at: '' },
+    uri: 'astral-file://pc/ref' }
+  const local = { id: 'pc', name: 'Local', kind: 'local', local: true, online: true, revoked: false, boot_id: 'boot' }
+  const remote = { id: 'remote', name: 'Other', kind: 'remote', local: false, online: true, revoked: false }
+  const selectedSession = () => reactive({ ...view(false), computer_id: 'pc', model_available: true })
+  const render = (current = selectedSession()) => renderToString(createSSRApp(Composer, { live: true, view: current }))
+  beforeEach(() => {
+    originalPath.mockReset().mockResolvedValue(path)
+    vi.stubGlobal('window', { astralDesktop: { files: { originalPath } } })
+    fixture.referenceAttachment.mockReset().mockResolvedValue({ data: original })
+    fixture.uploadAttachment.mockReset().mockResolvedValue({ data: { file: { ...original.file, source_boot_id: undefined }, uri: 'astral-file://pc/upload' } })
+    fixture.app.models = [{ id: 'deleted-model', available: true }]
+    fixture.app.computers = [{ ...local }, remote]
+    fixture.app.agents = [{ id: 'agent', name: 'Bot', allowed_computers: ['pc', 'remote'] }]
+  })
+  afterEach(() => { vi.unstubAllGlobals() })
+  it.each(['paste', 'drop', 'picker'])('uses the native path for %s, previews the source, and retries by URI without uploading', async method => {
+    await render()
+    const handler = fixture.handlers!
+    if (method === 'picker') {
+      handler.chooseFiles()
+      await handler.upload({ target: { files: [selected] } } as unknown as Event)
+    } else {
+      const event = { preventDefault: vi.fn(), clipboardData: { files: [selected] }, dataTransfer: { files: [selected] } }
+      if (method === 'paste') handler.paste(event as unknown as ClipboardEvent)
+      else handler.dropFiles(event as unknown as DragEvent)
+      await setImmediate()
+      expect(event.preventDefault).toHaveBeenCalled()
+    }
+    expect(originalPath).toHaveBeenCalledExactlyOnceWith(selected, 'pc', 'boot')
+    expect(fixture.referenceAttachment).toHaveBeenCalledExactlyOnceWith({ path: { id: 'session' }, body: { computer_id: 'pc', boot_id: 'boot', path } })
+    const html = await render()
+    expect(html).toContain('originalFile')
+    expect(html).toContain('attachment-remove')
+    handler.previewAttachment(original.file)
+    expect(useSurfaceStore().current).toMatchObject({ kind: 'file', id: 'ref', ref: { path } })
+    fixture.submitInput.mockRejectedValueOnce(new Error('transport lost'))
+    await fixture.send!()
+    await fixture.send!()
+    expect(fixture.submitInput.mock.calls[0]![0].body).toMatchObject({ files: [original.uri] })
+    expect(fixture.submitInput.mock.calls[1]![0].body).toEqual(fixture.submitInput.mock.calls[0]![0].body)
+    expect(fixture.referenceAttachment).toHaveBeenCalledOnce()
+    expect(fixture.uploadAttachment).not.toHaveBeenCalled()
+  })
+  it.each(['browser', 'remote', 'container', 'screenshot'])('preserves normal upload for %s', async source => {
+    const current = selectedSession()
+    if (source === 'browser') vi.unstubAllGlobals()
+    if (source === 'remote') current.computer_id = 'remote'
+    if (source === 'container') Object.assign(fixture.app.computers[0]!, { kind: 'container', container: {} })
+    if (source === 'screenshot') originalPath.mockResolvedValueOnce(undefined)
+    await render(current)
+    await fixture.handlers!.uploadFiles([selected])
+    expect(originalPath).toHaveBeenCalledTimes(source === 'screenshot' ? 1 : 0)
+    expect(fixture.referenceAttachment).not.toHaveBeenCalled()
+    expect(fixture.uploadAttachment).toHaveBeenCalledExactlyOnceWith({ path: { id: 'session' }, query: { name: selected.name, computer_id: current.computer_id }, body: selected })
+  })
+  it.each(['missing', 'picker', 'register', 'boot', 'send'])('never uploads or submits stale originals after a %s change', async stage => {
+    const current = selectedSession()
+    await render(current)
+    const handler = fixture.handlers!
+    if (stage === 'missing') originalPath.mockRejectedValueOnce(new Error('gone'))
+    if (stage === 'register') fixture.referenceAttachment.mockImplementationOnce(async () => { current.computer_id = 'remote'; return { data: original } })
+    if (stage === 'picker') {
+      handler.chooseFiles()
+      current.computer_id = 'remote'
+      await handler.upload({ target: { files: [selected] } } as unknown as Event)
+    } else await handler.uploadFiles([selected])
+    if (stage === 'boot' || stage === 'send') {
+      if (stage === 'boot') reactive(fixture.app).computers[0] = { ...local, boot_id: 'changed' } as typeof local
+      else current.computer_id = 'remote'
+      await fixture.send!()
+      expect(fixture.app.drafts.session).toMatchObject({ files: [original] })
+    } else expect(fixture.app.drafts.session).toMatchObject({ files: [] })
+    expect(handler.error).toBeTruthy()
+    expect(fixture.uploadAttachment).not.toHaveBeenCalled()
+    expect(fixture.submitInput).not.toHaveBeenCalled()
+  })
+  it('does not automatically fetch a large original image just to draw a chip', async () => {
+    fixture.app.drafts.session = { text: '', files: [{ ...original, file: { ...original.file, media_type: 'image/png', size: 21 * 1024 * 1024 } }] }
+    const html = await render()
+    expect(html).not.toContain('attachment-preview-image')
+    expect(html).toContain('attachment-preview-file')
+    expect(html).toContain('originalFile')
+  })
+})
+
 describe('quoting a file in the current draft', () => {
   const file = { id: 'im_v1', agent_id: 'agent', computer_id: 'pc-1', revision: 1, created_at: '', updated_at: '',
     display_name: '封面.png', path: '/项目/封面.png', size: 40, media_type: 'image/png', version: 'v1' }
@@ -394,6 +510,33 @@ describe('Composer Computer management entry', () => {
     fixture.app.agents = [{ id: 'other-bot', name: 'Other Bot', allowed_computers: [] }, { id: agentID, name: 'Current Bot', allowed_computers: allowed }]
     fixture.app.computers = [{ id: 'computer-1', name: 'Current Computer', online: true, revoked: false }]
   }
+
+  it('keeps an embedded session on the server-selected Computer when switching is disabled', async () => {
+    computersFor('agent')
+    fixture.app.models = [{ id: 'model', available: true }]
+    const home = { ...view(false), id: '', status: 'idle', profile_id: 'model', model_available: true, computer_id: 'computer-1' }
+    fixture.createSession.mockResolvedValueOnce({ data: { ...home, id: 'created', computer_id: 'assigned' } })
+    const app = createSSRApp(Composer, { live: true, view: home })
+    app.provide(hostKey, resolveHost({ features: { selectComputer: false } }))
+    const html = await renderToString(app)
+    expect(html).not.toContain('computer-picker')
+    expect(html).toContain('type="file"')
+    fixture.handlers!.composerText = 'Use the assigned computer'
+    await fixture.send!()
+    expect(fixture.selectComputer).not.toHaveBeenCalled()
+    expect(fixture.submitInput).toHaveBeenCalledWith({ path: { id: 'created' }, body: expect.anything() })
+  })
+
+  it('allows Computer selection without enrollment or management', async () => {
+    computersFor('agent')
+    const app = createSSRApp(Composer, { live: true, view: view(false) })
+    app.provide(hostKey, resolveHost({ features: { computers: false, selectComputer: true } }))
+    const html = await renderToString(app)
+    expect(computerMenuButtons()).toHaveLength(1)
+    expect(html).not.toContain('temporaryComputer.action')
+    expect(html).not.toContain('manageComputers')
+    expect(html).not.toContain('type="file"')
+  })
 
   it.each(['running', 'stopping', 'compacting'])('keeps management reachable during %s while only Computer switching is disabled', async status => {
     computersFor('current-bot')

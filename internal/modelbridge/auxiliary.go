@@ -13,6 +13,7 @@ import (
 type AuxiliaryPurpose string
 
 const (
+	PurposeDirect            AuxiliaryPurpose = "direct"
 	PurposeTitle             AuxiliaryPurpose = "title"
 	PurposeActivitySummary   AuxiliaryPurpose = "activity_summary"
 	PurposeGroupProbe        AuxiliaryPurpose = "group_probe"
@@ -20,8 +21,8 @@ const (
 	PurposeModelVerification AuxiliaryPurpose = "model_verification"
 )
 
-// AuxiliaryCall identifies the owner of a direct model call. Verification
-// belongs to the workspace and leaves both IDs empty.
+// AuxiliaryCall identifies the owner of a direct model call. Verification and direct
+// calls belong to the workspace and leaves both IDs empty.
 type AuxiliaryCall struct {
 	Purpose            AuxiliaryPurpose
 	SessionID, AgentID string
@@ -58,6 +59,20 @@ func (b *Bridge) ResolveAuxiliary(ctx context.Context, selection core.ModelSelec
 	var identity auxiliaryIdentity
 	resolved, err := b.resolveSelection(ctx, selection, &identity)
 	return AuxiliaryModel{ResolvedModel: resolved, identity: identity}, err
+}
+
+// CallModel resolves one workspace profile, including its generation defaults.
+// A direct call has no Session, history, automatic tool dispatch or retries.
+func (b *Bridge) CallModel(ctx context.Context, profileID string, req core.Request, emit func(core.ModelEvent)) (core.Reply, error) {
+	selected, err := b.ResolveAuxiliary(ctx, core.ModelSelection{ID: profileID, Options: req.Options})
+	if err != nil {
+		return core.Reply{}, err
+	}
+	req.Options = selected.Options
+	if req.MaxOutputTokens == 0 {
+		req.MaxOutputTokens = selected.Model.Spec().MaxOutputTokens
+	}
+	return b.auxiliary(ctx, AuxiliaryCall{Purpose: PurposeDirect}, selected.identity, func() (core.Reply, error) { return provider.Call(ctx, selected.Model, req, emit) })
 }
 
 // CallAuxiliary prepares and validates a standalone request once.

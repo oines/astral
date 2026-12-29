@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useAstralHost } from '../../host'
+import { useAstralConnection } from '../../connection'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createAcpToken, createBotApiToken, listAcpTokens, listBotApiTokens, revokeAcpToken, revokeBotApiToken, type ListAcpTokensResponse } from '@astral/sdk'
@@ -9,14 +11,18 @@ import { formatDateTime } from '../../lib/timezone'
 import { useAction } from '../../composables/useAction'
 import { useClipboard } from '../../composables/useClipboard'
 import { useAppStore } from '../../stores/app'
+const { sdk } = useAstralConnection()
 
 const props = defineProps<{ agentId: string }>()
 const { t, locale } = useI18n()
+const { features } = useAstralHost()
 const app = useAppStore()
 type Purpose = 'botApi' | 'acp'
 type TokenDirectory = ListAcpTokensResponse
 type AccessToken = TokenDirectory['tokens'][number] & { purpose: Purpose }
-const purposes: Purpose[] = ['botApi', 'acp']
+const purposes: Purpose[] = []
+if (features.botTokens) purposes.push('botApi')
+if (features.acpTokens) purposes.push('acp')
 const purposeLabels = { botApi: 'Bot API', acp: 'ACP' }
 const guideSlugs = { botApi: 'bot-api', acp: 'acp' }
 const guideBase = computed(() => `https://astral.oines.dev/${locale.value.startsWith('zh') ? 'zh-cn/' : ''}docs/hosting/`)
@@ -64,7 +70,7 @@ async function load() {
     await Promise.all(purposes.map(async purpose => {
       const revision = directoryRevisions[purpose]
       try {
-        const directory = await request<TokenDirectory>(tokenAPI[purpose].list({ path: { id: props.agentId }, signal: controller.signal }))
+        const directory = await request<TokenDirectory>(tokenAPI[purpose].list({ ...sdk, path: { id: props.agentId }, signal: controller.signal }))
         if (controller.signal.aborted || directoryRevisions[purpose] !== revision) return
         loaded[purpose] = directory
         directories.value[purpose] = directory
@@ -123,7 +129,7 @@ async function create() {
   if (!label || !selected || !directories.value[selected] || createAction.busy.value) return
   const round = creationRound
   await createAction.run(async () => {
-    const { token, id, name, created_at, last_used_at } = await request(tokenAPI[selected].create({ path: { id: props.agentId }, body: { name: label } }))
+    const { token, id, name, created_at, last_used_at } = await request(tokenAPI[selected].create({ ...sdk, path: { id: props.agentId }, body: { name: label } }))
     directoryRevisions[selected]++
     const directory = directories.value[selected]
     if (directory) directory.tokens = [{ id, name, created_at, last_used_at }, ...directory.tokens.filter(current => current.id !== id)]
@@ -152,7 +158,7 @@ async function revoke({ id, purpose }: AccessToken) {
   if (revokeAction.busy.value) return
   await revokeAction.run(async () => {
     try {
-      await request(tokenAPI[purpose].revoke({ path: { id: props.agentId, token_id: id } }))
+      await request(tokenAPI[purpose].revoke({ ...sdk, path: { id: props.agentId, token_id: id } }))
       directoryRevisions[purpose]++
       const directory = directories.value[purpose]
       if (directory) directory.tokens = directory.tokens.filter(token => token.id !== id)

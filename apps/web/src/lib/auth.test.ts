@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { authAPI, authRequest, creationOptions, credentialJSON, getPasskey, passkeyRegistrationState, passkeySupported, requestOptions, sessionDevice } from './auth'
+import { useAuthAPI, authRequest, creationOptions, credentialJSON, getPasskey, passkeyRegistrationState, passkeySupported, requestOptions, sessionDevice } from './auth'
 
+const authAPI = useAuthAPI()
 afterEach(() => vi.unstubAllGlobals())
 describe('browser authentication transport', () => {
   it('uses HttpOnly cookie sessions without persisting or sending a bearer token', async () => {

@@ -91,7 +91,7 @@ func TestRecallRepeatedRunResourceStability(t *testing.T) {
 		}
 	}
 
-	service := New(store, history)
+	service := New(store, history, store.Directory)
 	defer service.Close()
 
 	// Cold backfill measurement.

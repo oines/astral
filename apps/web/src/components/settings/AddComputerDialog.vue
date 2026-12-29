@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
+import { useAstralHost, useStorageKey } from '../../host'
 import { computed, ref, useId, watch } from 'vue'
-import { useQuery } from '@pinia/colada'
+import { useComputerDirectory } from '../../composables/useDirectory'
 import { useIntervalFn } from '@vueuse/core'
-import { listComputersQuery } from '@astral/sdk/colada'
 import { createLocalContainer, enrollComputer, getComputerOperation, getEnrollment, useLocalComputer, type AstralInternalDomainProvisioning, type AstralInternalHttpapiEnrollmentStatus, type AstralInternalComputersEnrollmentResult } from '@astral/sdk'
 import { Button, Modal, SettingsRow, SettingsSection } from '@astral/ui'
 import { ArrowLeft, Check, ChevronRight, Monitor, Server, Terminal } from '@astral/icons'
@@ -20,18 +21,21 @@ import DownloadSourceRow from './DownloadSourceRow.vue'
 import EnrollmentCommand from '../EnrollmentCommand.vue'
 import { randomID } from '../../lib/browser'
 import { applyDownloadSource, useDownloadSource } from '../../lib/download-source'
-defineProps<{ confirmLabel?: string }>()
+const { sdk, url } = useAstralConnection()
+const { identity, settings } = useAstralHost()
+const storageKeyFor = useStorageKey()
+const props = defineProps<{ confirmLabel?: string; defaultRemoteAPIEnabled?: boolean }>()
 const adding = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ connected: [computer: Computer] }>()
 const { t } = useI18n()
 const app = useAppStore()
 const containerRuntime = useContainerRuntimeCheck(() => app.data?.host)
 const action = useAction()
-const list = useQuery(listComputersQuery())
+const list = useComputerDirectory()
 const mode = ref<'choose' | 'local' | 'container' | 'remote'>('choose')
 const localAPIEnabled = ref(true)
 const containerAPIEnabled = ref(true)
-const remoteAPIEnabled = ref(false)
+const remoteAPIEnabled = ref(!!props.defaultRemoteAPIEnabled)
 const localStarted = ref(false)
 const container = ref(false)
 const commandPlatform = ref<'shell' | 'powershell'>('shell')
@@ -46,21 +50,24 @@ const containerIntent = ref<{ id: string; computer_api_disabled: boolean }>()
 const serverAddress = ref('')
 const addressListID = useId()
 const downloadSource = useDownloadSource()
-const serverAddresses = computed(() => computerServerAddresses(app.data?.network.addresses || [], window.location.origin, Boolean(window.astralDesktop), t('networkBrowserAddress')))
+const serverAddresses = computed(() => computerServerAddresses(
+  app.data?.network?.addresses || [], window.location.origin, Boolean(window.astralDesktop),
+  t('networkBrowserAddress'), identity ? app.data?.public_url || url('/') : undefined,
+))
 const displayedCommand = computed(() => {
   if (!downloadSource.valid.value) return ''
   const raw = commandPlatform.value === 'powershell' ? enrollmentResult.value?.powershell_command || '' : enrollmentResult.value?.command || ''
   return applyDownloadSource(raw, commandPlatform.value, downloadSource.proxy.value)
 })
-const activeOperationKey = 'astral:pending-container'
+const activeOperationKey = storageKeyFor('astral:pending-container')
 let restoring = false
 let interacted = false
 let remoteGeneration = 0
-const pending = localStorage.getItem(activeOperationKey)
+const pending = !identity && localStorage.getItem(activeOperationKey)
 if (pending) {
   try {
     const saved = JSON.parse(pending) as { id: string; intent: string }
-    void request(getComputerOperation({ path: { id: saved.id } })).then(value => {
+    void request(getComputerOperation({ ...sdk, path: { id: saved.id } })).then(value => {
       if (interacted) return
       operation.value = value
       const disabled = value.computer_api_disabled ?? false
@@ -74,18 +81,18 @@ if (pending) {
 function add() {
   remoteGeneration++
   interacted = true
-  mode.value = 'choose'
+  mode.value = identity ? 'remote' : 'choose'
   localAPIEnabled.value = true
   containerAPIEnabled.value = true
-  remoteAPIEnabled.value = false
+  remoteAPIEnabled.value = !!props.defaultRemoteAPIEnabled
   localStarted.value = false
   containerIntent.value = undefined
   operation.value = undefined
   enrollment.value = undefined
   enrollmentResult.value = undefined
   computerID.value = ''
-  serverAddress.value = serverAddresses.value[0]?.url || app.data?.network.public_urls.value[0] || ''
-  commandPlatform.value = app.data?.host.os === 'windows' ? 'powershell' : 'shell'
+  serverAddress.value = serverAddresses.value[0]?.url || app.data?.network?.public_urls?.value?.[0] || ''
+  commandPlatform.value = app.data?.host?.os === 'windows' ? 'powershell' : 'shell'
   action.error.value = ''
 }
 function chooseMode(value: typeof mode.value) {
@@ -103,7 +110,7 @@ async function local() {
   if (action.busy.value) return
   localStarted.value = true
   await action.run(async () => {
-    const c = await request(useLocalComputer({ query: { computer_api_disabled: localAPIDisabled.value } }))
+    const c = await request(useLocalComputer({ ...sdk, query: { computer_api_disabled: localAPIDisabled.value } }))
     computerID.value = c.id
     await list.refetch()
     await app.refresh()
@@ -113,7 +120,7 @@ async function localContainer() {
   if (action.busy.value) return
   const attempt = containerIntent.value ??= { id: randomID(), computer_api_disabled: !containerAPIEnabled.value }
   await action.run(async () => {
-    operation.value = await request(createLocalContainer({ body: attempt }))
+    operation.value = await request(createLocalContainer({ ...sdk, body: attempt }))
     computerID.value = operation.value.computer_id || ''
     localStorage.setItem(activeOperationKey, JSON.stringify({ id: operation.value.id, intent: attempt.id }))
   })
@@ -129,7 +136,7 @@ async function remote() {
     && serverAddress.value.trim() === serverURL && container.value === useContainer
   await action.run(async () => {
     try {
-      const result = await request(enrollComputer({ body: { container: useContainer, server_url: serverURL, computer_api_disabled: apiDisabled } }))
+      const result = await request(enrollComputer({ ...sdk, body: { container: useContainer, server_url: serverURL, computer_api_disabled: apiDisabled } }))
       if (!current()) return
       remoteAPIEnabled.value = !result.enrollment.computer_api_disabled
       enrollmentResult.value = result
@@ -148,7 +155,7 @@ useIntervalFn(async () => {
     if (mode.value !== currentMode || !adding.value) return
     if (currentMode === 'container' && operation.value && !['connected', 'failed'].includes(operation.value.state)) {
       const id = operation.value.id
-      const value = await request(getComputerOperation({ path: { id } }))
+      const value = await request(getComputerOperation({ ...sdk, path: { id } }))
       if (mode.value !== currentMode || operation.value?.id !== id) return
       operation.value = value
       if (value.computer_id) computerID.value = value.computer_id
@@ -156,7 +163,7 @@ useIntervalFn(async () => {
     }
     if (currentMode === 'remote' && enrollment.value?.state === 'waiting') {
       const id = enrollment.value.id
-      const value = await request(getEnrollment({ path: { id } }))
+      const value = await request(getEnrollment({ ...sdk, path: { id } }))
       if (mode.value !== currentMode || enrollment.value?.id !== id) return
       enrollment.value = value
       if (value.computer_id) { computerID.value = value.computer_id; await app.refresh() }
@@ -173,7 +180,7 @@ function resetEnrollment() {
 watch([serverAddress, container], resetEnrollment)
 watch(adding, open => {
   if (!open) remoteGeneration++
-  if (open) void containerRuntime.check()
+  if (open && !identity) void containerRuntime.check()
   if (restoring) { restoring = false; return }
   const provisioning = operation.value && !['connected', 'failed'].includes(operation.value.state)
   if (open && !action.busy.value && !provisioning && enrollment.value?.state !== 'waiting') add()
@@ -228,6 +235,7 @@ function finish() {
     </template>
     <template v-else-if="!connected">
       <button
+        v-if="!identity"
         type="button"
         class="provider-back"
         :disabled="action.busy.value"
@@ -399,7 +407,7 @@ function finish() {
         variant="primary"
         @click="finish"
       >
-        {{ confirmLabel || t('chooseBotAccess') }}
+        {{ confirmLabel || t(settings.includes('agents') ? 'chooseBotAccess' : 'temporaryComputer.done') }}
       </Button>
     </div>
   </Modal>

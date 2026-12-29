@@ -250,7 +250,7 @@ func (a *API) authRoutes() {
 		err := a.Config.Auth.RevokeAll(r.Context(), auth.IdentityFromContext(r.Context()))
 		return httpcontract.OK{OK: err == nil}, err
 	})
-	a.Contract.Describe(httpcontract.Operation{Method: "GET", Path: "/api/v1/auth/events", ID: "authEvents", Tag: "Authentication", Auth: true, ContentType: "text/event-stream", Response: reflect.TypeFor[httpcontract.Empty]()})
+	a.Contract.Describe(httpcontract.Operation{Method: "GET", Path: "/api/v1/auth/events", ID: "authEvents", Tag: "Authentication", Auth: true, ContentType: "text/event-stream", Events: map[string]reflect.Type{"ready": reflect.TypeFor[httpcontract.Empty]()}, Response: reflect.TypeFor[httpcontract.Empty]()})
 	a.mux.HandleFunc("GET /api/v1/auth/events", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-store")

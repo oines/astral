@@ -73,7 +73,11 @@ func (s *Service) stopBackground() {
 
 func (s *Service) backgroundLoop(ctx context.Context) {
 	defer s.bgWG.Done()
-	s.warmupAll(ctx)
+	// Hosted workspaces can reopen frequently. Searches already fill missing
+	// heads on demand, and NotifySession indexes subsequent changes.
+	if s.store.PostgresSchema() == "" {
+		s.warmupAll(ctx)
+	}
 	for {
 		select {
 		case <-ctx.Done():

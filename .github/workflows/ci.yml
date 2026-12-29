@@ -50,6 +50,17 @@ jobs:
       - run: node --test scripts/enrollment-installers.test.mjs scripts/desktop-process-identity.test.mjs
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: astral_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       GOWORK: off
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
@@ -83,7 +94,8 @@ jobs:
         with:
           node-version: 26.7.0
           cache: pnpm
-      - run: pnpm --filter '!astral-website' install --frozen-lockfile
+      # The package license inventory reads the entire workspace lockfile.
+      - run: pnpm install --frozen-lockfile
       - name: Check release versions and asset contracts
         run: |
           node scripts/release-version.mjs check
@@ -100,6 +112,15 @@ jobs:
       - uses: golangci/golangci-lint-action@v8
         with:
           version: v2.15.0
+      - name: Verify pinned Core and exercise isolated workspaces
+        env:
+          ASTRAL_TEST_POSTGRES: postgres://postgres:test@localhost:${{ job.services.postgres.ports[5432] }}/astral_test?sslmode=disable
+        run: |
+          git rev-parse HEAD
+          go list -m -json github.com/oines/astral-core
+          go test -race -count=1 ./internal/persistence ./host
+          bash scripts/check-host-consumer.sh
+      - run: pnpm test:web-package
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test

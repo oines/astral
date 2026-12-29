@@ -10,6 +10,7 @@ func TestPathsUseReportedComputerOS(t *testing.T) {
 		{"windows", `C:\Users\名字\Project`, true}, {"windows", `c:/Users/name`, true},
 		{"windows", `\\host\share\folder`, true}, {"windows", `\\?\C:\long\path`, true}, {"windows", `\\?\UNC\host\share\folder`, true},
 		{"windows", `C:relative`, false}, {"windows", `\relative-to-drive`, false}, {"windows", `/unix/path`, false}, {"windows", `\\host`, false},
+		{"windows", "/c/path", false}, {"windows", "/mnt/c/path", false}, {"windows", "/cygdrive/c/path", false},
 		{"windows", `\\.\pipe\docker_engine`, false}, {"windows", "C:\\bad\x00path", false},
 		{"linux", "/home/name", true}, {"darwin", "/Users/名字", true}, {"linux", `C:\Users\name`, false}, {"linux", "relative", false},
 	} {

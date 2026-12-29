@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAstralConnection } from '../../connection'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { applyAgentModelPriority, listAgents, saveAgent, type AstralCoreModelSelection as Priority } from '@astral/sdk'
 import { Button, ConfirmPopover, SettingsRow, Switch } from '@astral/ui'
@@ -11,6 +12,7 @@ import { useSettingsSave } from '../../composables/useSettingsSave'
 import { useAppStore } from '../../stores/app'
 import ModelSelection from '../ModelSelection.vue'
 import SettingsFeedback from './SettingsFeedback.vue'
+const { sdk } = useAstralConnection()
 
 type Policy = { models: Priority[]; autoRestore: boolean }
 const props = defineProps<{ agent: Agent }>()
@@ -58,7 +60,7 @@ async function save(next: Policy) {
   announcement.value = ''
   applyError.value = ''
   async function latest() {
-    const current = (await request(listAgents())).find(agent => agent.id === id)
+    const current = (await request(listAgents(sdk))).find(agent => agent.id === id)
     if (!current) throw { code: 'not_found', message: t('botMissing') }
     return current
   }
@@ -67,7 +69,7 @@ async function save(next: Policy) {
       const current = await latest()
       if (!samePolicy(policyFor(current), desired)) {
         const first = desired.models[0]
-        const saved = await request(saveAgent({ body: { ...current, model_priority: desired.models, model_auto_restore: desired.autoRestore, default_model_id: first?.id || '', default_reasoning: first?.reasoning } }))
+        const saved = await request(saveAgent({ ...sdk, body: { ...current, model_priority: desired.models, model_auto_restore: desired.autoRestore, default_model_id: first?.id || '', default_reasoning: first?.reasoning } }))
         saves.confirmAgent(saved)
       }
       await app.refresh().catch(() => undefined)
@@ -195,7 +197,7 @@ async function apply() {
   applying.value = true
   applyError.value = ''
   try {
-    await request(applyAgentModelPriority({ path: { id: props.agent.id } }))
+    await request(applyAgentModelPriority({ ...sdk, path: { id: props.agent.id } }))
     await app.refresh().catch(() => undefined)
     confirm.value = false
   } catch (error) {

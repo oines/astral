@@ -37,6 +37,7 @@ type headKey struct {
 }
 
 type Service struct {
+	directory   string
 	store       *persistence.Store
 	core        core.Store
 	mu          sync.RWMutex
@@ -58,11 +59,11 @@ type Service struct {
 	bgWake    chan struct{}
 }
 
-func New(store *persistence.Store, history core.Store) *Service {
+func New(store *persistence.Store, history core.Store, directory string) *Service {
 	// Each staging job leases one connection. Keep extra connections available
 	// for concurrent indexed reads, snapshot writes and deletion during backfill.
 	return &Service{
-		store:        store,
+		directory: directory, store: store,
 		core:         history,
 		indexSlots:   make(chan struct{}, 4),
 		publishLock:  make(chan struct{}, 1),
@@ -183,9 +184,16 @@ CREATE INDEX IF NOT EXISTS snapshot_snap_rollout ON snapshot_sessions(snapshot_i
 PRAGMA user_version=3;
 `
 
-// Keep the connection pool available throughout an operation, excluding Close
-// and Reclaim. Only the first caller has to take the exclusive lock to open it.
 func (s *Service) acquireDatabase(ctx context.Context) (*sql.DB, func(), error) {
+	return s.acquireIndex(ctx, true)
+}
+
+func (s *Service) indexPath() string { return filepath.Join(s.directory, "recall.db") }
+
+// Keep the pool available throughout an operation, excluding Close and Reclaim.
+// A deletion may skip an absent index, but must reopen a persisted one even
+// when this workspace no longer runs background indexing.
+func (s *Service) acquireIndex(ctx context.Context, create bool) (*sql.DB, func(), error) {
 	for {
 		s.mu.RLock()
 		if s.closed {
@@ -194,6 +202,15 @@ func (s *Service) acquireDatabase(ctx context.Context) (*sql.DB, func(), error) 
 		}
 		if s.db != nil {
 			return s.db, s.mu.RUnlock, nil
+		}
+		if !create {
+			if _, err := os.Stat(s.indexPath()); err != nil {
+				s.mu.RUnlock()
+				if os.IsNotExist(err) {
+					return nil, nil, ctx.Err()
+				}
+				return nil, nil, err
+			}
 		}
 		s.mu.RUnlock()
 		s.mu.Lock()
@@ -234,7 +251,7 @@ func (s *Service) database(ctx context.Context) (*sql.DB, error) {
 	if s.db != nil {
 		return s.db, nil
 	}
-	path := filepath.Join(s.store.Directory, "recall.db")
+	path := s.indexPath()
 	db, err := openRecallSQLite(path)
 	if err != nil {
 		return nil, err

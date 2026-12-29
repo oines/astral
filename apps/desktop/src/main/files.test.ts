@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, realpath, rm, stat, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -40,6 +40,22 @@ beforeEach(async () => {
 afterEach(async () => { await rm(root, { recursive: true, force: true }) })
 
 describe('Desktop file locations', () => {
+  it('checks selected local files by metadata only, preserving the exact path', async () => {
+    const path = join(root, '实验 ① #1 + 50%.txt')
+    await writeFile(path, '')
+    await truncate(path, 512 * 1024 * 1024 + 1)
+    const info = await stat(path)
+    const original = { computerID: target.computerID, bootID: computer.boot_id, path, size: info.size, modified: Math.floor(info.mtimeMs) }
+    await expect(files.originalPath(original)).resolves.toBe(path)
+    expect(request).toHaveBeenCalledExactlyOnceWith('/api/v1/computers')
+    expect(shell.showItemInFolder).not.toHaveBeenCalled()
+    expect(shell.openPath).not.toHaveBeenCalled()
+    for (const patch of [{ computerID: 'remote' }, { bootID: 'old-boot' }, { size: 0 }, { modified: 0 }, { path: root }, { path: 'relative.txt' }]) {
+      await expect(files.originalPath({ ...original, ...patch })).rejects.toThrow()
+    }
+    await rm(path)
+    await expect(files.originalPath(original)).rejects.toThrow()
+  })
   it('selects the authoritative reference snapshot instead of a renderer path', async () => {
     expect(await files.canReveal({ ...target, path: report })).toBe(true)
     await files.reveal({ ...target, path: report })
@@ -120,7 +136,7 @@ describe('Desktop file locations', () => {
     const listeners = new Map<string, (event: IpcMainInvokeEvent, target: unknown) => unknown>()
     const sender = vi.fn(() => { throw new Error('Untrusted frame') })
     registerDesktopFileHandlers({ handle: (channel, listener) => { listeners.set(channel, listener) } }, sender, files)
-    for (const channel of ['astral:files-can-reveal', 'astral:files-reveal']) expect(() => listeners.get(channel)!({} as IpcMainInvokeEvent, target)).toThrow('Untrusted frame')
+    for (const channel of ['astral:files-can-reveal', 'astral:files-reveal', 'astral:files-original-path']) expect(() => listeners.get(channel)!({} as IpcMainInvokeEvent, target)).toThrow('Untrusted frame')
     expect(request).not.toHaveBeenCalled()
     expect(shell.showItemInFolder).not.toHaveBeenCalled()
   })

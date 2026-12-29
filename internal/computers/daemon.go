@@ -114,7 +114,7 @@ func NewDaemon(root string, credentials Credentials) (*Daemon, error) {
 			return nil, fmt.Errorf("invalid container information: %w", err)
 		}
 	}
-	capabilities := []string{EnvironmentDiscoveryCapability, FileListCapability, ProcessStreamCapability}
+	capabilities := []string{EnvironmentDiscoveryCapability, customDiscoveryCapability, extendedDiscoveryCapability, FileListCapability, ProcessStreamCapability}
 	var managed *managedSkills
 	var initialCWD string
 	if credentials.Temporary {
@@ -123,7 +123,7 @@ func NewDaemon(root string, credentials Credentials) (*Daemon, error) {
 		}
 	} else {
 		capabilities = append(capabilities, ManagedSkillsCapability)
-		managed = newManagedSkills(root)
+		managed = newLocalSkills(root)
 	}
 	return &Daemon{Root: root, Credentials: credentials, Temporary: credentials.Temporary, Hello: Hello{BootID: domain.ID("boot"), Hostname: hostname, OS: runtime.GOOS, Arch: runtime.GOARCH, Shell: shell, Home: home, Root: root, InitialCWD: initialCWD, Container: container, Capabilities: capabilities},
 		httpClient: client, gateways: map[string]*localGateway{}, processes: map[string]*daemonProcess{}, apiTokens: map[string]*daemonProcess{},
@@ -185,6 +185,11 @@ func (d *Daemon) Connect(ctx context.Context) error {
 	stopDialCancel()
 	if err != nil {
 		return err
+	}
+	// Recovery may replace files. Do it only when the authenticated server
+	// has enabled managed Skills. Local directory discovery remains independent.
+	if capabilities.ManagedSkills && d.skills != nil && d.skills.state.Load() == nil {
+		d.skills.initialize()
 	}
 	d.mu.Lock()
 	if d.closed {
@@ -513,6 +518,9 @@ func (d *Daemon) handle(ctx context.Context, generation *daemonConnection, reque
 	}
 	switch request.Method {
 	case skillStatusMethod, skillExportMethod:
+		if generation.skillChanges == nil {
+			return domain.Missing("daemon method", request.Method)
+		}
 		return d.handleManagedSkills(ctx, request, out)
 	}
 	var call Call
@@ -543,8 +551,12 @@ func (d *Daemon) handle(ctx context.Context, generation *daemonConnection, reque
 	if err != nil {
 		return err
 	}
-	if request.Method == EnvironmentDiscoveryCapability {
-		result, err := discoverEnvironment(ctx, d.Hello.Home, call.Binding, d.skills)
+	if request.Method == EnvironmentDiscoveryCapability || request.Method == customDiscoveryCapability || request.Method == extendedDiscoveryCapability {
+		if request.Method != discoveryMethod(call.Discovery) {
+			return domain.Invalid("invalid environment discovery request")
+		}
+		scanner := environmentScanner{ctx: ctx, managed: d.skills}
+		result, err := scanner.discover(d.Hello.Home, call.Binding, generation.skillChanges != nil, call.Discovery)
 		if err != nil {
 			return err
 		}
@@ -577,12 +589,23 @@ func (d *Daemon) handle(ctx context.Context, generation *daemonConnection, reque
 		}
 		return out.JSON(struct{}{})
 	case "file.stat", "file.read":
-		path, err := fs.ResolvePath(ctx, call.Path, true)
-		if err != nil {
-			return err
+		path := call.Path
+		original := call.Reference || strings.HasPrefix(call.Version, originalVersionPrefix)
+		if original {
+			// The native picker already supplied an absolute OS path. Shell
+			// spelling corrections could select a different file, even on a retry.
+			if !AbsoluteTargetPath(runtime.GOOS, path) {
+				return domain.Invalid("an absolute file path is required")
+			}
+		} else {
+			resolved, err := fs.ResolvePath(ctx, path, true)
+			if err != nil {
+				return err
+			}
+			path = resolved.Path
 		}
 		// Opening a FIFO must not wait for a writer before the regular-file check.
-		file, err := os.OpenFile(path.Path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			return &transport.Error{Code: "file_unavailable", Message: err.Error(), Outcome: "not_executed"}
 		}
@@ -591,14 +614,16 @@ func (d *Daemon) handle(ctx context.Context, generation *daemonConnection, reque
 		if err != nil || !stat.Mode().IsRegular() {
 			return domain.Invalid("file must be a regular file")
 		}
-		info := FileInfo{Path: path.Path, Name: stat.Name(), Size: stat.Size(), ModTime: stat.ModTime(), MediaType: fileMediaType(path.Path)}
-		if call.Version != "" {
+		info := FileInfo{Path: path, Name: stat.Name(), Size: stat.Size(), ModTime: stat.ModTime(), MediaType: fileMediaType(path)}
+		if original {
+			info.Version = originalVersion(stat)
+		} else if call.Version != "" {
 			if info.Version, err = d.fileVersions.version(ctx, file, stat); err != nil {
 				return err
 			}
-			if info.Version != call.Version {
-				return domain.Conflict("source file version changed")
-			}
+		}
+		if call.Version != "" && info.Version != call.Version {
+			return domain.Conflict("source file version changed")
 		}
 		if request.Method == "file.stat" {
 			return out.JSON(info)
