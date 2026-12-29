@@ -5,12 +5,22 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
-import { bindDaemonReleaseFixture } from './daemon-update-fixture.mjs'
+import { bindDaemonReleaseFixture, copyDaemonUpdateSource } from './daemon-update-fixture.mjs'
 
 const exec = promisify(execFile)
 const directEnvironment = { ...process.env, ASTRAL_GITHUB_PROXY: '' }
+
+test('native update builds include host/schema in the isolated source tree', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'astral-daemon-source-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  await copyDaemonUpdateSource(fileURLToPath(new URL('../', import.meta.url)), root)
+  for (const file of ['go.mod', 'go.sum', 'cmd/astral/main.go', 'cmd/daemon/main.go', 'internal/domain/types.go', 'host/schema/types.go']) {
+    assert.ok((await fs.stat(path.join(root, file))).isFile(), file)
+  }
+})
 
 test('native update acceptance routes the current release client and retains source validation', async () => {
   const source = await fs.readFile(new URL('../internal/releasefeed/releases.go', import.meta.url), 'utf8')

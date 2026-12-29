@@ -6,14 +6,14 @@ import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:https'
 import path from 'node:path'
 import { userInfo } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { bindDaemonReleaseFixture } from './daemon-update-fixture.mjs'
+import { bindDaemonReleaseFixture, copyDaemonUpdateSource } from './daemon-update-fixture.mjs'
 
 if (process.env.CI !== 'true' || process.env.GITHUB_ACTIONS !== 'true' || !process.env.RUNNER_TEMP) throw new Error('Real Daemon update acceptance requires a disposable GitHub Actions user; never run on a developer account.')
 if (!['darwin', 'win32', 'linux'].includes(process.platform)) throw new Error('Unsupported native Daemon update platform.')
@@ -160,10 +160,7 @@ func main(){pub,key,e:=ed25519.GenerateKey(rand.Reader);if e!=nil{panic(e)};cert
   await new Promise(resolve => release.listen(0, '127.0.0.1', resolve))
   const releaseAddress = `127.0.0.1:${release.address().port}`
   await mkdir(source)
-  for (const file of ['go.mod', 'go.sum']) await copyFile(path.join(repository, file), path.join(source, file))
-  await cp(path.join(repository, 'internal'), path.join(source, 'internal'), { recursive: true, filter: name => !name.endsWith('_test.go') })
-  await cp(path.join(repository, 'cmd/astral'), path.join(source, 'cmd/astral'), { recursive: true })
-  await cp(path.join(repository, 'cmd/daemon'), path.join(source, 'cmd/daemon'), { recursive: true })
+  await copyDaemonUpdateSource(repository, source)
   const releaseSource = path.join(source, 'internal/releasefeed/releases.go')
   const original = await readFile(path.join(repository, 'internal/releasefeed/releases.go'), 'utf8')
   await writeFile(releaseSource, bindDaemonReleaseFixture(original, tls.cert, releaseAddress))

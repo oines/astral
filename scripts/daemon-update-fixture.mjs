@@ -1,4 +1,13 @@
 import assert from 'node:assert/strict'
+import { copyFile, cp } from 'node:fs/promises'
+import path from 'node:path'
+
+export async function copyDaemonUpdateSource(repository, source) {
+  for (const file of ['go.mod', 'go.sum']) await copyFile(path.join(repository, file), path.join(source, file))
+  for (const dir of ['cmd/astral', 'cmd/daemon', 'internal', 'host']) {
+    await cp(path.join(repository, dir), path.join(source, dir), { recursive: true, filter: name => !name.endsWith('_test.go') })
+  }
+}
 
 // Route only releasefeed's HTTP client in the disposable Go source copy.
 // Production URLs, redirect policy, timeouts and all other clients are retained.
