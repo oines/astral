@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -580,8 +581,21 @@ func (a *API) upload(w http.ResponseWriter, r *http.Request) {
 		httpcontract.Failure(w, r, domain.Invalid("attachment filename is required"))
 		return
 	}
-	ref, err := h.Files.Upload(r.Context(), b, name, http.MaxBytesReader(w, r.Body, 512<<20))
+	// The embedding host may impose an account-specific http.MaxBytesReader.
+	// Preserve its read error through the transfer so partial uploads are cancelled.
+	ref, err := h.Files.Upload(r.Context(), b, name, r.Body)
 	if err != nil {
+		var oversized *http.MaxBytesError
+		switch {
+		case errors.As(err, &oversized):
+			limit := fmt.Sprintf("%d bytes", oversized.Limit)
+			if oversized.Limit%(1<<20) == 0 {
+				limit = fmt.Sprintf("%d MiB", oversized.Limit>>20)
+			}
+			err = &domain.Error{Status: http.StatusRequestEntityTooLarge, Code: "attachment_too_large", Message: "Attachment exceeds the upload limit of " + limit + "."}
+		case errors.Is(err, io.ErrUnexpectedEOF):
+			err = domain.Invalid("Attachment upload interrupted before all bytes were received.")
+		}
 		httpcontract.Failure(w, r, err)
 		return
 	}
