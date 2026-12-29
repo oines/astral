@@ -179,6 +179,51 @@ func TestDesktopOriginalIsNotCopiedAndVisionHistoryIsIndependent(t *testing.T) {
 	t.Fatal("missing input in history")
 }
 
+func TestDesktopOriginalUsesExactSelectedPath(t *testing.T) {
+	p := testkit.New(t, 1, func(context.Context, int, map[string]any) any { return testkit.Text("seen") })
+	_, server := apiFixture(t, p)
+	in := localReferenceFixture(t, p)
+	dir := t.TempDir()
+	// Equally sized files can differ only in the kind of space in the name.
+	// An OS picker selects one exact path, even when a shell spelling exists.
+	in.Path = filepath.Join(dir, "记录\u3000表.txt")
+	for name, contents := range map[string]string{in.Path: "picked", filepath.Join(dir, "记录 表.txt"): "decoy!"} {
+		if err := os.WriteFile(name, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := postReference(t, p, server, in, 200)
+	if out.File.Path != in.Path {
+		t.Fatalf("registered %q, selected %q", out.File.Path, in.Path)
+	}
+	if _, err := p.Harness.Submit(p.Context, p.Session.ID, harness.InputRequest{ID: "literal", Files: []string{out.URI}}); err != nil {
+		t.Fatal(err)
+	}
+	p.Idle(t, p.Session.ID)
+	content := "/api/v1/files/" + out.File.ID + "/content?session_id=" + p.Session.ID
+	response := request(t, p.Context, server, "GET", content, nil, true)
+	data, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != 200 || string(data) != "picked" {
+		t.Fatalf("preview: HTTP %d, %q, %v", response.StatusCode, data, err)
+	}
+	if err := os.Remove(in.Path); err != nil {
+		t.Fatal(err)
+	}
+	response = request(t, p.Context, server, "GET", content, nil, true)
+	response.Body.Close()
+	if response.StatusCode != 404 {
+		t.Fatalf("removed original: HTTP %d", response.StatusCode)
+	}
+	postReference(t, p, server, in, 404)
+	// A missing ASCII apostrophe must not resolve to a nearby typographic one.
+	if err := os.WriteFile(filepath.Join(dir, "O’Brien.txt"), []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	in.Path = filepath.Join(dir, "O'Brien.txt")
+	postReference(t, p, server, in, 404)
+}
+
 func TestDesktopOriginalRejectsWrongTargetAndStaleDraft(t *testing.T) {
 	p := testkit.New(t, 2, func(context.Context, int, map[string]any) any { return testkit.Text("unused") })
 	api, server := apiFixture(t, p)

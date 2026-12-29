@@ -226,6 +226,38 @@ func TestOwnerDirectoryDefaultDoesNotBindBrowsingToTaskCWD(t *testing.T) {
 	}
 }
 
+func TestOwnerFileBrowserPreservesNativeAbsolutePaths(t *testing.T) {
+	p := testkit.New(t, 1, func(context.Context, int, map[string]any) any { return testkit.Text("unused") })
+	_, server := apiFixture(t, p)
+	base := t.TempDir()
+	for name, data := range map[string]string{"project\u00a0one": "picked", "project one": "decoy!"} {
+		dir := filepath.Join(base, name)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "report.txt"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.Join(base, "project\u00a0one")
+	path := filepath.Join(dir, "report.txt")
+	source := p.Session.ComputerID
+	response := request(t, p.Context, server, "GET", "/api/v1/computers/"+source+"/files/directory"+fileQuery(p.Session.ID, path), nil, true)
+	var page computers.DirectoryPage
+	err := json.NewDecoder(response.Body).Decode(&page)
+	response.Body.Close()
+	if err != nil || response.StatusCode != 200 || page.Path != dir || len(page.Entries) != 1 || page.Entries[0].Path != path {
+		t.Errorf("wrong directory for %q: %+v, HTTP %d, %v", path, page, response.StatusCode, err)
+	}
+	content := "/api/v1/sessions/" + p.Session.ID + "/computers/" + source + "/files/content?path=" + url.QueryEscape(path)
+	response = request(t, p.Context, server, "GET", content, nil, true)
+	raw, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != 200 || string(raw) != "picked" {
+		t.Fatalf("wrong preview for %q: %q, HTTP %d, %v", path, raw, response.StatusCode, err)
+	}
+}
+
 func TestOwnerPathFilePreviewAndRange(t *testing.T) {
 	p := testkit.New(t, 2, func(context.Context, int, map[string]any) any { return testkit.Text("unused") })
 	_, server := apiFixture(t, p)

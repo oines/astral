@@ -589,12 +589,23 @@ func (d *Daemon) handle(ctx context.Context, generation *daemonConnection, reque
 		}
 		return out.JSON(struct{}{})
 	case "file.stat", "file.read":
-		path, err := fs.ResolvePath(ctx, call.Path, true)
-		if err != nil {
-			return err
+		path := call.Path
+		original := call.Reference || strings.HasPrefix(call.Version, originalVersionPrefix)
+		if original {
+			// The native picker already supplied an absolute OS path. Shell
+			// spelling corrections could select a different file, even on a retry.
+			if !AbsoluteTargetPath(runtime.GOOS, path) {
+				return domain.Invalid("an absolute file path is required")
+			}
+		} else {
+			resolved, err := fs.ResolvePath(ctx, path, true)
+			if err != nil {
+				return err
+			}
+			path = resolved.Path
 		}
 		// Opening a FIFO must not wait for a writer before the regular-file check.
-		file, err := os.OpenFile(path.Path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			return &transport.Error{Code: "file_unavailable", Message: err.Error(), Outcome: "not_executed"}
 		}
@@ -603,8 +614,8 @@ func (d *Daemon) handle(ctx context.Context, generation *daemonConnection, reque
 		if err != nil || !stat.Mode().IsRegular() {
 			return domain.Invalid("file must be a regular file")
 		}
-		info := FileInfo{Path: path.Path, Name: stat.Name(), Size: stat.Size(), ModTime: stat.ModTime(), MediaType: fileMediaType(path.Path)}
-		if call.Reference || strings.HasPrefix(call.Version, originalVersionPrefix) {
+		info := FileInfo{Path: path, Name: stat.Name(), Size: stat.Size(), ModTime: stat.ModTime(), MediaType: fileMediaType(path)}
+		if original {
 			info.Version = originalVersion(stat)
 		} else if call.Version != "" {
 			if info.Version, err = d.fileVersions.version(ctx, file, stat); err != nil {

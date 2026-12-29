@@ -187,7 +187,9 @@ func (a *API) computerFileContent(w http.ResponseWriter, r *http.Request) {
 	if releaseBinding != nil {
 		defer releaseBinding()
 	}
-	a.streamComputerFile(w, r, computers.Call{Binding: binding, Path: path}, "", nil)
+	// Read a directory entry with the same exact native spelling used to list it.
+	target := a.Config.Harness.Hub.Status(domain.Computer{Meta: domain.Meta{ID: binding.ComputerID}})
+	a.streamComputerFile(w, r, computers.Call{Binding: binding, Path: path, Reference: computers.AbsoluteTargetPath(target.OS, path)}, "", nil)
 }
 
 func fileBrowserError(err error) error {
