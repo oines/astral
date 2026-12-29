@@ -37,6 +37,9 @@ func (r *runtime) hostTools() []core.Tool {
 	if r.usesSubagents() {
 		tools = append(tools, spawnAgentTool{runtime: r}, agentControlTool{runtime: r})
 	}
+	if r.usesWorkGraph() {
+		tools = append(tools, workTool{runtime: r})
+	}
 	if r.service.options.Services.Channels {
 		tools = append(tools, sendMessageTool{runtime: r})
 	}

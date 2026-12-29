@@ -87,9 +87,10 @@ type Excerpt struct {
 }
 
 type Hit struct {
-	SessionID         string `json:"session_id"`
-	SessionTitle      string `json:"session_title"`
-	SessionMatchCount int    `json:"session_match_count,omitempty" description:"Matching blocks in this Session when group_by=session (exact for standard word/2-char-CJK queries; candidate count for phrase or case-sensitive queries)."`
+	WorkIDs           []string `json:"work_ids,omitempty"`
+	SessionID         string   `json:"session_id"`
+	SessionTitle      string   `json:"session_title"`
+	SessionMatchCount int      `json:"session_match_count,omitempty" description:"Matching blocks in this Session when group_by=session (exact for standard word/2-char-CJK queries; candidate count for phrase or case-sensitive queries)."`
 	Excerpt
 	MatchCount int `json:"match_count"`
 }
@@ -124,6 +125,8 @@ type OutlineRequest struct {
 }
 
 type OutlineItem struct {
+	WorkIDs        []string  `json:"work_ids,omitempty"`
+	ResultWorkIDs  []string  `json:"result_work_ids,omitempty"`
 	EntryID        string    `json:"entry_id"`
 	Time           time.Time `json:"time"`
 	Kind           string    `json:"kind"`

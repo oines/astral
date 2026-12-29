@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRenderer, defineAsyncComponent, defineComponent, h, nextTick, ref, shallowRef, ssrContextKey, type RenderFunction, type Component, type Ref, type ShallowRef } from 'vue'
 import type { FileRef } from '../../lib/types'
 import type { FilePreviewResource } from '../../composables/useFileService'
+import { quoteTarget, type QuoteTarget } from '../../lib/file-quote'
 import FilePreview from './FilePreview.vue'
 
 const fixture = vi.hoisted(() => ({ renderer: undefined as unknown as Component, refreshRemount: false, createComponent: undefined as undefined | (() => Component), preview: undefined as unknown as ShallowRef<FilePreviewResource | undefined>, busy: undefined as unknown as Ref<boolean>, reload: vi.fn(), writeClipboard: vi.fn<(text: string) => Promise<boolean>>() }))
@@ -16,7 +17,7 @@ vi.mock('./renderers/DownloadFilePreview.vue', async () => {
 })
 vi.mock('./preview-registry', () => ({ selectFilePreview: () => ({ id: 'custom-renderer', labelKey: 'customRendererLabel', component: fixture.renderer, createComponent: fixture.createComponent, refreshRemount: fixture.refreshRemount }) }))
 vi.mock('../../composables/useFilePreview', () => ({ useFilePreview: () => ({ preview: fixture.preview, busy: fixture.busy, error: ref(''), reload: fixture.reload }) }))
-vi.mock('../../composables/useFileReveal', () => ({ useFileReveal: () => ({ available: ref(false), busy: ref(false), error: ref(''), labelKey: ref('reveal'), reveal: vi.fn() }) }))
+vi.mock('../../composables/useFileReveal', () => ({ useFileReveal: () => ({ available: ref(true), busy: ref(false), error: ref(''), labelKey: ref('reveal'), reveal: vi.fn() }) }))
 vi.mock('../../lib/browser', async importOriginal => ({ ...await importOriginal<object>(), copyToClipboard: fixture.writeClipboard }))
 vi.mock('@astral/ui', async () => {
   const { defineComponent, h, ref } = await import('vue')
@@ -58,11 +59,12 @@ function clientRender(): RenderFunction {
   if (template.errors.length) throw new Error(template.errors.map(String).join('\n'))
   return new Function('Vue', template.code)(Vue) as RenderFunction
 }
-function mount() {
+function mount(target?: QuoteTarget) {
   const root = node('root')
   const source = shallowRef(file)
   const Child = Object.assign({}, FilePreview, { render: clientRender() })
   const app = renderer.createApp({ setup: () => () => h(Child, { file: source.value, sessionID: 'session', computerName: 'Work computer' }) })
+  if (target) app.provide(quoteTarget, target)
   app.provide(ssrContextKey, { modules: new Set() })
   const unhandled = vi.fn()
   app.config.errorHandler = unhandled
@@ -82,6 +84,21 @@ beforeEach(() => {
 afterEach(() => { for (const stop of unmount.splice(0)) stop() })
 
 describe('file preview renderer isolation', () => {
+  it('keeps all five actions outside the reading area and labels the compact buttons', async () => {
+    const quoteFile = vi.fn()
+    const { root } = mount({ canQuote: () => true, quoteFile })
+    const toolbar = all(root).find(el => el.props.class === 'file-preview-toolbar')!
+    const scroller = all(root).find(el => el.props.onScrollPassive)!
+    expect(scroller.parent).toBe(toolbar.parent)
+    expect(text(scroller)).toContain(file.path)
+    expect(text(scroller)).toContain('preview ready')
+    const controls = all(toolbar).filter(el => el.tag === 'button' || el.tag === 'a')
+    const names = ['workspaceQuoteFile', 'filesRefreshPreview', 'filesCopyContent', 'reveal', 'download']
+    expect(controls.map(el => el.props['aria-label'])).toEqual(names)
+    expect(controls.map(el => el.props.title)).toEqual(names)
+    await (controls[0]!.props.onClick as () => void)()
+    expect(quoteFile).toHaveBeenCalledExactlyOnceWith('session', file)
+  })
   it('contains a rendering error and keeps download/retry available without failing the workspace', async () => {
     fixture.renderer = defineComponent({ setup: () => () => { throw new Error('Renderer parse failure') } })
     const { root, unhandled } = mount()

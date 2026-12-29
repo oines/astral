@@ -2,12 +2,12 @@
 import { useAstralConnection } from '../connection'
 import { useAstralNavigation } from '../navigation'
 import { useAstralHost, useStorageKey } from '../host'
-import { computed, onBeforeUnmount, provide, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { compactSession, forkSession } from '@astral/sdk'
 import { Button, Modal, useDelayedPending } from '@astral/ui'
-import { ArrowRight, Download, PanelLeftClose, PanelLeftOpen, PanelRightOpen, AstralLogo } from '@astral/icons'
+import { ArrowRight, Download, PanelLeftClose, PanelLeftOpen, PanelRightOpen, AstralLogo, GitBranch } from '@astral/icons'
 import { useAppStore } from '../stores/app'
 import { useSurfaceStore } from '../stores/surface'
 import { useSession } from '../composables/useSession'
@@ -17,10 +17,13 @@ import type { TranscriptPosition } from '../lib/transcript-position'
 import { errorText, newMeta, request } from '../lib/api'
 import { randomID } from '../lib/browser'
 import { sessionWithMetadata } from '../lib/session-presentation'
+import { workChat, type WorkScope } from '../lib/work-refs'
 import { quoteTarget } from '../lib/file-quote'
 import Sidebar from '../components/Sidebar.vue'
 import Composer from '../components/Composer.vue'
 import Transcript from '../components/Transcript.vue'
+import WorkOriginal from '../components/work/WorkOriginal.vue'
+import type { WorkOrigin } from '../lib/work-graph'
 import ChatLoading from '../components/ChatLoading.vue'
 import ContextSurface from '../components/ContextSurface.vue'
 import SchedulesPage from './SchedulesPage.vue'
@@ -51,6 +54,48 @@ const readonly = computed(() => !!view.value?.subagent_parent_id)
 const archived = computed(() => !!view.value?.archived)
 const composer = useTemplateRef<InstanceType<typeof Composer>>('composer')
 const panel = useTemplateRef<InstanceType<typeof ContextSurface>>('panel')
+function currentGraph(scope: WorkScope) {
+  return scope.bot === app.activeAgentID && scope.session === id.value &&
+    surface.current?.kind === 'graph' && surface.current.id === scope.bot
+}
+const transcript = useTemplateRef('transcript')
+const reading = shallowRef<{ origin: WorkOrigin; key: number }>()
+let navigation = 0
+function returnToChat() {
+  navigation++
+  reading.value = undefined
+}
+watch([id, () => app.activeAgentID, () => app.data?.work_graph, showSchedules], returnToChat, { flush: 'sync' })
+watch(() => surface.graphFull, full => { if (full) returnToChat() })
+watch(() => app.deletedSessions, removed => {
+  if (reading.value && removed?.has(reading.value.origin.session_id)) returnToChat()
+}, { deep: true })
+provide(workChat, {
+  writable: computed(() => !!composer.value?.canReferenceWork),
+  quote(scope, refs) {
+    if (!currentGraph(scope)) return
+    returnToChat()
+    if (composer.value?.quoteWork(scope, refs) && !surface.graphFull) panel.value?.closeOverlay()
+  },
+  async original(scope, origin) {
+    if (!currentGraph(scope) || app.deletedSessions.has(origin.session_id)) return
+    const key = ++navigation
+    surface.graphFull = false
+    panel.value?.closeOverlay()
+    if (origin.session_id === id.value) {
+      reading.value = undefined
+      await nextTick()
+      if (key !== navigation || await transcript.value?.reveal(origin)) return
+    }
+    if (key === navigation) reading.value = { origin, key }
+  },
+})
+watch([() => surface.current?.kind, () => surface.rootID, () => app.activeAgentID], () => {
+  surface.graphFull = false
+}, { flush: 'sync' })
+watch(() => app.activeAgentID, () => {
+  if (!id.value && surface.current?.kind === 'graph') surface.closeTab(surface.current.key)
+})
 provide(quoteTarget, {
   canQuote: sessionID => sessionID === id.value && !!composer.value?.canQuote(sessionID),
   quoteFile(sessionID, file) {
@@ -133,6 +178,7 @@ watch(archived, value => { if (value) compact.value = false })
 watch(showSchedules, visible => { if (visible) surface.close() })
 function shortcut(e: KeyboardEvent) {
   if (nav.inSettings(route.path) || e.defaultPrevented) return
+  if (e.key === 'Escape' && reading.value && !surface.current) { e.preventDefault(); returnToChat(); return }
   if (e.key === 'Escape' && app.sidebar && window.innerWidth < 760) { e.preventDefault(); app.sidebar = false }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); void router.push(nav.home) }
 }
@@ -148,7 +194,7 @@ watch(id, value => {
 <template>
   <div
     class="chat-layout"
-    :class="{ 'sidebar-hidden': !app.sidebar }"
+    :class="{ 'sidebar-hidden': !app.sidebar, 'work-graph-full': surface.graphFull }"
   >
     <Button
       ref="sidebarToggle"
@@ -165,10 +211,20 @@ watch(id, value => {
       <PanelLeftOpen v-else />
     </Button>
     <div
-      v-if="$slots['workspace-actions'] && !surface.current && !showSchedules"
+      v-if="($slots['workspace-actions'] || app.data?.work_graph && activeAgent) && !surface.current && !showSchedules"
       class="workspace-launch-tools"
       :class="{ 'with-reopen': id }"
     >
+      <Button
+        v-if="app.data?.work_graph && activeAgent"
+        size="icon"
+        variant="ghost"
+        :title="t('work.name')"
+        :aria-label="t('work.name')"
+        @click="surface.graph(activeAgent.id)"
+      >
+        <GitBranch />
+      </Button>
       <slot
         name="workspace-actions"
         :open="false"
@@ -209,7 +265,16 @@ watch(id, value => {
       class="chat-workspace"
       :class="{ 'resizing-surface': resizingSurface }"
     >
-      <main class="chat-main">
+      <main
+        class="chat-main"
+        :class="{ 'reading-original': reading }"
+      >
+        <WorkOriginal
+          v-if="reading"
+          :key="reading.key"
+          :origin="reading.origin"
+          @close="returnToChat"
+        />
         <KeepAlive>
           <SchedulesPage v-if="showSchedules" />
         </KeepAlive>
@@ -220,6 +285,7 @@ watch(id, value => {
               <h1>{{ t('welcome') }}</h1>
               <Composer
                 :key="app.activeAgentID"
+                ref="composer"
                 :view="initialView"
                 :live="true"
                 @started="started"
@@ -264,7 +330,9 @@ watch(id, value => {
             {{ error || live.error.value }}
           </div>
           <Transcript
+            v-show="!reading"
             :key="id"
+            ref="transcript"
             :state="live.state.value"
             :session-i-d="id"
             :load-older="live.older"

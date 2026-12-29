@@ -123,9 +123,11 @@ test('headless recovery fixture only resets Host migration state and preserves c
   const data = await mkdtemp(path.join(tmpdir(), 'astral-headless-migration-fixture-'))
   t.after(() => rm(data, { recursive: true, force: true }))
   await execute('python3', ['-c', `import pathlib,sqlite3,sys
-for name,version in (('astral.db',7),('core.db',12)):
+for name,version in (('astral.db',8),('core.db',12)):
     with sqlite3.connect(pathlib.Path(sys.argv[1])/name) as db:
-        if name=='astral.db': db.execute('CREATE TABLE auxiliary_usage(slot INTEGER)')
+        if name=='astral.db':
+            for table in ['work_nodes', 'work_sources', 'work_refs', 'work_dependencies', 'work_receipts', 'auxiliary_usage']:
+                db.execute('CREATE TABLE '+table+'(slot INTEGER)')
         db.execute('CREATE TABLE goose_db_version(version_id INTEGER,is_applied INTEGER)')
         db.execute('INSERT INTO goose_db_version VALUES(?,1)',(version,))
         db.execute('CREATE TABLE retained_content(body TEXT)')
@@ -142,7 +144,7 @@ for name in ('astral.db','core.db'):
         result[name]={'schema':db.execute('PRAGMA user_version').fetchone()[0],
           'ledger':db.execute("SELECT count(*) FROM sqlite_schema WHERE name='goose_db_version'").fetchone()[0],
           'content':db.execute('SELECT body FROM retained_content').fetchone()[0]}
-        if name=='astral.db': assert db.execute("SELECT count(*) FROM sqlite_schema WHERE name='auxiliary_usage'").fetchone()[0]==0
+        if name=='astral.db': assert db.execute("SELECT count(*) FROM sqlite_schema WHERE name='auxiliary_usage' OR name GLOB 'work_*'").fetchone()[0]==0
 print(json.dumps(result))
 `, data], { encoding: 'utf8', timeout: 5000 })
   assert.deepEqual(JSON.parse(state.stdout), {

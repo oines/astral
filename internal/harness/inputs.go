@@ -15,6 +15,7 @@ import (
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/messages"
 	"github.com/oines/astral/internal/persistence"
+	"github.com/oines/astral/internal/workgraph"
 )
 
 type InputRequest schema.Input
@@ -69,15 +70,18 @@ func (s *Service) UpdatePending(ctx context.Context, id, inputID string, edit Pe
 	if err != nil {
 		return err
 	}
+	if len(metadata.WorkRefs) != 0 {
+		if _, err := r.validateInputWorkRefs(ctx, metadata.WorkRefs); err != nil {
+			return err
+		}
+	}
 	if edit.Text != nil {
 		if strings.TrimSpace(*edit.Text) == "" && len(metadata.Files) == 0 {
 			return domain.Invalid("message or attachment is required")
 		}
-		var updated core.Message
-		if metadata.Source == "acp" {
-			updated = messages.ACP(inputID, *edit.Text, metadata.Sender.Name, metadata.Client, receipt.AcceptedAt, metadata.Files)
-		} else {
-			updated = messages.Web(inputID, *edit.Text, metadata.Sender.Name, receipt.AcceptedAt, metadata.Files)
+		metadata.DisplayText = *edit.Text
+		updated := messages.OwnerMessage(metadata, receipt.AcceptedAt)
+		if metadata.Source == "web" {
 			// Preserve the original delivery hint even if a different client edits the queue.
 			if strings.HasSuffix(receipt.Message.Content[0].Text, "\n"+messages.WebReplyReminder) {
 				updated.Content[0].Text += "\n" + messages.WebReplyReminder
@@ -172,6 +176,13 @@ func (s *Service) Submit(ctx context.Context, id string, input InputRequest) (re
 	return s.submit(ctx, id, input, nil, nil)
 }
 
+func (r *runtime) validateInputWorkRefs(ctx context.Context, refs []string) ([]string, error) {
+	if !r.usesWorkGraph() {
+		return nil, domain.Invalid("work references are unavailable in this Session")
+	}
+	return r.service.WorkGraph.ValidateRefs(ctx, r.agentID, r.id, refs)
+}
+
 type acpPromptKey struct{}
 type acpPromptAdmission struct {
 	clientName string
@@ -204,6 +215,15 @@ func (s *Service) submit(ctx context.Context, id string, input InputRequest, acp
 		return InputReceipt{}, err
 	}
 	defer r.releaseRuntime()
+	if len(input.WorkRefs) > 0 {
+		input.WorkRefs, err = r.validateInputWorkRefs(ctx, input.WorkRefs)
+		if err != nil {
+			return InputReceipt{}, err
+		}
+		if err := r.prepareWorkSources(ctx); err != nil {
+			return InputReceipt{}, err
+		}
+	}
 	prepareOutside := hasInlineImages || len(input.Files) > 0
 	if prepareOutside {
 		release, err := r.preparingInputs.Lock(ctx, input.ID)
@@ -250,6 +270,11 @@ func (s *Service) submit(ctx context.Context, id string, input InputRequest, acp
 	if prepareOutside {
 		if receipt, exists, err := r.checkSubmitLocked(ctx, input.ID, hash, acp); err != nil || exists {
 			return receipt, err
+		}
+		if len(input.WorkRefs) != 0 {
+			if _, err := r.validateInputWorkRefs(ctx, input.WorkRefs); err != nil {
+				return InputReceipt{}, err
+			}
 		}
 		if hasInlineImages || original != nil {
 			var record domain.Session
@@ -305,12 +330,14 @@ func (r *runtime) prepareSubmitMessage(ctx context.Context, input InputRequest, 
 		}
 		files, frozen = append(files, uploaded...), prepared
 	}
-	var message core.Message
-	if acp != nil {
-		message = messages.ACP(input.ID, input.Text, "Owner", acp.clientName, at, files)
-	} else {
-		message = messages.Web(input.ID, input.Text, "Owner", at, files)
+	metadata := messages.Metadata{Source: "web", DeliveryID: input.ID, DisplayText: input.Text, Sender: domain.Sender{ID: "owner", Name: "Owner"}, Files: files, WorkRefs: input.WorkRefs}
+	if r.usesWorkGraph() {
+		metadata.WorkAnchor = workgraph.AnchorID("u", id, input.ID)
 	}
+	if acp != nil {
+		metadata.Source, metadata.Client = "acp", acp.clientName
+	}
+	message := messages.OwnerMessage(metadata, at)
 	if len(images) > 0 {
 		for i, part := range message.Content {
 			if image, ok := frozen[part.URL]; ok {

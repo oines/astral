@@ -4078,6 +4078,153 @@
         ],
         "type": "object"
       },
+      "astral_internal_domain_WorkNode": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string"
+          },
+          "child_session_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deleted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "entry_id": {
+            "type": "string"
+          },
+          "execution_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "input_id": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "session_id",
+          "title",
+          "version",
+          "revision",
+          "created_at",
+          "updated_at",
+          "observed_at"
+        ],
+        "type": "object"
+      },
+      "astral_internal_domain_WorkSource": {
+        "properties": {
+          "call_id": {
+            "type": "string"
+          },
+          "child_session_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "end": {
+            "type": "integer"
+          },
+          "entry_id": {
+            "type": "string"
+          },
+          "execution_id": {
+            "type": "string"
+          },
+          "head_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "input_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "part": {
+            "type": "integer"
+          },
+          "refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rollout_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "start": {
+            "type": "integer"
+          },
+          "work_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "observed_at",
+          "id",
+          "kind",
+          "session_id",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "astral_internal_gateway_Capabilities": {
         "properties": {
           "authentication": {
@@ -4188,6 +4335,17 @@
           "description",
           "method",
           "path"
+        ],
+        "type": "object"
+      },
+      "astral_internal_gateway_CiteHistory": {
+        "properties": {
+          "ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref"
         ],
         "type": "object"
       },
@@ -4747,6 +4905,17 @@
         ],
         "type": "object"
       },
+      "astral_internal_gateway_WorkAnchor": {
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
       "astral_internal_harness_ActivityStatus": {
         "properties": {
           "core_sequence": {
@@ -4851,6 +5020,12 @@
           },
           "text": {
             "type": "string"
+          },
+          "work_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -5444,6 +5619,9 @@
           },
           "version": {
             "type": "string"
+          },
+          "work_graph": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -6903,6 +7081,15 @@
           },
           "source": {
             "type": "string"
+          },
+          "work_anchor": {
+            "type": "string"
+          },
+          "work_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -7311,6 +7498,12 @@
           },
           "total_chars": {
             "type": "integer"
+          },
+          "work_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -7369,6 +7562,12 @@
           "result_ref": {
             "type": "string"
           },
+          "result_work_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "role": {
             "type": "string"
           },
@@ -7381,6 +7580,12 @@
           },
           "tool_name": {
             "type": "string"
+          },
+          "work_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -7633,6 +7838,25 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "astral_internal_recall_WorkLocation": {
+        "properties": {
+          "read_url": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "ref",
+          "read_url"
         ],
         "type": "object"
       },
@@ -8332,6 +8556,72 @@
           "truncated"
         ],
         "type": "object"
+      },
+      "astral_internal_workgraph_WorkAction": {
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "if_revision": {
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          },
+          "op": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "op"
+        ],
+        "type": "object"
+      },
+      "astral_internal_workgraph_WorkPage": {
+        "properties": {
+          "affected_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/astral_internal_domain_WorkNode"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "source_version": {
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/astral_internal_domain_WorkSource"
+            },
+            "type": "array"
+          },
+          "statuses": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "nodes",
+          "sources",
+          "revision"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -9008,6 +9298,228 @@
         ],
         "tags": [
           "Channels"
+        ]
+      }
+    },
+    "/api/v1/agents/{id}/work-graph": {
+      "get": {
+        "operationId": "workGraph",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "filter",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ids",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "anchor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "entry_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "execution_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "input_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "child_session_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ref",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "watch",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_workgraph_WorkPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "desktop": []
+          },
+          {
+            "webSessionHTTP": []
+          },
+          {
+            "webSessionHTTPS": []
+          }
+        ],
+        "tags": [
+          "Work graph"
+        ]
+      },
+      "post": {
+        "operationId": "manageWorkGraph",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/astral_internal_workgraph_WorkAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_workgraph_WorkPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "desktop": []
+          },
+          {
+            "webSessionHTTP": []
+          },
+          {
+            "webSessionHTTPS": []
+          }
+        ],
+        "tags": [
+          "Work graph"
         ]
       }
     },
@@ -12140,6 +12652,24 @@
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Read a bounded Owner trace window around a committed entry.",
+            "in": "query",
+            "name": "around_entry",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Center an Owner trace on an applied input or tool execution.",
+            "in": "query",
+            "name": "around_reference",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -17690,6 +18220,24 @@
             }
           },
           {
+            "description": "Read a bounded Owner trace window around a committed entry.",
+            "in": "query",
+            "name": "around_entry",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Center an Owner trace on an applied input or tool execution.",
+            "in": "query",
+            "name": "around_reference",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "in": "query",
             "name": "cursor",
             "required": false,
@@ -22228,6 +22776,96 @@
                     "$ref": "#/components/schemas/astral_internal_search_Result"
                   },
                   "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "command": []
+          }
+        ],
+        "tags": [
+          "Agent Gateway"
+        ]
+      }
+    },
+    "/v1/work-anchors": {
+      "post": {
+        "operationId": "citeHistory",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/astral_internal_gateway_CiteHistory"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_gateway_WorkAnchor"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "command": []
+          }
+        ],
+        "tags": [
+          "Agent Gateway"
+        ]
+      }
+    },
+    "/v1/work-anchors/{id}": {
+      "get": {
+        "operationId": "resolveWorkAnchor",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_recall_WorkLocation"
                 }
               }
             },

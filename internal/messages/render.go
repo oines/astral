@@ -43,6 +43,8 @@ type Metadata struct {
 	Client             string                `json:"client,omitempty"`
 	Platform           string                `json:"platform,omitempty"`
 	DeliveryID         string                `json:"delivery_id"`
+	WorkAnchor         string                `json:"work_anchor,omitempty"`
+	WorkRefs           []string              `json:"work_refs,omitempty"`
 	EventID            string                `json:"event_id,omitempty"`
 	ConversationID     string                `json:"conversation_id,omitempty"`
 	DisplayText        string                `json:"display_text"`
@@ -80,22 +82,31 @@ func AttachmentParts(files []domain.FileRef) (string, []core.Content) {
 }
 
 func Web(id, text, owner string, at time.Time, files []domain.FileRef) core.Message {
-	return ownerMessage(id, text, owner, "web", "", at, files)
+	return OwnerMessage(Metadata{Source: "web", DeliveryID: id, DisplayText: text, Sender: domain.Sender{ID: "owner", Name: owner}, Files: files}, at)
 }
 
 func ACP(id, text, owner, clientName string, at time.Time, files []domain.FileRef) core.Message {
-	return ownerMessage(id, text, owner, "acp", clientName, at, files)
+	return OwnerMessage(Metadata{Source: "acp", DeliveryID: id, DisplayText: text, Sender: domain.Sender{ID: "owner", Name: owner}, Client: clientName, Files: files}, at)
 }
 
-func ownerMessage(id, text, owner, source, clientName string, at time.Time, files []domain.FileRef) core.Message {
-	attachments, images := AttachmentParts(files)
+// OwnerMessage keeps work references in the envelope, outside the user's
+// displayed and indexed words. Editing the queued text reuses the same metadata.
+func OwnerMessage(m Metadata, at time.Time) core.Message {
+	attachments, images := AttachmentParts(m.Files)
 	client := ""
-	if clientName != "" {
-		client = ` client="` + Escape(clientName) + `"`
+	if m.Client != "" {
+		client = ` client="` + Escape(m.Client) + `"`
 	}
-	body := fmt.Sprintf("<message id=\"%s\" source=\"%s\"%s sender=\"%s\" sender-id=\"owner\" t=\"%s\">\n%s%s\n</message>",
-		Escape(id), source, client, Escape(owner), at.Format(time.RFC3339Nano), Escape(text), attachments)
-	metadata, _ := json.Marshal(Metadata{Source: source, Client: clientName, DeliveryID: id, DisplayText: text, Sender: domain.Sender{ID: "owner", Name: owner}, Files: files})
+	work := ""
+	if m.WorkAnchor != "" {
+		work = ` work_anchor="` + Escape(m.WorkAnchor) + `"`
+	}
+	if len(m.WorkRefs) > 0 {
+		work += ` work_refs="` + Escape(strings.Join(m.WorkRefs, " ")) + `"`
+	}
+	body := fmt.Sprintf("<message id=\"%s\" source=\"%s\"%s sender=\"%s\" sender-id=\"owner\" t=\"%s\"%s>\n%s%s\n</message>",
+		Escape(m.DeliveryID), m.Source, client, Escape(m.Sender.Name), at.Format(time.RFC3339Nano), work, Escape(m.DisplayText), attachments)
+	metadata, _ := json.Marshal(m)
 	return core.Message{Role: core.RoleUser, Content: append(core.Text(body), images...), Metadata: metadata}
 }
 

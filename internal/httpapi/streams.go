@@ -83,6 +83,13 @@ func (a *API) streamRoutes() {
 	sessionRoute[httpcontract.Empty, gateway.HistoryPage](a, "GET", "/sessions/{id}/timeline", sessionTimelineOperation, "Sessions", func(r *http.Request, _ httpcontract.Empty) (gateway.HistoryPage, error) {
 		query := r.URL.Query()
 		page := gateway.HistoryPage{Entries: []core.Entry{}}
+		anchor, reference := query.Get("around_entry"), query.Get("around_reference")
+		if anchor != "" || reference != "" {
+			if botID(r) != "" || query.Get("trace") != "true" || query.Has("activity_cursor") || query.Has("cursor") || anchor != "" && reference != "" {
+				return page, domain.Invalid("An entry window requires an Owner trace without cursors")
+			}
+			return timelineWindow(r.Context(), a.Config.Harness.CoreStore, r.PathValue("id"), anchor, reference, limit(r, 60))
+		}
 		view := historyView(r, "timeline")
 		cursor, err := a.historyCursor(r, view)
 		if err != nil {
@@ -103,7 +110,9 @@ func (a *API) streamRoutes() {
 			page.SubagentActivity, page.SubagentActivityCursor, page.SubagentActivityNextCursor = activity.Activities, activity.Cursor, activity.NextCursor
 		}
 		return page, nil
-	}, httpcontract.Parameter{Name: "cursor"}, httpcontract.Parameter{Name: "activity_cursor"}, httpcontract.Parameter{Name: "limit", Type: "integer"}, httpcontract.Parameter{Name: "trace", Type: "boolean"})
+	}, httpcontract.Parameter{Name: "around_entry", Description: "Read a bounded Owner trace window around a committed entry."},
+		httpcontract.Parameter{Name: "around_reference", Description: "Center an Owner trace on an applied input or tool execution."},
+		httpcontract.Parameter{Name: "cursor"}, httpcontract.Parameter{Name: "activity_cursor"}, httpcontract.Parameter{Name: "limit", Type: "integer"}, httpcontract.Parameter{Name: "trace", Type: "boolean"})
 
 	// Event schemas are part of the contract even though EventSource has its own
 	// lifecycle and must not be represented as a normal JSON mutation.

@@ -173,3 +173,42 @@ print("FULL_LEN", len(full["text"]), "HAS_MID", "MIDDLE_EXACT" in full["text"], 
 		t.Fatalf("malformed token should fail safely: err=%v out=%s", err, out)
 	}
 }
+
+func TestRecallWorkAnchors(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("requires python3")
+	}
+	t.Setenv("ASTRAL_API_TOKEN", "test")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/work-anchors/w_123", "/v1/work-anchors/u_abc":
+			_ = json.NewEncoder(w).Encode(map[string]string{"session_id": "s1", "ref": "resolved"})
+		case "/v1/work-anchors":
+			var input map[string]string
+			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&input) != nil || input["ref"] != "resolved" {
+				t.Error("citation missing")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "e_proof"})
+		case "/v1/sessions/s1/history", "/v1/sessions/s1/outline":
+			if r.URL.Query().Get("around") != "resolved" {
+				t.Error("missing anchor")
+			}
+			_, _ = w.Write([]byte(`{"items":[{"entry_id":"entry","text":"original","ref":"resolved","work_ids":["w_123"]}]}`))
+		default:
+			t.Error(r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	cmd := exec.Command(python, filepath.Join("builtin", "session-history", "scripts", "recall.py"), "--base-url", srv.URL, "run", "-")
+	cmd.Stdin = strings.NewReader(`
+row = outline(around="w_123")["items"][0]
+assert row["work_ids"] == ["w_123"]
+assert read("u_abc")["items"][0]["text"] == "original"
+assert cite(row) == "e_proof"
+`)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s %v", out, err)
+	}
+}

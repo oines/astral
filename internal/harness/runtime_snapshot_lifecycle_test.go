@@ -247,6 +247,9 @@ func TestDeletingSubagentRetryRetainsDirectParentAuthorization(t *testing.T) {
 	if err := f.store.Get(f.ctx, "sessions", child.SessionID, &retained); err != nil || retained.Deletion == nil {
 		t.Fatalf("deletion intent missing: %+v %v", retained, err)
 	}
+	if _, err := f.service.subagentRecord(f.ctx, parent.id, child.SessionID); !domain.IsMissing(err) {
+		t.Fatalf("sealed child should be missing to its direct parent before cleanup: %v", err)
+	}
 	for _, input := range []AgentControlInput{
 		{AgentID: child.SessionID},
 		{AgentID: child.SessionID, Signal: "stop"},

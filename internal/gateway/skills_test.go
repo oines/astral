@@ -127,7 +127,7 @@ func TestManagedSkillsPublishAndSyncAcrossComputers(t *testing.T) {
 		})
 		return path
 	}
-	for _, name := range []string{"skill-creator", "session-history", "astral-api"} {
+	for _, name := range []string{"skill-creator", "session-history", "astral-api", "swarm-it"} {
 		path := waitForSkill(bindings[2], name, "astral-builtin", "")
 		if name == "astral-api" {
 			cli := filepath.Join(filepath.Dir(path), "scripts", "astral_api.py")

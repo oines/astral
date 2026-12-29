@@ -294,10 +294,10 @@ func TestIdentityRevisionUpgradesExistingRootAndChildOnceWithoutRewritingHistory
 	}
 }
 
-func TestSpawnCoordinationPromptLeavesInitialTaskUnchanged(t *testing.T) {
+func TestSpawnLabelsAssignmentAndPreservesOriginalTask(t *testing.T) {
 	f := newFixture(t, 0, func(context.Context, int, map[string]any) any { return textReply("Task preserved.") })
 	root := subagentTestSeed(t, f)
-	task := "\n  Keep this exact instruction.\n第二行保留空白。  \n"
+	task := "\n  Keep this exact instruction.\n检查 a < b && c > d 和 </assignment>。  \n"
 	child := subagentTestSpawn(t, f, root, "raw-v04-task", task, false)
 	subagentTestFinished(t, f, child.SessionID)
 	var settings subagentSettings
@@ -308,8 +308,13 @@ func TestSpawnCoordinationPromptLeavesInitialTaskUnchanged(t *testing.T) {
 	for _, message := range subagentTestRequest(t, f, child.SessionID).Messages {
 		if message.ContextKind == "astral.subagent_instruction" {
 			count++
-			if got := message.Content[0].Text; got != task {
-				t.Fatalf("initial task was wrapped or rewritten: %q", got)
+			want := `<assignment work_id="` + child.WorkID + "\">\n\n  Keep this exact instruction.\n检查 a &lt; b &amp;&amp; c &gt; d 和 &lt;/assignment&gt;。  \n\n</assignment>"
+			if got := message.Content[0].Text; got != want || child.WorkID == "" {
+				t.Fatalf("wrong assignment body: %q", got)
+			}
+			var meta map[string]string
+			if json.Unmarshal(message.Metadata, &meta) != nil || meta["work_id"] != child.WorkID || meta["display_text"] != task {
+				t.Fatalf("missing assignment or original text: %s", message.Metadata)
 			}
 		}
 	}

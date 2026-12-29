@@ -6,6 +6,7 @@ type InputContent = Omit<InputRequest, 'id'>
 export function sameInputContent(first: InputContent, second: InputContent) {
   return first.text === second.text
     && (first.mode || 'follow_up') === (second.mode || 'follow_up')
+    && JSON.stringify(first.work_refs || []) === JSON.stringify(second.work_refs || [])
     && JSON.stringify(first.files || []) === JSON.stringify(second.files || [])
 }
 

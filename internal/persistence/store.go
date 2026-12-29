@@ -34,7 +34,7 @@ type Store struct {
 }
 
 // FormatVersion is the current Astral Host database schema version.
-const FormatVersion = 7
+const FormatVersion = 8
 
 var schema = fmt.Sprintf(`
 CREATE TABLE IF NOT EXISTS documents(kind TEXT NOT NULL,id TEXT NOT NULL,revision INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(kind,id));
@@ -46,8 +46,9 @@ CREATE TABLE IF NOT EXISTS deliveries(event_id TEXT PRIMARY KEY,session_id TEXT 
 CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,kind TEXT NOT NULL,state TEXT NOT NULL,data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox_keys(intent_key TEXT PRIMARY KEY,outbox_id TEXT NOT NULL);
 %s
+%s
 PRAGMA user_version=%d;
-`, auxiliaryUsageSchema, FormatVersion)
+`, auxiliaryUsageSchema, workGraphSchema, FormatVersion)
 
 func Open(directory string) (*Store, error) {
 	if err := os.MkdirAll(directory, 0700); err != nil {
@@ -250,12 +251,13 @@ func (s *Store) Retained(ctx context.Context, kind string) ([]Record, error) {
 }
 
 type Tx struct {
-	tx          *sql.Tx
-	store       *Store
-	undo        []func()
-	changed     bool
-	allChanges  bool
-	changedKeys map[ChangeKey]struct{}
+	tx            *sql.Tx
+	store         *Store
+	undo          []func()
+	changed       bool
+	allChanges    bool
+	changedKeys   map[ChangeKey]struct{}
+	workSequences map[string]int64
 }
 
 func (s *Store) Update(ctx context.Context, fn func(*Tx) error) error {
@@ -286,6 +288,9 @@ func (s *Store) Update(ctx context.Context, fn func(*Tx) error) error {
 		}
 	}
 	if err = fn(unit); err != nil {
+		return err
+	}
+	if err = unit.saveWorkSequences(ctx); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

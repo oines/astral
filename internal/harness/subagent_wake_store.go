@@ -38,6 +38,9 @@ func (s subagentWakeStore) Commit(ctx context.Context, id string, commit core.Co
 		s.runtime.service.directoryRevision.Add(1)
 		if id == s.runtime.id {
 			s.runtime.recordRunProgress(commit.Entries, receipt.Version)
+			if s.runtime.usesWorkGraph() {
+				s.runtime.service.workSources.committed(id, commit.Entries)
+			}
 		}
 		s.runtime.service.wakeSubagents(id)
 		s.runtime.service.wakeExternal(id)
@@ -51,6 +54,9 @@ func (s subagentWakeStore) LookupCommit(ctx context.Context, id, commitID string
 		s.runtime.service.directoryRevision.Add(1)
 		// Core also confirms a possibly durable write through LookupCommit when
 		// the original Commit/Fork response was lost.
+		if s.runtime.usesWorkGraph() {
+			s.runtime.service.workSources.notify(id)
+		}
 		s.runtime.service.wakeSubagents(id)
 		s.runtime.service.wakeExternal(id)
 	}

@@ -12,6 +12,9 @@ import (
 // Services is an opt-in set. The zero value is a model-only workspace.
 type Services struct {
 	Computers, Channels, Search, Subagents, Recall bool
+	// WorkGraph enables Bot-scoped work records, references and context.
+	// It is independent of history search and delegation.
+	WorkGraph bool
 	// Schedules and WakeEndpoints have independent workers. Receiving a new
 	// event from a Daemon also requires Computers and a mounted tunnel.
 	Schedules, WakeEndpoints bool
@@ -43,6 +46,7 @@ type SessionConfig struct {
 	// These options omit built-in tools from this session's model context.
 	// Resource authorization is still enforced independently at execution.
 	OmitComputers, OmitSearch, OmitSubagents bool
+	OmitWorkGraph                            bool
 	// Keep computer tools but let the host supply its own usage guidance.
 	OmitComputerInstructions bool
 }
@@ -79,10 +83,11 @@ type Bot struct {
 }
 
 type Input struct {
-	ID    string   `json:"id"`
-	Text  string   `json:"text"`
-	Files []string `json:"files,omitempty"`
-	Mode  string   `json:"mode,omitempty"`
+	ID       string   `json:"id"`
+	Text     string   `json:"text"`
+	Files    []string `json:"files,omitempty"`
+	Mode     string   `json:"mode,omitempty"`
+	WorkRefs []string `json:"work_refs,omitempty"`
 }
 
 type Receipt struct {

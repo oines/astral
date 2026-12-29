@@ -13,7 +13,9 @@ import (
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/messages"
 	"github.com/oines/astral/internal/persistence"
+	"github.com/oines/astral/internal/workgraph"
 )
 
 const identityKind = "astral.identity"
@@ -28,6 +30,8 @@ type subagentSettings struct {
 	InheritContext      bool                  `json:"inherit_context"`
 	ForkEntryID         string                `json:"fork_entry_id,omitempty"`
 	Task                string                `json:"task"`
+	WorkID              string                `json:"work_id,omitempty"`
+	SpawnDigest         string                `json:"spawn_digest,omitempty"`
 	Started             bool                  `json:"started"`
 	ArchiveStoppedRunID string                `json:"archive_stopped_run_id,omitempty"`
 }
@@ -37,6 +41,8 @@ type subagentConfiguration struct {
 }
 
 type SpawnAgentInput struct {
+	WorkTitle      string                 `json:"work_title,omitempty"`
+	Refs           []string               `json:"refs,omitempty"`
 	Name           string                 `json:"name,omitempty"`
 	Task           string                 `json:"task"`
 	InheritContext bool                   `json:"inherit_context,omitempty"`
@@ -45,6 +51,8 @@ type SpawnAgentInput struct {
 	ComputerID     string                 `json:"computer_id,omitempty"`
 }
 type AgentControlInput struct {
+	WorkTitle string                 `json:"work_title,omitempty"`
+	Refs      []string               `json:"refs,omitempty"`
 	AgentID   string                 `json:"agent_id,omitempty"`
 	Input     string                 `json:"input,omitempty"`
 	Signal    string                 `json:"signal,omitempty"`
@@ -52,6 +60,7 @@ type AgentControlInput struct {
 	Reasoning *core.ReasoningOptions `json:"reasoning,omitempty"`
 }
 type SubagentView struct {
+	WorkID          string              `json:"work_id,omitempty"`
 	SessionID       string              `json:"session_id"`
 	ParentSessionID string              `json:"parent_session_id"`
 	Title           string              `json:"title"`
@@ -61,23 +70,45 @@ type SubagentView struct {
 	Error           string              `json:"error,omitempty"`
 }
 
+func delegationSchemas(properties map[string]any, spawn bool) (json.RawMessage, json.RawMessage) {
+	params := map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
+	if spawn {
+		params["required"] = []string{"task"}
+	}
+	plain := encode(params)
+	properties["work_title"] = map[string]any{"type": "string", "minLength": 1, "description": "A short title for this assignment in the user's language."}
+	properties["refs"] = workRefsSchema
+	return plain, encode(params)
+}
+
 type spawnAgentTool struct{ runtime *runtime }
 
-var spawnAgentToolParams = encode(map[string]any{"type": "object", "properties": map[string]any{
+var spawnAgentToolParams, spawnAgentToolWorkParams = delegationSchemas(map[string]any{
 	"name":            map[string]any{"type": "string", "maxLength": 100, "description": "Always give a short, stable role name in the user's language."},
 	"task":            map[string]any{"type": "string", "minLength": 1, "description": "Give the task, constraints and expected result. Include any new instructions from this turn."},
 	"inherit_context": map[string]any{"type": "boolean", "description": "Defaults to false. Set true to copy history up to the message before this tool batch. The assistant message issuing these calls and all results from this batch are excluded."},
 	"model":           map[string]any{"type": "string", "description": "Omit model and reasoning to inherit the parent's active model and reasoning. To override, use a profile id from GET /v1/models. current_model.id identifies the upstream model."},
 	"reasoning":       subagentReasoningSchema(),
 	"computer_id":     map[string]any{"type": "string", "description": "Defaults to the current Computer and working directory. A different Computer starts in its own default directory."},
-}, "required": []string{"task"}, "additionalProperties": false})
+}, true)
 
 func (t spawnAgentTool) Definition() core.ToolDefinition {
-	return core.ToolDefinition{
+	definition := core.ToolDefinition{
 		Name: "spawn_agent", Version: "astral-2",
 		Description: "Start a persistent subagent asynchronously. A queued result confirms creation. Use the returned session_id as agent_control.agent_id for follow-ups.",
-		Parameters:  slices.Clone(spawnAgentToolParams),
+		Parameters:  spawnAgentToolParams,
 	}
+	if t.runtime.usesWorkGraph() {
+		definition.Version = "astral-3"
+		definition.Parameters = spawnAgentToolWorkParams
+		definition.Description += `
+
+Each delegation creates a work node and returns work_id.
+
+For parallel assignments serving a shared goal, obtain the goal's work ID first and pass it in each assignment's refs.`
+	}
+	definition.Parameters = slices.Clone(definition.Parameters)
+	return definition
 }
 func (t spawnAgentTool) Execute(ctx context.Context, inv core.Invocation, _ func(core.ToolProgress)) (core.ToolExecution, error) {
 	var input SpawnAgentInput
@@ -93,20 +124,29 @@ func (t spawnAgentTool) Execute(ctx context.Context, inv core.Invocation, _ func
 
 type agentControlTool struct{ runtime *runtime }
 
-var agentControlToolParams = encode(map[string]any{"type": "object", "properties": map[string]any{
+var agentControlToolParams, agentControlToolWorkParams = delegationSchemas(map[string]any{
 	"agent_id":  map[string]any{"type": "string", "description": "Use the child's session_id from spawn_agent or its report."},
 	"input":     map[string]any{"type": "string", "minLength": 1, "description": "Send a new instruction. It steers an active run or resumes an idle session."},
 	"model":     map[string]any{"type": "string", "minLength": 1, "description": "Omit to keep this child's selection. A profile id from GET /v1/models changes only this child, before any new input. Changing it alone starts no work. Requests already in flight keep their original model."},
 	"reasoning": subagentReasoningSchema(),
 	"signal":    map[string]any{"type": "string", "enum": []string{"stop", "delete"}, "description": "stop interrupts the current run and preserves history. delete permanently removes the child and its descendants. Use either signal with agent_id alone."},
-}, "additionalProperties": false})
+}, false)
 
 func (t agentControlTool) Definition() core.ToolDefinition {
-	return core.ToolDefinition{
+	definition := core.ToolDefinition{
 		Name: "agent_control", Version: "astral-2",
 		Description: "To continue work, pass agent_id and input. Pass agent_id alone to inspect one direct child, or {} to list them. The returned selection is the saved configuration and may differ from the active fallback model.",
-		Parameters:  slices.Clone(agentControlToolParams),
+		Parameters:  agentControlToolParams,
 	}
+	if t.runtime.usesWorkGraph() {
+		definition.Version = "astral-3"
+		definition.Parameters = agentControlToolWorkParams
+		definition.Description += `
+
+Provide work_title and refs for a distinct new assignment. Omit them when continuing the current assignment.`
+	}
+	definition.Parameters = slices.Clone(definition.Parameters)
+	return definition
 }
 
 func subagentReasoningSchema() map[string]any {
@@ -121,6 +161,9 @@ func (t agentControlTool) Execute(ctx context.Context, inv core.Invocation, _ fu
 	var input AgentControlInput
 	if err := json.Unmarshal(inv.Call.Arguments, &input); err != nil {
 		return core.ToolExecution{}, notExecuted("invalid_subagent", err)
+	}
+	if !t.runtime.usesWorkGraph() && (input.WorkTitle != "" || input.Refs != nil) {
+		return core.ToolExecution{}, notExecuted("invalid_subagent", domain.Invalid("work graph is unavailable"))
 	}
 	result, err := t.runtime.service.controlSubagent(ctx, t.runtime.id, inv.ExecutionID, input)
 	if err != nil {
@@ -159,8 +202,11 @@ func (s *Service) ownedSubagentRecord(ctx context.Context, parent, id string, al
 	if err := s.Store.Get(ctx, "sessions", id, &record); err != nil {
 		return record, err
 	}
-	if record.SubagentParentID != parent || record.Deletion != nil && !allowDeleting {
+	if record.SubagentParentID != parent {
 		return record, domain.Forbidden("only a direct parent can manage this subagent")
+	}
+	if record.Deletion != nil && !allowDeleting {
+		return record, domain.Missing("Session", id)
 	}
 	var owner domain.Session
 	if err := s.Store.Get(ctx, "sessions", parent, &owner); err != nil {
@@ -189,6 +235,12 @@ func (s *Service) spawnSubagent(ctx context.Context, parent *runtime, inv core.I
 	}
 	if input.Model == "" && input.Reasoning != nil {
 		return SubagentView{}, domain.Invalid("reasoning requires an explicit model")
+	}
+	if !parent.usesWorkGraph() && (input.WorkTitle != "" || input.Refs != nil) {
+		return SubagentView{}, domain.Invalid("work graph is unavailable")
+	}
+	if input.WorkTitle != "" && strings.TrimSpace(input.WorkTitle) == "" {
+		return SubagentView{}, domain.Invalid("a work title must contain text")
 	}
 	unlockTree, err := s.lockSessionTree(ctx, parent.id)
 	if err != nil {
@@ -219,7 +271,18 @@ func (s *Service) spawnSubagent(ctx context.Context, parent *runtime, inv core.I
 		if existing.SubagentParentID != parent.id || existing.Deletion != nil {
 			return SubagentView{}, domain.Conflict("subagent identity is unavailable")
 		}
-		return s.subagentView(ctx, existing)
+		view, err := s.subagentView(ctx, existing)
+		if err == nil && parent.usesWorkGraph() {
+			var original subagentSettings
+			if err := s.Store.Get(ctx, "subagent_settings", id, &original); err != nil {
+				return SubagentView{}, err
+			}
+			if original.SpawnDigest != "" && original.SpawnDigest != digest(input) {
+				return SubagentView{}, domain.Conflict("delegation ID was already used for different content")
+			}
+			view.WorkID = original.WorkID
+		}
+		return view, err
 	} else if !domain.IsMissing(err) {
 		return SubagentView{}, err
 	}
@@ -328,6 +391,12 @@ func (s *Service) spawnSubagent(ctx context.Context, parent *runtime, inv core.I
 	if settings.InheritContext && forkHead == "" {
 		return SubagentView{}, domain.Conflict("no committed parent history is available to fork")
 	}
+	if parent.usesWorkGraph() {
+		if err := parent.prepareWorkSources(ctx, input.Refs...); err != nil {
+			return SubagentView{}, err
+		}
+		settings.SpawnDigest = digest(input)
+	}
 	err = s.Store.Update(ctx, func(tx *persistence.Tx) error {
 		var current domain.Session
 		if err := tx.Get(ctx, "sessions", source.ID, &current); err != nil {
@@ -340,10 +409,21 @@ func (s *Service) spawnSubagent(ctx context.Context, parent *runtime, inv core.I
 		if err := availableAgent(ctx, tx, source.AgentID); err != nil {
 			return err
 		}
-		if err := tx.Save(ctx, "subagent_settings", &settings.Meta, &settings); err != nil {
+		if err := tx.Save(ctx, "sessions", &record.Meta, &record); err != nil {
 			return err
 		}
-		return tx.Save(ctx, "sessions", &record.Meta, &record)
+		if parent.usesWorkGraph() {
+			workTitle := input.WorkTitle
+			if workTitle == "" {
+				workTitle = title
+			}
+			workID, err := s.WorkGraph.Delegate(ctx, tx, source.AgentID, parent.id, inv.ExecutionID, id, "subagent_initial_"+id, workTitle, input.Refs)
+			if err != nil {
+				return err
+			}
+			settings.WorkID = workID
+		}
+		return tx.Save(ctx, "subagent_settings", &settings.Meta, &settings)
 	})
 	if err != nil {
 		return SubagentView{}, err
@@ -352,10 +432,15 @@ func (s *Service) spawnSubagent(ctx context.Context, parent *runtime, inv core.I
 	// are reconciled asynchronously, including after a crash before this signal.
 	s.notify(id)
 	s.wakeSubagents(id)
-	return SubagentView{SessionID: id, ParentSessionID: source.ID, Title: title, Name: title, Selection: configuration.Selection, Status: "queued"}, nil
+	return SubagentView{SessionID: id, ParentSessionID: source.ID, Title: title, Name: title, Selection: configuration.Selection, Status: "queued", WorkID: settings.WorkID}, nil
 }
 
 func (s *Service) controlSubagent(ctx context.Context, parent, execution string, input AgentControlInput) (any, error) {
+	if input.WorkTitle != "" || input.Refs != nil {
+		if s.WorkGraph == nil || input.AgentID == "" || strings.TrimSpace(input.Input) == "" || strings.TrimSpace(input.WorkTitle) == "" {
+			return nil, domain.Invalid("a new work assignment requires an enabled work graph, agent_id, input and work_title")
+		}
+	}
 	if input.Model == "" && input.Reasoning != nil {
 		return nil, domain.Invalid("reasoning requires an explicit model")
 	}
@@ -398,6 +483,14 @@ func (s *Service) controlSubagent(ctx context.Context, parent, execution string,
 			return nil, err
 		}
 	}
+	if input.WorkTitle != "" {
+		if err := s.workSources.sync(ctx, parent, true, input.Refs...); err != nil {
+			return nil, err
+		}
+		if _, err := s.WorkGraph.ValidateRefs(ctx, record.AgentID, parent, input.Refs); err != nil {
+			return nil, err
+		}
+	}
 	if input.Model != "" {
 		if err = s.selectDirectSubagentModel(ctx, parent, record.ID, core.ModelSelection{ID: input.Model, Reasoning: input.Reasoning}); err != nil {
 			return nil, err
@@ -416,11 +509,33 @@ func (s *Service) controlSubagent(ctx context.Context, parent, execution string,
 			if err = r.startSubagentLocked(ctx); err != nil {
 				return nil, err
 			}
-			message := core.User(input.Input)
-			message.ContextKind = "astral.subagent_instruction"
-			message.Metadata = encode(map[string]string{"source": "parent", "parent_session_id": parent})
-			activation := subagentActivation{Input: core.Input{ID: "subagent_instruction_" + execution, Digest: digest(input), Message: message}}
-			if err = s.Store.SaveMaintenance(ctx, "subagent_activation", record.ID, "running", activation); err != nil {
+			activation := subagentActivation{Input: core.Input{ID: "subagent_instruction_" + execution, Digest: digest(input)}}
+			var workID string
+			if input.WorkTitle != "" {
+				// A child created before the graph was enabled has no
+				// checkpoint yet. Establish it before admitting new work.
+				if r.usesWorkGraph() {
+					if err := r.prepareWorkSources(ctx); err != nil {
+						return nil, err
+					}
+				}
+				if _, _, err = r.existingReceipt(ctx, activation.Input.ID, activation.Input.Digest); err != nil {
+					return nil, err
+				}
+				err = s.Store.Update(ctx, func(tx *persistence.Tx) error {
+					var addErr error
+					workID, addErr = s.WorkGraph.Delegate(ctx, tx, record.AgentID, parent, execution, record.ID, activation.Input.ID, input.WorkTitle, input.Refs)
+					if addErr != nil {
+						return addErr
+					}
+					activation.Input.Message = r.subagentInstruction(input.Input, parent, workID)
+					return tx.SaveMaintenance(ctx, "subagent_activation", record.ID, "running", activation)
+				})
+			} else {
+				activation.Input.Message = r.subagentInstruction(input.Input, parent, "")
+				err = s.Store.SaveMaintenance(ctx, "subagent_activation", record.ID, "running", activation)
+			}
+			if err != nil {
 				return nil, err
 			}
 			err = r.activateSubagentLocked(ctx, &activation)
@@ -439,7 +554,7 @@ func (s *Service) controlSubagent(ctx context.Context, parent, execution string,
 			if err = s.Store.Get(ctx, "subagent_settings", record.ID, &settings); err != nil {
 				return nil, err
 			}
-			return SubagentView{SessionID: record.ID, ParentSessionID: parent, Title: record.Title, Name: record.Title, Selection: settings.Configuration.Selection, Status: status}, nil
+			return SubagentView{SessionID: record.ID, ParentSessionID: parent, Title: record.Title, Name: record.Title, Selection: settings.Configuration.Selection, Status: status, WorkID: workID}, nil
 		}
 	case "stop":
 		if err = s.Stop(ctx, record.ID); err != nil {
@@ -516,11 +631,32 @@ func (r *runtime) identityContext(ctx context.Context, boundary core.ContextBoun
 }
 
 type subagentCheckpoint struct {
+	AssignmentRunID    string `json:"assignment_run_id,omitempty"`
+	AssignmentID       string `json:"assignment_id,omitempty"`
+	SharedRun          bool   `json:"shared_run,omitempty"`
 	Protocol           int    `json:"protocol,omitempty"`
 	Version            uint64 `json:"version"`
 	Sequence           uint64 `json:"sequence"`
 	Cursor             string `json:"cursor,omitempty"`
 	SkipThroughVersion uint64 `json:"skip_through_version,omitempty"`
+}
+
+// Only an applied instruction can assign work to a child Run. Once two
+// assignments have entered that Run, later reports cannot be attributed
+// to either one without an explicit citation.
+func (p *subagentCheckpoint) observeAssignment(e core.Entry) {
+	if e.Kind != core.EntryMessage || e.Message == nil || e.Message.ContextKind != "astral.subagent_instruction" || e.RunID == "" {
+		return
+	}
+	var m struct {
+		WorkID string `json:"work_id"`
+	}
+	_ = json.Unmarshal(e.Message.Metadata, &m)
+	if p.AssignmentRunID != e.RunID {
+		p.AssignmentRunID, p.AssignmentID, p.SharedRun = e.RunID, m.WorkID, false
+	} else if m.WorkID != "" && m.WorkID != p.AssignmentID {
+		p.AssignmentID, p.SharedRun = "", true
+	}
 }
 
 const subagentDeliveryProtocol = 1
@@ -805,11 +941,18 @@ func (s *Service) deliverSubagentHistoryLocked(ctx context.Context, record domai
 				continue
 			}
 			fact := entry.Entry
+			if s.WorkGraph != nil {
+				checkpoint.observeAssignment(fact)
+			}
 			terminal := fact.Run != nil && (fact.Run.Status == "completed" || fact.Run.Status == "failed")
 			reported := fact.Message != nil && fact.Message.Role == core.RoleAssistant
 			if fact.Version > checkpoint.SkipThroughVersion && (terminal || reported) {
 				yields := lease.yields
-				if err = s.deliverSubagentEntryLocked(ctx, record, fact, lease); err != nil {
+				assignment := ""
+				if fact.RunID == checkpoint.AssignmentRunID && !checkpoint.SharedRun {
+					assignment = checkpoint.AssignmentID
+				}
+				if err = s.deliverSubagentEntryLocked(ctx, record, fact, lease, assignment); err != nil {
 					return err
 				}
 				if lease.yields != yields {
@@ -882,6 +1025,31 @@ type subagentActivation struct {
 	Complete bool       `json:"complete"`
 }
 
+// Preserve code, quotes and line breaks in the task while keeping the
+// assignment boundary unambiguous for the model.
+var escapeAssignmentText = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+func (r *runtime) subagentInstruction(text, parent, workID string) core.Message {
+	message := core.User(text)
+	message.ContextKind = "astral.subagent_instruction"
+	if parent == "" && workID == "" {
+		return message
+	}
+	meta := map[string]string{"source": "parent"}
+	if parent != "" {
+		meta["parent_session_id"] = parent
+	}
+	if workID != "" {
+		meta["work_id"] = workID
+		if r.usesWorkGraph() {
+			meta["display_text"] = text
+			message.Content[0].Text = fmt.Sprintf("<assignment work_id=\"%s\">\n%s\n</assignment>", messages.Escape(workID), escapeAssignmentText.Replace(text))
+		}
+	}
+	message.Metadata = encode(meta)
+	return message
+}
+
 func (r *runtime) startSubagentLocked(ctx context.Context) error {
 	if err := r.requireRunnable(ctx); err != nil {
 		return err
@@ -906,8 +1074,12 @@ func (r *runtime) startSubagentLocked(ctx context.Context) error {
 		return err
 
 	}
-	message := core.User(settings.Task)
-	message.ContextKind = "astral.subagent_instruction"
+	if settings.WorkID != "" && r.usesWorkGraph() {
+		if err := r.prepareWorkSources(ctx); err != nil {
+			return err
+		}
+	}
+	message := r.subagentInstruction(settings.Task, "", settings.WorkID)
 	input := core.Input{ID: "subagent_initial_" + r.id, Digest: digest(settings.Task), Message: message}
 	_, exists, err := r.existingReceipt(ctx, input.ID, input.Digest)
 	if err != nil {
@@ -967,12 +1139,12 @@ func (s *Service) deliverSubagentEntry(ctx context.Context, child domain.Session
 		return err
 	}
 	defer lease.release()
-	return s.deliverSubagentEntryLocked(ctx, child, entry, lease)
+	return s.deliverSubagentEntryLocked(ctx, child, entry, lease, "")
 }
 
 // Validate delivery and acknowledge it under the tree lock. Only the Core
 // passive call yields the tree and the parent's admission lock.
-func (s *Service) deliverSubagentEntryLocked(ctx context.Context, child domain.Session, entry core.Entry, lease *sessionTreeLease) error {
+func (s *Service) deliverSubagentEntryLocked(ctx context.Context, child domain.Session, entry core.Entry, lease *sessionTreeLease, assignment string) error {
 	text := assistantText(entry.Message)
 	natural := entry.Run != nil && entry.Run.Status == "completed"
 	failed := entry.Run != nil && entry.Run.Status == "failed"
@@ -1067,7 +1239,18 @@ func (s *Service) deliverSubagentEntryLocked(ctx context.Context, child domain.S
 	} else if natural {
 		body = fmt.Sprintf("Subagent %q (%s) ended run %s at %s.", child.Title, child.ID, entry.RunID, at)
 	} else {
-		body = fmt.Sprintf("Subagent %q (%s) reports [%s]\n%s", child.Title, child.ID, at, text)
+		var citation string
+		if parent.usesWorkGraph() {
+			anchor := workgraph.AnchorID("r", parent.id, inputID)
+			metadata["work_anchor"] = anchor
+			citation = `<report work_anchor="` + anchor + `"`
+			if assignment != "" {
+				metadata["work_id"] = assignment
+				citation += ` work_id="` + assignment + `"`
+			}
+			citation += "/>\n"
+		}
+		body = fmt.Sprintf("Subagent %q (%s) reports [%s]\n%s%s", child.Title, child.ID, at, citation, text)
 	}
 	message := core.User(body)
 	message.ContextKind = subagentUpdateKind

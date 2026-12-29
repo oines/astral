@@ -16,6 +16,7 @@ import { useAuthStore } from './auth'
 import { useImagePreviewStore } from './image-preview'
 import { useSurfaceStore } from './surface'
 import { useWakeEndpointStore } from './wake-endpoints'
+import type { WorkSelection } from '../lib/work-refs'
 import type { FileRef, SessionView } from '../lib/types'
 import { useScheduleAPI, type Schedule, type ScheduleInput } from '../lib/schedules'
 import { sessionWithMetadata } from '../lib/session-presentation'
@@ -42,7 +43,7 @@ export const useAppStore = defineStore('app', () => {
   const wakeDirectory = useWakeEndpointStore()
   const wakeEndpoints = computed(() => wakeDirectory.items)
   const lastChatPath = ref(nav.home)
-  const drafts = ref<Record<string, { text: string; files: Array<{ uri: string; file: FileRef }>; attempt?: AstralInternalHarnessInputRequest; session?: SessionView; selection?: Partial<SessionView> }>>({})
+  const drafts = ref<Record<string, WorkSelection & { text: string; files: Array<{ uri: string; file: FileRef }>; attempt?: AstralInternalHarnessInputRequest; session?: SessionView; selection?: Partial<SessionView> }>>({})
   const selectingModelIDs = ref(new Set<string>())
   const overview = bootstrapQuery({ ...sdk, query: { compact: true } })
   const query = useQuery({
@@ -272,6 +273,13 @@ export const useAppStore = defineStore('app', () => {
       delete sessionViews.value[sessionID]
       delete drafts.value[sessionID]
       if (lastChatPath.value === nav.session(sessionID)) lastChatPath.value = nav.home
+    }
+    // Keep the unresolved reference visible so the user can remove it.
+    // Never silently send a draft without the references they selected.
+    for (const draft of Object.values(drafts.value)) {
+      for (const item of draft.quoted || []) {
+        if (item.sessionID && ids.has(item.sessionID)) item.title = ''
+      }
     }
     schedules.value = schedules.value.filter(schedule => !schedule.session_id || !ids.has(schedule.session_id))
     wakeDirectory.forgetSessions(ids)

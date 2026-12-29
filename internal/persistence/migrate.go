@@ -34,6 +34,9 @@ var migrations embed.FS
 //go:embed migrations/00007_auxiliary_usage.sql
 var auxiliaryUsageSchema string
 
+//go:embed migrations/00008_work_graph.sql
+var workGraphSchema string
+
 // MigrationStatus describes the durable Host format, rather than an application
 // release number. NeedsMigration also covers adopting the format-3 baseline
 // into Goose's ledger without changing the data format.
@@ -312,6 +315,9 @@ func inspectMigration(ctx context.Context, db *sql.DB, plan migrationPlan) (Migr
 	tables := []string{"documents", "versions", "secrets", "observations", "deliveries", "operations", "outbox_keys"}
 	if format >= 7 {
 		tables = append(tables, "auxiliary_usage")
+	}
+	if format >= 8 {
+		tables = append(tables, "work_nodes", "work_sources", "work_refs", "work_dependencies", "work_receipts")
 	}
 	for _, table := range tables {
 		var count int

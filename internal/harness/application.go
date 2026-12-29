@@ -17,6 +17,28 @@ func (r *runtime) usesSearch() bool {
 func (r *runtime) usesSubagents() bool {
 	return r.service.options.Services.Subagents && !r.application.OmitSubagents
 }
+func (r *runtime) usesWorkGraph() bool {
+	return r != nil && r.service != nil && r.service.WorkGraph != nil && !r.application.OmitWorkGraph
+}
+
+// WorkGraphAvailable checks the command's existing session policy. A custom
+// host may opt out per session, so an absent runtime cannot imply permission.
+func (s *Service) WorkGraphAvailable(sessionID string) bool {
+	if s.WorkGraph == nil {
+		return false
+	}
+	r := s.acquireCachedRuntime(sessionID)
+	if r == nil {
+		return s.options.ConfigureSession == nil
+	}
+	defer r.releaseRuntime()
+	select {
+	case <-r.ready:
+		return r.openErr == nil && r.usesWorkGraph()
+	default:
+		return false
+	}
+}
 
 func (s *Service) configureApplication(ctx context.Context, scope schema.SessionScope) (schema.SessionConfig, []core.Tool, error) {
 	config, err := s.options.ConfigureSession(ctx, scope)
@@ -26,11 +48,11 @@ func (s *Service) configureApplication(ctx context.Context, scope schema.Session
 	if config.CollectContext != nil && config.CollectContextReadOnly != nil {
 		return config, nil, domain.Invalid("configure only one context collector")
 	}
-	tools, err := resolveApplicationTools(ctx, config)
+	tools, err := s.resolveApplicationTools(ctx, config)
 	return config, tools, err
 }
 
-func resolveApplicationTools(ctx context.Context, config schema.SessionConfig) ([]core.Tool, error) {
+func (s *Service) resolveApplicationTools(ctx context.Context, config schema.SessionConfig) ([]core.Tool, error) {
 	if config.Tools == nil {
 		return nil, nil
 	}
@@ -42,6 +64,9 @@ func resolveApplicationTools(ctx context.Context, config schema.SessionConfig) (
 		if t == nil || t.Definition().Version == "" {
 			return nil, domain.Invalid("application tools must have a version")
 		}
+		if s.WorkGraph != nil && !config.OmitWorkGraph && t.Definition().Name == "work" {
+			return nil, domain.Invalid("application tool work conflicts with the enabled Work Graph")
+		}
 	}
 	return tools, nil
 }
@@ -50,11 +75,11 @@ func (r *runtime) syncApplicationTools(ctx context.Context, record domain.Sessio
 	if r.application.Tools == nil || r.creationSetup(ctx) != nil {
 		return nil
 	}
-	next, err := resolveApplicationTools(ctx, r.application)
+	next, err := r.service.resolveApplicationTools(ctx, r.application)
 	if err != nil {
 		return err
 	}
-	if slices.EqualFunc(next, r.applicationTools, func(a, b core.Tool) bool { return jsonEqual(a.Definition(), b.Definition()) }) {
+	if slices.EqualFunc(next, r.applicationTools, func(a, b core.Tool) bool { return sameToolDefinition(a.Definition(), b.Definition()) }) {
 		return nil
 	}
 	return r.replaceTools(ctx, record, r.mcpDefinitions, next)
@@ -64,6 +89,9 @@ func (r *runtime) collectRequestContext(ctx context.Context, b core.ContextBound
 	messages, err := r.collectContext(ctx, b)
 	if err != nil {
 		return nil, err
+	}
+	if r.usesWorkGraph() && (b.Reason == "boundary" || b.Reason == "after_compact") {
+		messages = r.appendWorkContext(ctx, b, messages)
 	}
 	collect := r.application.CollectContextReadOnly
 	if collect == nil {

@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	core "github.com/oines/astral-core"
@@ -100,7 +101,7 @@ func composeSystemPrompt(hostPrompt, persona string, includeUI bool) string {
 	return hostPrompt
 }
 
-func (r *runtime) currentSystemPrompt(ctx context.Context, hostPrompt string) (string, error) {
+func (r *runtime) currentSystemPrompt(ctx context.Context, hostPrompt string, tools []core.ToolDefinition) (string, error) {
 	var agent domain.Agent
 	if err := r.service.Store.Get(ctx, "agents", r.agentID, &agent); err != nil {
 		return "", err
@@ -136,7 +137,11 @@ func (r *runtime) currentSystemPrompt(ctx context.Context, hostPrompt string) (s
 	} else {
 		hostPrompt = r.activeInstructions(false)
 	}
-	hostPrompt += personaSeparator + identityHeading + string(encode(identity))
+	var graph string
+	if r.usesWorkGraph() && slices.ContainsFunc(tools, func(d core.ToolDefinition) bool { return d.Name == "work" }) {
+		graph = personaSeparator + workInstructions
+	}
+	hostPrompt += graph + personaSeparator + identityHeading + string(encode(identity))
 	if resolve := r.application.Instructions; resolve != nil {
 		instructions, err := resolve(ctx)
 		if err != nil {
@@ -333,7 +338,7 @@ func (m sessionModel) preparePrompt(ctx context.Context, request core.Request) (
 	// Keep the Host variant and chat identity selected with the tool schema.
 	// Only metadata and Bot settings are fresh; never re-read the Session's binding.
 	if _, host := hostPromptMetadata(request.SystemPrompt); host {
-		request.SystemPrompt, err = m.runtime.currentSystemPrompt(ctx, request.SystemPrompt)
+		request.SystemPrompt, err = m.runtime.currentSystemPrompt(ctx, request.SystemPrompt, request.Tools)
 	}
 	return request, err
 }

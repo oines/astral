@@ -142,10 +142,19 @@ def make_client(port, token, timeout):
                 body[key] = val
         return api("POST", "/v1/sessions/search", body)
 
-    def outline(session_id, *, view="steps", around=None, limit=None,
+    def resolve(target, session_id):
+        if not isinstance(target, str) or not re.fullmatch(r"[wure]_[a-zA-Z0-9_-]+", target):
+            return session_id, target
+        location = api("GET", "/v1/work-anchors/" + quote(target, safe=""))
+        if session_id and session_id != location["session_id"]:
+            raise RecallError("the work reference belongs to a different session")
+        return location["session_id"], location["ref"]
+
+    def outline(session_id=None, *, view="steps", around=None, limit=None,
                 before_count=None, after_count=None, after=None, before=None, cursor=None):
+        session_id, around = resolve(around, session_id)
         if not session_id:
-            raise RecallError("session_id is required")
+            raise RecallError("session_id or a work anchor is required")
         params = {}
         if view:
             params["view"] = view
@@ -173,6 +182,7 @@ def make_client(port, token, timeout):
             target = target.get("read_url") or target.get("ref") or ""
         if not isinstance(target, str) or not target:
             raise RecallError(f"invalid read target: {target!r}")
+        session_id, target = resolve(target, session_id)
         if target.startswith("/v1/"):
             parts = urlsplit(target)
             query = dict(parse_qsl(parts.query, keep_blank_values=True))
@@ -275,6 +285,8 @@ def show_hits(page, max_text=240, current_sid=None):
             text = text[:max_text] + "…"
         print(f"[{i}] {h['session_id']}{cur}{cnt} | {_short_time(h.get('time'))} | {who} | {h.get('session_title', '')}")
         print(f"    {text}")
+        if h.get("work_ids"):
+            print("    work=" + ", ".join(h["work_ids"]))
         if h.get("ref"):
             print(f"    ref={h['ref']}")
 
@@ -295,6 +307,10 @@ def show_outline(page, show_refs=False):
         if it.get("result_chars"):
             size += f"->{it['result_chars']}c"
         extras = []
+        if it.get("work_ids"):
+            extras.append("work=" + ",".join(it["work_ids"]))
+        if it.get("result_work_ids"):
+            extras.append("result_work=" + ",".join(it["result_work_ids"]))
         if it.get("child_session_id"):
             extras.append(f"child={it['child_session_id']}")
         if it.get("is_error"):
@@ -365,7 +381,7 @@ def build_parser():
     search_p.add_argument("--json", action="store_true")
 
     out_p = sub.add_parser("outline", help="inspect compact session outline")
-    out_p.add_argument("session_id")
+    out_p.add_argument("session_id", nargs="?")
     out_p.add_argument("--view", choices=("steps", "dialogue", "user"), default="steps")
     out_p.add_argument("--around")
     out_p.add_argument("--limit", type=int)
@@ -407,11 +423,16 @@ def main():
                 with open(args.script, "r", encoding="utf-8") as fh:
                     code = fh.read()
                 filename = args.script
+            def cite(target):
+                """Make a precise work evidence ID for an existing Recall source."""
+                ref = target["ref"] if isinstance(target, dict) else target
+                return api("POST", "/v1/work-anchors", {"ref": ref})["id"]
+
             env = {
                 "__name__": "__main__",
                 "api": api, "context": context, "current_session": current_session,
                 "sessions": sessions, "search": search,
-                "outline": outline, "read": read, "read_full": read_full,
+                "outline": outline, "read": read, "read_full": read_full, "cite": cite,
                 "show_sessions": show_sessions, "show_hits": show_hits,
                 "show_outline": show_outline, "show_reads": show_reads,
                 "json": json, "re": re, "os": os, "sys": sys,

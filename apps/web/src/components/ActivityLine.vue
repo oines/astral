@@ -11,14 +11,15 @@ import ProcessStep from './ProcessStep.vue'
 import RunProgress from './RunProgress.vue'
 import ToolCall from './ToolCall.vue'
 
-const props = defineProps<{ items: ProcessItem[]; sessionID: string; state: SessionState; active?: boolean; status?: string }>()
+const props = defineProps<{ items: ProcessItem[]; sessionID: string; state: SessionState; active?: boolean; status?: string; locate?: string }>()
 const emit = defineEmits<{ expand: [] }>()
 const { t } = useI18n()
 const app = useAppStore()
-const open = ref(false)
+const locate = props.locate && props.items.some(item => item.key === props.locate) ? props.locate : undefined
+const open = ref(!!locate)
 // The same step can move from a direct tool row into a group when the
 // next model request starts. Keep the user's open details across that move.
-const expandedTool = ref<string>()
+const expandedTool = ref<string | undefined>(locate)
 function onStepToggle(item: ProcessItem, direct = false) {
   if (item.kind === 'tool' && props.items.length === 1) {
     expandedTool.value = expandedTool.value === item.key ? undefined : item.key
@@ -118,6 +119,7 @@ function toggle() {
     <ToolCall
       v-if="directSingleTool"
       :entry="directSingleTool.entry"
+      :data-scroll-anchor="directSingleTool.key"
       :activity="active && isSyncRunning(directSingleTool) ? display : undefined"
       :session-i-d="sessionID"
       :live="state.tools[directSingleTool.entry.tool!.invocation.execution_id]"

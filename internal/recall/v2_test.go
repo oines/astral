@@ -27,6 +27,17 @@ func toolPair(sessionID, assistantID, callID, name string, args any, resultText 
 	return callEntry, resEntry
 }
 
+func TestRecallIndexesOriginalAssignmentWithoutWorkEnvelope(t *testing.T) {
+	const task = "Verify a < b."
+	m := core.User("<assignment work_id=\"w_7\">\nVerify a &lt; b.\n</assignment>")
+	m.ContextKind = "astral.subagent_instruction"
+	m.Metadata = json.RawMessage(`{"source":"parent","work_id":"w_7","display_text":"Verify a < b."}`)
+	blocks := extract(core.Entry{Kind: core.EntryMessage, Message: &m})
+	if len(blocks) != 1 || blocks[0].text != task || blocks[0].ftsInput != task {
+		t.Fatalf("expected the original task, got %+v", blocks)
+	}
+}
+
 func TestWebSearchArrayIndexesQueryAndTitlesOnly(t *testing.T) {
 	f := newFixture(t)
 	f.session(t, "s", "agent")
@@ -63,7 +74,7 @@ func TestExtractV2NoiseFilteringScopesAndLosslessRead(t *testing.T) {
 	}
 
 	// Control-plane contexts that must be ignored completely.
-	ignored := []string{"astral.environment", "astral.identity", "astral.model", "astral.time", "im.trigger", "im.reply_reminder", "external.wakeup", "command_sessions"}
+	ignored := []string{"astral.work_graph", "astral.environment", "astral.identity", "astral.model", "astral.time", "im.trigger", "im.reply_reminder", "external.wakeup", "command_sessions"}
 	for _, kind := range ignored {
 		m := core.User("ignored-noise-" + kind)
 		m.ContextKind = kind

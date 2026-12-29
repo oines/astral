@@ -1,9 +1,11 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -160,7 +162,7 @@ func (r *runtime) syncBusinessConfig(ctx context.Context) error {
 	}
 	definitions := r.configuredTools(record)
 	hostPrompt := systemPromptFor(record)
-	if configuration.SystemPrompt != hostPrompt || !jsonEqual(configuration.Tools, definitions) {
+	if configuration.SystemPrompt != hostPrompt || !slices.EqualFunc(configuration.Tools, definitions, sameToolDefinition) {
 		configuration.SystemPrompt = hostPrompt
 		configuration.Tools = definitions
 		if err := r.core.Load().Configure(ctx, configuration); err != nil {
@@ -170,8 +172,9 @@ func (r *runtime) syncBusinessConfig(ctx context.Context) error {
 	return nil
 }
 func (r *runtime) configuredTools(record domain.Session) []core.ToolDefinition {
-	definitions := []core.ToolDefinition{}
-	for _, tool := range r.hostTools() {
+	tools := r.hostTools()
+	definitions := make([]core.ToolDefinition, 0, len(tools))
+	for _, tool := range tools {
 		if _, builtin := tool.(sendMessageTool); builtin && record.BindingID == "" {
 			continue
 		}
@@ -180,6 +183,14 @@ func (r *runtime) configuredTools(record domain.Session) []core.ToolDefinition {
 	return definitions
 }
 func jsonEqual(a, b any) bool { return string(encode(a)) == string(encode(b)) }
+
+// Built-in schemas are already compact JSON. A custom tool can return
+// differently formatted JSON, so retain the previous normalization there.
+func sameToolDefinition(a, b core.ToolDefinition) bool {
+	return a.Name == b.Name && a.Version == b.Version && a.Description == b.Description &&
+		a.Sequential == b.Sequential && a.Exclusive == b.Exclusive && a.MayEndRun == b.MayEndRun &&
+		(bytes.Equal(a.Parameters, b.Parameters) || jsonEqual(a.Parameters, b.Parameters))
+}
 
 // Passive admission can precede Continue after an application update. Compare
 // only declarations first: normal deliveries need no execution snapshot or
@@ -195,7 +206,7 @@ func (r *runtime) syncIdlePrefix(ctx context.Context) error {
 		registered[definition.Name] = definition
 	}
 	for _, saved := range session.Configuration().Tools {
-		if definition, found := registered[saved.Name]; !found || !jsonEqual(definition, saved) {
+		if definition, found := registered[saved.Name]; !found || !sameToolDefinition(definition, saved) {
 			snapshot, err := r.snapshot()
 			if err != nil || snapshot.Running || snapshot.Maintenance {
 				return err

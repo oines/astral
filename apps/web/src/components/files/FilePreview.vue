@@ -3,7 +3,7 @@ import { useAstralConnection } from '../../connection'
 import { computed, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, onErrorCaptured, onMounted, ref, shallowRef, watch, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, useDelayedPending } from '@astral/ui'
-import { Check, Copy, Download, ExternalLink, RefreshCw } from '@astral/icons'
+import { Check, Copy, Download, ExternalLink, MessageCircle, RefreshCw } from '@astral/icons'
 import { previewFileURL, type PreviewFile } from '../../lib/computer-file'
 import { quoteTarget } from '../../lib/file-quote'
 import { errorText } from '../../lib/api'
@@ -100,27 +100,36 @@ const native = useFileReveal(() => ({ computerID: props.file.computer_id, sessio
 </script>
 <template>
   <section
-    ref="scrollHost"
     class="file-preview"
     :aria-busy="busy || undefined"
-    @scroll.passive="scroll.record"
   >
     <div class="file-preview-toolbar">
-      <span class="file-preview-source small muted">{{ computerName || file.computer_id }}<span v-if="format"> · {{ format }}</span></span>
+      <div class="file-preview-source small muted">
+        <span :title="computerName || file.computer_id">{{ computerName || file.computer_id }}</span>
+        <span
+          v-if="format"
+          class="file-preview-format"
+        >{{ format }}</span>
+      </div>
       <div class="row">
         <Button
           v-if="target?.canQuote(sessionID)"
           variant="ghost"
-          size="small"
+          size="icon"
+          class="file-preview-quote"
+          :aria-label="t('workspaceQuoteFile')"
+          :title="t('workspaceQuoteFile')"
           @click="quote"
         >
-          {{ t('workspaceQuoteFile') }}
+          <MessageCircle />
+          <span>{{ t('workspaceQuoteFile') }}</span>
         </Button>
         <Button
           variant="ghost"
           size="icon"
           :busy="busy"
           :aria-label="t('filesRefreshPreview')"
+          :title="t('filesRefreshPreview')"
           @click="refresh"
         >
           <RefreshCw />
@@ -143,6 +152,7 @@ const native = useFileReveal(() => ({ computerID: props.file.computer_id, sessio
           size="icon"
           :busy="native.busy.value"
           :aria-label="t(native.labelKey.value)"
+          :title="t(native.labelKey.value)"
           @click="native.reveal"
         >
           <ExternalLink />
@@ -151,67 +161,84 @@ const native = useFileReveal(() => ({ computerID: props.file.computer_id, sessio
           :href="connectionConfig.resource(previewFileURL(file, sessionID, true))"
           class="button button-ghost button-icon"
           :aria-label="t('download')"
+          :title="t('download')"
         ><Download /></a>
       </div>
     </div>
-    <p
-      class="file-preview-path small muted mono"
-      tabindex="0"
-    >
-      {{ file.path }}
-    </p>
     <div
-      v-if="error || rendererError || copyError || native.error.value"
-      class="file-preview-error"
-      role="alert"
+      ref="scrollHost"
+      class="file-preview-content"
+      @scroll.passive="scroll.record"
     >
-      <p class="error-box">
-        {{ error || (rendererError ? t('filesPreviewFailed') : copyError || native.error.value) }}
-      </p>
-      <Button
-        v-if="error || rendererError"
-        :busy="busy"
-        size="small"
-        @click="refresh"
+      <p
+        class="file-preview-path small muted mono"
+        tabindex="0"
       >
-        {{ t('retry') }}
-      </Button>
-    </div>
-    <div
-      v-if="waiting"
-      class="file-preview-loading"
-      role="status"
-      :aria-label="t('loading')"
-    >
-      <span
-        class="spinner"
-        aria-hidden="true"
+        {{ file.path }}
+      </p>
+      <div
+        v-if="error || rendererError || copyError || native.error.value"
+        class="file-preview-error"
+        role="alert"
+      >
+        <p class="error-box">
+          {{ error || (rendererError ? t('filesPreviewFailed') : copyError || native.error.value) }}
+        </p>
+        <Button
+          v-if="error || rendererError"
+          :busy="busy"
+          size="small"
+          @click="refresh"
+        >
+          {{ t('retry') }}
+        </Button>
+      </div>
+      <div
+        v-if="waiting"
+        class="file-preview-loading"
+        role="status"
+        :aria-label="t('loading')"
+      >
+        <span
+          class="spinner"
+          aria-hidden="true"
+        />
+      </div>
+      <p
+        v-if="preview?.partial && preview.content !== undefined"
+        class="notice"
+      >
+        {{ t('previewPartial') }}
+      </p>
+      <DownloadFilePreview
+        v-if="rendererError"
+        :message="t('filesPreviewDownload')"
+      />
+      <component
+        :is="rendererComponent"
+        v-else-if="preview && renderer"
+        :key="`${file.id}:${rendererGeneration}`"
+        :preview="preview"
+        :session-i-d="sessionID"
       />
     </div>
-    <p
-      v-if="preview?.partial && preview.content !== undefined"
-      class="notice"
-    >
-      {{ t('previewPartial') }}
-    </p>
-    <DownloadFilePreview
-      v-if="rendererError"
-      :message="t('filesPreviewDownload')"
-    />
-    <component
-      :is="rendererComponent"
-      v-else-if="preview && renderer"
-      :key="`${file.id}:${rendererGeneration}`"
-      :preview="preview"
-      :session-i-d="sessionID"
-    />
   </section>
 </template>
 <style scoped>
-.file-preview { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; padding: 12px 20px 24px; overflow: auto; height: 100%; }
-.file-preview-toolbar { position: sticky; top: -12px; z-index: 1; background: var(--bg); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; min-height: 34px; gap: 4px 12px; }
-.file-preview-toolbar .row { gap: 2px; flex-wrap: wrap; margin-left: auto; }
-.file-preview-source { min-width: 0; overflow-wrap: anywhere; }
+.file-preview { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; container: file-preview / inline-size; }
+.file-preview-toolbar { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 20px; box-shadow: inset 0 -1px var(--line); }
+.file-preview-toolbar .row { flex: none; gap: 2px; margin-left: auto; }
+.file-preview-source { min-width: 0; display: flex; align-items: center; line-height: 18px; }
+.file-preview-source > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-preview-format, .file-preview-quote span { display: none; }
+@container file-preview (min-width: 500px) {
+  .file-preview-format { display: block; flex: none; }
+  .file-preview-format::before { content: ' · '; white-space: pre; }
+  .file-preview-quote { width: auto; padding-inline: 10px; }
+  .file-preview-quote :deep(svg) { display: none; }
+  .file-preview-quote span { display: inline; }
+}
+.file-preview-content { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 14px; padding: 12px 20px 24px; overflow: auto; }
 .file-preview-path { min-width: 0; flex-shrink: 0; white-space: nowrap; overflow-x: auto; overflow-y: hidden; margin: 0; }
 .file-preview-error { display: flex; align-items: flex-start; gap: 12px; }
 .file-preview-error p { flex: 1; min-width: 0; }

@@ -10,6 +10,7 @@ import { ArrowUp, ArrowDown, Square, Plus, X, CircleAlert, Monitor, File, Chevro
 import { Button, Popover, useDelayedPending } from '@astral/ui'
 import type { Computer, SessionView } from '../lib/types'
 import { clone, errorText, fileURL, request } from '../lib/api'
+import { ownsWorkDraft, workReferences, removeWorkRef, type WorkRef, type WorkScope } from '../lib/work-refs'
 import { prepareInputAttempt, sameInputContent } from '../lib/input-attempt'
 import { useAppStore } from '../stores/app'
 import ModelSelection from './ModelSelection.vue'
@@ -38,6 +39,7 @@ const { t, locale } = useI18n()
 const draftKey = props.view.id || `new:${props.view.agent_id}`
 if (!app.drafts[draftKey]) app.drafts[draftKey] = { text: '', files: [] }
 const draft = app.drafts[draftKey]!
+const workRefs = computed(() => draft.quoted || [])
 const text = computed({ get: () => draft.text, set: value => { draft.text = value } })
 const files = computed({ get: () => draft.files, set: value => { draft.files = value } })
 const attempt = computed({ get: () => draft.attempt, set: value => { draft.attempt = value } })
@@ -80,7 +82,10 @@ function openActions(open: boolean) {
   if (open) contextInMenu.value = !contextTrigger.value?.getClientRects().length
 }
 const sendLabel = computed(() => editing.value ? t('save') : !text.value.trim() && !files.value.length && canContinue.value ? t('continue') : retrying.value ? t('retry') : running.value ? t(mode.value === 'follow_up' ? 'queueMessage' : 'steerNow') : t('send'))
-const inputContent = computed(() => ({ text: text.value, files: files.value.map(file => file.uri), mode: mode.value }))
+const inputContent = computed(() => ({
+  text: text.value, files: files.value.map(file => file.uri), mode: mode.value,
+  ...(workRefs.value.length ? { work_refs: workRefs.value.map(item => item.id) } : {}),
+}))
 const retrying = computed(() => !busy.value && attempt.value && sameInputContent(attempt.value, inputContent.value))
 watch(inputContent, () => { if (!busy.value) error.value = '' })
 watch(() => app.data?.preferences.running_input, value => { if (value) mode.value = value })
@@ -88,7 +93,7 @@ const running = computed(() => ['running', 'stopping', 'compacting'].includes(vi
 const selectedProfile = computed(() => app.models.find(model => model.id === view.value.profile_id))
 const modelAvailable = computed(() => !!selectedProfile.value?.available && (!props.view.id || view.value.model_available))
 const unavailableReason = computed(() => selectedProfile.value?.unavailable_reason || view.value.model_unavailable_reason || 'model_missing')
-const canContinue = computed(() => view.value.can_continue)
+const canContinue = computed(() => view.value.can_continue && !workRefs.value.length)
 const continuing = computed(() => !editing.value && !composerText.value.trim() && !attachments.value.length && canContinue.value)
 const agent = computed(() => app.agents.find(a => a.id === view.value.agent_id))
 const isRootSession = computed(() => !view.value.subagent_parent_id)
@@ -135,7 +140,14 @@ function quoteFile(sessionID: string, file: PreviewFile) {
     input.setSelectionRange(input.value.length, input.value.length)
   }
 }
-defineExpose({ canQuote, quoteFile })
+const canReferenceWork = computed(() => !view.value.archived && isRootSession.value && !busy.value && !editing.value)
+function quoteWork(scope: WorkScope, refs: WorkRef[]) {
+  if (!canReferenceWork.value || !ownsWorkDraft(scope, props.view)) return false
+  draft.quoted = workReferences(draft, refs)
+  void nextTick(() => textarea.value?.focus({ preventScroll: true }))
+  return true
+}
+defineExpose({ canQuote, quoteFile, canReferenceWork, quoteWork })
 
 function temporaryComputerDetail(c: Computer) {
   const parts: string[] = []
@@ -254,6 +266,7 @@ async function send(overrideMode?: string) {
     }
     text.value = ''
     files.value = []
+    draft.quoted = undefined
     attempt.value = undefined
     if (!props.view.id) {
       const id = view.value.id
@@ -551,6 +564,12 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
           </Popover>
         </div>
       </div>
+      <div
+        v-if="!editing && (workRefs.length || surface.graphFull)"
+        class="work-compose-target muted"
+      >
+        {{ t('work.destination', { bot: agent?.name, session: view.title || t('newSession') }) }}
+      </div>
       <form
         class="composer-form"
         :class="{ 'file-drag': fileDrag }"
@@ -573,9 +592,29 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
             </button>
           </div>
           <div
-            v-if="attachments.length || addingFiles"
+            v-if="attachments.length || addingFiles || !editing && workRefs.length"
             class="attachment-tray"
           >
+            <span
+              v-for="work in editing ? [] : workRefs"
+              :key="work.id"
+              class="attachment-chip work-chip"
+              :title="work.title"
+            >
+              <button
+                type="button"
+                class="attachment-preview-file"
+                :disabled="!work.title"
+                :aria-label="t('work.locate')"
+                @click="surface.graph(view.agent_id, [work.id])"
+              ><CornerDownRight /><span>{{ work.title || t('work.missing') }}</span></button>
+              <button
+                type="button"
+                :disabled="busy"
+                :aria-label="t('work.removeRef', { title: work.title })"
+                @click="removeWorkRef(draft, work.id)"
+              ><X /></button>
+            </span>
             <span
               v-for="(file, i) in attachments"
               :key="file.id"

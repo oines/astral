@@ -173,6 +173,9 @@ func (s *Service) discoveryRoutes() {
 			spec.notes = []string{rolloutNote}
 			spec.examples = []CapabilityExample{{Description: "Read recent records.", Method: "GET", Path: "/v1/sessions/{id}/rollout"}}
 		}
+		if spec.id == "history" && s.Contract.Paths["/v1/work-anchors"] != nil {
+			spec.notes = append(spec.notes[:len(spec.notes):len(spec.notes)], "Resolve a work, input, report or entry ID with GET /v1/work-anchors/{id}. Use the resulting session_id and ref with outline or history. POST a validated history ref to /v1/work-anchors to cite a particular text part as evidence.")
+		}
 		specs = append(specs, spec)
 	}
 
@@ -250,6 +253,8 @@ func capabilityFor(method, path string) string {
 		return "environment"
 	case "accounts", "conversations", "im":
 		return "chats"
+	case "work-anchors":
+		return "history"
 	case "sessions":
 		if method == "patch" {
 			return "sessions"

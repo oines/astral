@@ -51,6 +51,7 @@ async function copyText() {
     >
       <Check v-if="copied" /><Copy v-else />
     </Button>
+    <slot />
     <Popover
       v-if="canFork"
       :label="t('common.more')"

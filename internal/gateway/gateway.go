@@ -189,6 +189,9 @@ func assemble(h *harness.Service, c *channels.Service, contract *httpcontract.Co
 	}
 	if h == nil || h.Services().Recall {
 		s.recallRoutes()
+		if h == nil || h.Services().WorkGraph {
+			s.workRoutes()
+		}
 	}
 	register[httpcontract.Empty, []domain.ComputerStatus](s, "GET", "/v1/computers", "agentComputers", func(r *http.Request, _ httpcontract.Empty) ([]domain.ComputerStatus, error) {
 		b := binding(r)

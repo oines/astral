@@ -219,6 +219,22 @@ export function useTranscriptScroll(options: Options) {
     else if (['ArrowDown', 'PageDown', 'End', ' '].includes(event.key)) input('down')
   }
   function pause() { cancelJump(); follow.following = false; captureAnchor(); schedule() }
+  // Explicit navigation supersedes the automatic tail and the previous
+  // reading anchor. Scroll this pane only, even when the graph is fullscreen.
+  function reveal(row: HTMLElement) {
+    const el = options.scroller.value
+    if (!el?.clientHeight || !el.contains(row)) return false
+    stop()
+    initialized = true
+    anchor = undefined
+    follow.following = false
+    const bounds = row.getBoundingClientRect()
+    el.scrollTop += bounds.top - el.getBoundingClientRect().top - Math.max(20, (el.clientHeight - bounds.height) / 2)
+    measure(el, true)
+    captureAnchor(true)
+    schedule()
+    return true
+  }
   function reset() { stop(); follow.reset(); initialized = false; anchor = undefined; showJump.value = false; schedule() }
   function bottom() {
     stop()
@@ -239,5 +255,5 @@ export function useTranscriptScroll(options: Options) {
   onDeactivated(() => { savePosition(); active = false; stop() })
   onBeforeUnmount(savePosition)
   onScopeDispose(() => { savePosition(); active = false; stop() })
-  return { showJump, onScroll, onScrollEnd, onWheel, onTouchStart, onTouchMove, onKeydown, onPointerdown, onFocusin, pause, bottom }
+  return { showJump, onScroll, onScrollEnd, onWheel, onTouchStart, onTouchMove, onKeydown, onPointerdown, onFocusin, pause, reveal, bottom }
 }

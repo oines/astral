@@ -9,6 +9,9 @@ import (
 
 // PurgeSessionDeliveries removes routes after Core and Recall have been erased.
 func (tx *Tx) PurgeSessionDeliveries(ctx context.Context, id string) error {
+	if err := tx.purgeSessionWork(ctx, id); err != nil {
+		return err
+	}
 	if _, err := tx.exec(ctx, tx.store.queries.purgeSessionUsage, id); err != nil {
 		return err
 	}
@@ -29,6 +32,9 @@ func (tx *Tx) PurgeSessionDeliveries(ctx context.Context, id string) error {
 // accounts previously deleted from the current configuration. Ownership is
 // collected before deleting records so retained receipts cannot become orphans.
 func (tx *Tx) PurgeAgentData(ctx context.Context, agentID string) error {
+	if err := tx.purgeAgentWork(ctx, agentID); err != nil {
+		return err
+	}
 	if _, err := tx.exec(ctx, tx.store.queries.purgeAgentUsage, agentID); err != nil {
 		return err
 	}

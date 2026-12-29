@@ -280,8 +280,23 @@ func TestPostgresRuntimeScope(t *testing.T) {
 		if err := s.Get(ctx, "agents", "same", &got); err != nil || got.Value != i {
 			t.Fatalf("scope %d: %+v %v", i, got, err)
 		}
+		addGraph(t, s, "w_root")
+		addGraph(t, s, "w_next", "w_root")
+		if err := s.Update(ctx, func(tx *Tx) error {
+			return tx.PutWorkSource(ctx, workBot, domain.WorkSource{ID: "u_1", Kind: "input", SessionID: "shared"})
+		}); err != nil {
+			t.Fatal(err)
+		}
 		if err := s.View(ctx, func(r *ReadTx) error {
 			var n int
+			for table, want := range map[string]int{"work_nodes": 2, "work_sources": 1, "work_refs": 1, "work_dependencies": 3, "work_receipts": 2} {
+				if err := r.tx.QueryRowContext(ctx, "SELECT count(*) FROM astral_host."+table).Scan(&n); err != nil {
+					return err
+				}
+				if n != want {
+					return fmt.Errorf("RLS scope %d saw %d rows in %s, want %d", i, n, table, want)
+				}
+			}
 			if err := r.tx.QueryRowContext(ctx, "SELECT count(*) FROM astral_host.documents").Scan(&n); err != nil {
 				return err
 			}

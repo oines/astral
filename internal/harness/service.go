@@ -25,6 +25,7 @@ import (
 	"github.com/oines/astral/internal/search"
 	"github.com/oines/astral/internal/timezone"
 	"github.com/oines/astral/internal/wake"
+	"github.com/oines/astral/internal/workgraph"
 )
 
 type Options struct {
@@ -36,7 +37,7 @@ type Options struct {
 }
 
 func FullServices() schema.Services {
-	return schema.Services{Computers: true, ManagedSkills: true, Channels: true, Search: true, Subagents: true, Schedules: true, WakeEndpoints: true, Recall: true}
+	return schema.Services{Computers: true, ManagedSkills: true, Channels: true, Search: true, Subagents: true, Schedules: true, WakeEndpoints: true, Recall: true, WorkGraph: true}
 }
 
 type Service struct {
@@ -48,6 +49,8 @@ type Service struct {
 	Files                   *filestream.Service
 	Search                  *search.Service
 	Recall                  *recall.Service
+	WorkGraph               *workgraph.Service
+	workSources             *workSourceWorker
 	Schedules               *schedule.Service
 	WakeEndpoints           *wake.Service
 	Timezone                *timezone.Service
@@ -162,6 +165,10 @@ func Assemble(store *persistence.Store, coreStore core.Store, models *modelbridg
 		modelFallbackProbes:  map[string]*modelFallbackProbe{},
 		modelFallbackUpdates: map[string]modelFallbackScheduleUpdate{}, modelFallbackWake: make(chan struct{}, 1)}
 	s.Timezone = timezone.New(store)
+	if opts.Services.WorkGraph {
+		s.WorkGraph = workgraph.New(store, coreStore)
+		s.workSources = newWorkSourceWorker(s)
+	}
 	if opts.Services.Schedules {
 		s.Schedules = schedule.New(store, s.deliverSchedule, s.scheduleAccepted, func() { s.notify("") }, s.Timezone)
 	}
@@ -183,6 +190,13 @@ func Assemble(store *persistence.Store, coreStore core.Store, models *modelbridg
 // StartWorkers must run once, after the channel and computer adapters have
 // been attached. Recovery may immediately access either adapter.
 func (s *Service) StartWorkers() {
+	if s.workSources != nil {
+		s.workSources.done = make(chan struct{})
+		go func() {
+			defer close(s.workSources.done)
+			s.workSources.run(s.ctx)
+		}()
+	}
 	s.subagentWorkers.Add(1)
 	go s.subagentWorker()
 	s.startModelFallbackWorker()
@@ -684,6 +698,9 @@ func (s *Service) Close(ctx context.Context) error {
 	go func() {
 		s.workers.Wait()
 		s.subagentWorkers.Wait()
+		if s.workSources != nil && s.workSources.done != nil {
+			<-s.workSources.done
+		}
 		if s.reaperDone != nil {
 			<-s.reaperDone
 		}
@@ -695,6 +712,9 @@ func (s *Service) Close(ctx context.Context) error {
 		errs = append(errs, ctx.Err())
 	}
 	errs = append(errs, s.Recall.Close())
+	if s.WorkGraph != nil {
+		s.WorkGraph.Close()
+	}
 	return errors.Join(errs...)
 }
 

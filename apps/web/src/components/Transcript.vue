@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { useAstralHost } from '../host'
 import { useAstralConnection } from '../connection'
-import { computed, inject, ref, watch } from 'vue'
+import { computed, inject, nextTick, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, useDelayedPending } from '@astral/ui'
-import { ArrowDown, Clock3, File, Zap } from '@astral/icons'
+import { ArrowDown, Clock3, File, GitBranch, Zap } from '@astral/icons'
 import type { Content, Entry, FileRef } from '../lib/types'
 import { fileURL, imageURL, object } from '../lib/api'
 import { durableTranscriptGroups, externalMessage, liveTranscriptGroups, messageText, scheduledMessage, type SessionState, type TranscriptGroup } from '../lib/session-state'
@@ -22,12 +22,14 @@ import { formatDateTime } from '../lib/timezone'
 import { useAppStore } from '../stores/app'
 import type { TranscriptPosition } from '../lib/transcript-position'
 import { messageAttachments } from '../lib/message-attachments'
+import { entryWorkIDs, workEntry } from '../lib/work-refs'
+import type { WorkOrigin } from '../lib/work-graph'
 import { quoteTarget } from '../lib/file-quote'
 import { useImagePreviewStore } from '../stores/image-preview'
 import SubagentBubble from './SubagentBubble.vue'
 const connectionConfig = useAstralConnection()
 
-const props = defineProps<{ state: SessionState; sessionID: string; loadOlder: () => Promise<boolean>; loadingHistory?: boolean; readonly?: boolean }>()
+const props = defineProps<{ state: SessionState; sessionID: string; loadOlder: () => Promise<boolean>; loadingHistory?: boolean; readonly?: boolean; historyWindow?: boolean }>()
 const emit = defineEmits<{ fork: [entryID: string]; position: [state: SessionState, position: TranscriptPosition] }>()
 const { t, locale } = useI18n()
 const surface = useSurfaceStore()
@@ -47,6 +49,77 @@ const durable = computed(() => {
   return durableTranscriptGroups(props.state)
 })
 const groups = computed(() => liveTranscriptGroups(props.state, durable.value))
+// A work call can be inside a collapsed group of parallel calls. Only
+// recreate the targeted disclosure, never the surrounding live conversation.
+const disclosure = shallowRef<{ group: string; block: string; execution: string; key: number }>()
+let navigation = 0
+async function reveal(origin: WorkOrigin) {
+  const key = ++navigation
+  if (origin.session_id !== props.sessionID) return false
+  const entry = workEntry(props.state.entries, origin) ?? workEntry(props.state.trace, origin)
+  if (!entry) return false
+  let anchor = entry.id
+  if (entry.tool) {
+    anchor = entry.tool.invocation.execution_id
+    for (const group of groups.value) {
+      const block = group.blocks.find(b => b.kind === 'process' && b.items.some(item => item.key === anchor))
+      if (!block) continue
+      disclosure.value = { group: group.key, block: block.key, execution: anchor, key }
+      break
+    }
+  } else if (entry.message?.role === 'assistant') {
+    const content = entry.message.content || []
+    const index = origin.part !== undefined && content[origin.part]?.type === 'text' ? origin.part : content.findIndex(part => part.type === 'text')
+    anchor = (entry.generation?.attempt_id || entry.id) + ':' + index
+  }
+  await nextTick()
+  if (key !== navigation) return false
+  const row = scroller.value?.querySelector<HTMLElement>(`[data-scroll-anchor="${CSS.escape(anchor)}"]`)
+  if (!row) return false
+  scroller.value?.querySelector('.work-highlight')?.classList.remove('work-highlight')
+  if (!scroll.reveal(row)) return false
+  row.classList.add('work-highlight')
+  return true
+}
+defineExpose({ reveal })
+function groupWork(group: TranscriptGroup) {
+  const ids = group.entries.flatMap(entryWorkIDs)
+  for (const block of group.blocks) {
+    if (block.kind === 'process') for (const item of block.items) {
+      if (item.kind === 'tool') ids.push(...entryWorkIDs(item.entry))
+    }
+  }
+  return [...new Set(ids)]
+}
+function openWork(group: TranscriptGroup) {
+  const bot = props.state.view?.agent_id
+  if (!bot || bot !== app.activeAgentID) return
+  const entry = group.entries[0]
+  if (group.role === 'user' && entry) {
+    surface.graph(bot, groupWork(group), { session_id: props.sessionID, entry_id: entry.id })
+  } else surface.graph(bot, groupWork(group))
+}
+function openBlock(block: TranscriptGroup['blocks'][number]) {
+  const bot = props.state.view?.agent_id
+  if (!bot || bot !== app.activeAgentID) return
+  if (block.kind === 'subagent-status') {
+    surface.graph(bot, [], { child_session_id: block.activity.child_session_id })
+    return
+  }
+  const ids = blockWork(block)
+  if (block.kind === 'process' && ids.length === 1) {
+    const execution = block.items.find(item => item.kind === 'tool' && entryWorkIDs(item.entry).length)
+    if (execution?.kind === 'tool') {
+      surface.graph(bot, ids, { session_id: props.sessionID, execution_id: execution.key })
+      return
+    }
+  }
+  surface.graph(bot, ids)
+}
+function blockWork(block: TranscriptGroup['blocks'][number]) {
+  if (block.kind !== 'process') return []
+  return [...new Set(block.items.flatMap(item => item.kind === 'tool' ? entryWorkIDs(item.entry) : []))]
+}
 const attachmentCache = new WeakMap<Entry, ReturnType<typeof messageAttachments>>()
 const formatTimestamp = computed(() => createMessageTimeFormatter(locale.value, app.displayTimezone))
 const day = useMessageDay(() => app.displayTimezone)
@@ -164,7 +237,7 @@ function externalTime(entry: Entry) { return formatTimestamp.value(externalMessa
         <section
           v-for="(group, groupIndex) in groups"
           :key="group.key"
-          v-memo="[group, groupIndex === groups.length - 1, locale, app.displayTimezone, day, state, sessionID, readonly]"
+          v-memo="[group, groupIndex === groups.length - 1, locale, app.displayTimezone, day, state, sessionID, readonly, app.data?.work_graph, disclosure?.group === group.key ? disclosure : null]"
           class="transcript-turn"
           :class="`turn-${group.role}`"
         >
@@ -184,11 +257,13 @@ function externalTime(entry: Entry) { return formatTimestamp.value(externalMessa
             >
               <ActivityLine
                 v-if="block.kind === 'process'"
+                :key="disclosure?.block === block.key ? disclosure.key : undefined"
                 :items="block.items"
                 :active="block.active"
                 :status="block.active && group.status !== 'working' ? statusText(group) : undefined"
                 :session-i-d="sessionID"
                 :state="state"
+                :locate="disclosure?.block === block.key ? disclosure.execution : undefined"
                 @expand="scroll.pause"
               />
               <Markdown
@@ -206,6 +281,17 @@ function externalTime(entry: Entry) { return formatTimestamp.value(externalMessa
                 :session-i-d="sessionID"
                 @open="scroll.pause"
               />
+              <Button
+                v-if="app.data?.work_graph && !historyWindow && (block.kind === 'subagent-status' || blockWork(block).length)"
+                class="work-locate"
+                variant="ghost"
+                size="icon"
+                :title="t('work.locate')"
+                :aria-label="t('work.locate')"
+                @click="openBlock(block)"
+              >
+                <GitBranch />
+              </Button>
             </div>
             <p
               v-if="group.status && !group.active"
@@ -312,13 +398,24 @@ function externalTime(entry: Entry) { return formatTimestamp.value(externalMessa
             :persistent="group.role === 'assistant' && groupIndex === groups.length - 1"
             :can-fork="group.role === 'assistant' && !readonly"
             @fork="fork(group)"
-          />
+          >
+            <Button
+              v-if="app.data?.work_graph && !historyWindow && groupWork(group).length"
+              variant="ghost"
+              size="icon"
+              :title="t('work.locate')"
+              :aria-label="t('work.locate')"
+              @click="openWork(group)"
+            >
+              <GitBranch />
+            </Button>
+          </TranscriptActions>
         </section>
       </div>
     </div>
     <Transition name="float">
       <Button
-        v-if="scroll.showJump.value"
+        v-if="!historyWindow && scroll.showJump.value"
         class="scroll-bottom"
         size="icon"
         :aria-label="t(hasNewActivity ? 'jumpToLatestNew' : 'bottom')"

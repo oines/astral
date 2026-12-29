@@ -42,6 +42,8 @@ func wireSystemPrompt(request map[string]any) string {
 	return ""
 }
 
+const fullWebPrompt = webSystemPrompt + personaSeparator + workInstructions
+
 func withoutPromptIdentity(prompt string) string {
 	before, rest, found := strings.Cut(prompt, personaSeparator+identityHeading)
 	if !found {
@@ -204,7 +206,7 @@ func TestPersonaAppliesToNextRequestInEverySessionWithoutContextChanges(t *testi
 	expected.Store(original)
 	entered, release := make(chan struct{}), make(chan struct{})
 	f := newFixture(t, 1, func(ctx context.Context, n int, request map[string]any) any {
-		if got, want := withoutPromptIdentity(wireSystemPrompt(request)), composeSystemPrompt(webSystemPrompt, expected.Load().(string), false); got != want {
+		if got, want := withoutPromptIdentity(wireSystemPrompt(request)), composeSystemPrompt(fullWebPrompt, expected.Load().(string), false); got != want {
 			t.Errorf("request %d did not use current persona: %q", n, got)
 		}
 		if n == 1 {
@@ -279,7 +281,7 @@ func TestPersonaAppliesToNextRequestInEverySessionWithoutContextChanges(t *testi
 		seen[withoutPromptIdentity(request.SystemPrompt)] = true
 	}
 	for _, persona := range []string{original, updated, ""} {
-		if !seen[composeSystemPrompt(webSystemPrompt, persona, false)] {
+		if !seen[composeSystemPrompt(fullWebPrompt, persona, false)] {
 			t.Fatalf("frozen request lost persona %q", persona)
 		}
 	}
@@ -310,7 +312,7 @@ func TestPersonaDoesNotReplaceCompactionPromptOrLeakAcrossBots(t *testing.T) {
 		t.Fatalf("persona replaced the summary instruction: %v", err)
 	}
 	view, err := f.service.InspectContext(f.ctx, f.session.ID)
-	if err != nil || withoutPromptIdentity(view.Request.SystemPrompt) != composeSystemPrompt(webSystemPrompt, persona, true) {
+	if err != nil || withoutPromptIdentity(view.Request.SystemPrompt) != composeSystemPrompt(fullWebPrompt, persona, true) {
 		t.Fatalf("compaction lost current persona: %v", err)
 	}
 	other := f.agent
@@ -323,7 +325,7 @@ func TestPersonaDoesNotReplaceCompactionPromptOrLeakAcrossBots(t *testing.T) {
 		t.Fatal(err)
 	}
 	view, err = f.service.InspectContext(f.ctx, otherSession.ID)
-	if err != nil || withoutPromptIdentity(view.Request.SystemPrompt) != webSystemPrompt {
+	if err != nil || withoutPromptIdentity(view.Request.SystemPrompt) != fullWebPrompt {
 		t.Fatalf("persona or interactive guide leaked into another Bot: %v", err)
 	}
 }

@@ -213,7 +213,7 @@ func TestSharedPrefixMissingRootDoesNotFallBackToCopiedSettings(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.currentSystemPrompt(f.ctx, webSystemPrompt); err == nil {
+	if _, err := r.currentSystemPrompt(f.ctx, webSystemPrompt, nil); err == nil {
 		t.Fatal("missing root fell back to an independent child prefix")
 	}
 }

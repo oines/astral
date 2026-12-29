@@ -145,10 +145,11 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .welcome-start { display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 10px; }
 .welcome-start .select-trigger { min-width: 160px; }
 .agent-avatar { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; font-size: 13px; background: var(--surface); color: var(--ink); font-weight: 550; flex-shrink: 0; }
-.session-menu { min-width: 172px; max-width: 240px; max-height: var(--reka-dropdown-menu-content-available-height); padding: 4px; }
-.session-menu .menu-item { min-height: 32px; padding: 7px 9px; gap: 8px; font-size: 13px; line-height: 18px; border-radius: 6px; cursor: pointer; }
-.session-menu .menu-item > svg { width: 16px; height: 16px; }
-.session-menu .menu-item[data-highlighted] { outline: none; background: var(--hover); }
+:is(.session-menu, .work-menu) { min-width: 172px; max-width: 240px; max-height: var(--reka-dropdown-menu-content-available-height); padding: 4px; }
+:is(.session-menu, .work-menu) .menu-item { min-height: 32px; padding: 7px 9px; gap: 8px; font-size: 13px; line-height: 18px; border-radius: 6px; cursor: pointer; }
+:is(.session-menu, .work-menu) .menu-item > svg { width: 16px; height: 16px; }
+:is(.session-menu, .work-menu) .menu-item[data-highlighted] { outline: none; background: var(--hover); }
+.work-menu .separator { margin: 4px 9px; }
 .chat-error { margin: 14px auto 0; width: min(752px, calc(100% - 80px)); }
 .transcript-viewport { min-height: 0; flex: 1; position: relative; display: flex; flex-direction: column; }
 .chat-main > .transcript-viewport::before { content: ''; position: absolute; inset: 0 8px auto 0; height: 48px; z-index: 2; pointer-events: none; background: linear-gradient(to bottom, var(--bg), color-mix(in srgb, var(--bg) 70%, transparent) 32%, transparent); }
@@ -957,3 +958,27 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 
 .auth-recovery-codes code { overflow-wrap: anywhere; }
 @media (max-width: 540px) { .auth-recovery-codes { grid-template-columns: 1fr; } }
+
+/* The same composer stays mounted for split view, full screen and new chat. */
+.work-compose-target { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; text-align: left; font-size: 12px; margin: 2px 4px; flex-shrink: 0; }
+.attachment-chip.work-chip .attachment-preview-file > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-layout.work-graph-full { padding: 0; background: var(--bg); }
+.work-graph-full > :not(.chat-workspace), .work-graph-full .surface-resize,
+.work-graph-full .workspace-heading, .work-graph-full .workspace-directory,
+.work-graph-full .chat-main > .transcript-viewport, .work-graph-full .welcome > :not(.composer-area) { display: none; }
+.work-graph-full .chat-workspace { flex-direction: column-reverse; background: radial-gradient(var(--panel-line) .65px, transparent .85px) 0 0 / 24px 24px; }
+.work-graph-full .chat-main { flex: 0 0 auto; width: min(808px, calc(100% - 24px)); margin: 10px auto 16px; background: var(--bg); border-radius: var(--radius-panel); box-shadow: var(--composer-shadow); }
+.work-graph-full .welcome { padding: 0; }
+.work-graph-full .composer-area { max-height: 50dvh; overflow: auto; padding-bottom: 12px; }
+.work-graph-full .context-surface { flex: 1; min-height: 0; position: relative; width: 100% !important; margin: 0; box-shadow: none; border-radius: 0; }
+.transcript-block:has(> .work-locate) { position: relative; }
+.work-locate { position: absolute; right: 0; top: 0; color: var(--muted); background: var(--bg); width: 25px; height: 25px; min-height: 25px; padding: 5px; }
+
+/* Keep the live composer and scroll position mounted during a history jump. */
+.reading-original > :is(.welcome, .composer-area, .archived-session-notice) { display: none; }
+.chat-main .work-highlight { outline: 1px solid var(--focus-ring); outline-offset: 3px; box-shadow: 0 0 0 4px var(--focus-halo); }
+.chat-main .work-highlight:not(.message-user) { border-radius: var(--radius-control); }
+@media (prefers-reduced-motion: no-preference) {
+  .chat-main .work-highlight { animation: work-original-fade 2.6s ease-out forwards; }
+  @keyframes work-original-fade { 65% { outline-color: var(--focus-ring); } to { outline-color: transparent; box-shadow: none; } }
+}

@@ -1274,6 +1274,48 @@ export type AstralInternalDomainWakeEndpoint = {
     updated_at: string;
 };
 
+export type AstralInternalDomainWorkNode = {
+    action?: string;
+    actor?: string;
+    child_session_id?: string;
+    created_at: string;
+    deleted_at?: string;
+    entry_id?: string;
+    execution_id?: string;
+    id: string;
+    input_id?: string;
+    note?: string;
+    observed_at: string;
+    refs?: Array<string>;
+    revision: number;
+    session_id: string;
+    status?: string;
+    title: string;
+    updated_at: string;
+    version: number;
+};
+
+export type AstralInternalDomainWorkSource = {
+    call_id?: string;
+    child_session_id?: string;
+    created_at: string;
+    end?: number;
+    entry_id?: string;
+    execution_id?: string;
+    head_id?: string;
+    id: string;
+    input_id?: string;
+    kind: string;
+    observed_at: string;
+    part?: number;
+    refs?: Array<string>;
+    rollout_id?: string;
+    run_id?: string;
+    session_id: string;
+    start?: number;
+    work_id?: string;
+};
+
 export type AstralInternalGatewayCapabilities = {
     authentication: string;
     capabilities: Array<AstralInternalGatewayCapability>;
@@ -1307,6 +1349,10 @@ export type AstralInternalGatewayCapabilityExample = {
     };
     method: string;
     path: string;
+};
+
+export type AstralInternalGatewayCiteHistory = {
+    ref: string;
 };
 
 export type AstralInternalGatewayContext = {
@@ -1475,6 +1521,10 @@ export type AstralInternalGatewayStoredMessageObservationView = {
     sequence: number;
 };
 
+export type AstralInternalGatewayWorkAnchor = {
+    id: string;
+};
+
 export type AstralInternalHarnessActivityStatus = {
     core_sequence: number;
     run_id: string;
@@ -1507,6 +1557,7 @@ export type AstralInternalHarnessInputRequest = {
     id: string;
     mode?: string;
     text: string;
+    work_refs?: Array<string>;
 };
 
 export type AstralInternalHarnessOnboarding = {
@@ -1687,6 +1738,7 @@ export type AstralInternalHttpapiBootstrap = {
     sessions: Array<AstralInternalDomainSession>;
     timezone: AstralInternalTimezoneView;
     version: string;
+    work_graph?: boolean;
 };
 
 export type AstralInternalHttpapiBotApiTokenInput = {
@@ -2127,6 +2179,8 @@ export type AstralInternalMessagesMetadata = {
     self?: boolean;
     sender: AstralInternalDomainSender;
     source: string;
+    work_anchor?: string;
+    work_refs?: Array<string>;
 };
 
 export type AstralInternalMessagesScheduleMetadata = {
@@ -2266,6 +2320,7 @@ export type AstralInternalRecallHit = {
     time: string;
     tool_name?: string;
     total_chars: number;
+    work_ids?: Array<string>;
 };
 
 export type AstralInternalRecallOutlineItem = {
@@ -2286,10 +2341,12 @@ export type AstralInternalRecallOutlineItem = {
      */
     result_read_url?: string;
     result_ref?: string;
+    result_work_ids?: Array<string>;
     role: string;
     sender?: string;
     time: string;
     tool_name?: string;
+    work_ids?: Array<string>;
 };
 
 export type AstralInternalRecallOutlinePage = {
@@ -2401,6 +2458,12 @@ export type AstralInternalRecallSession = {
 export type AstralInternalRecallSessionPage = {
     items: Array<AstralInternalRecallSession>;
     next_cursor?: string;
+};
+
+export type AstralInternalRecallWorkLocation = {
+    read_url: string;
+    ref: string;
+    session_id: string;
 };
 
 export type AstralInternalScheduleInput = {
@@ -2609,6 +2672,25 @@ export type AstralInternalWakeReceipt = {
     session_id: string;
     status: string;
     truncated: boolean;
+};
+
+export type AstralInternalWorkgraphWorkAction = {
+    ids?: Array<string>;
+    if_revision?: number;
+    key?: string;
+    op: string;
+};
+
+export type AstralInternalWorkgraphWorkPage = {
+    affected_ids?: Array<string>;
+    next_cursor?: string;
+    nodes: Array<AstralInternalDomainWorkNode>;
+    revision: number;
+    source_version?: string;
+    sources: Array<AstralInternalDomainWorkSource>;
+    statuses?: {
+        [key: string]: string;
+    };
 };
 
 export type ConnectAcpData = {
@@ -2929,6 +3011,75 @@ export type StartWeixinLoginResponses = {
 };
 
 export type StartWeixinLoginResponse = StartWeixinLoginResponses[keyof StartWeixinLoginResponses];
+
+export type WorkGraphData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        filter?: string;
+        q?: string;
+        ids?: string;
+        anchor?: string;
+        entry_id?: string;
+        execution_id?: string;
+        input_id?: string;
+        session_id?: string;
+        child_session_id?: string;
+        ref?: string;
+        since?: number;
+        cursor?: string;
+        limit?: number;
+        watch?: string;
+    };
+    url: '/api/v1/agents/{id}/work-graph';
+};
+
+export type WorkGraphErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type WorkGraphError = WorkGraphErrors[keyof WorkGraphErrors];
+
+export type WorkGraphResponses = {
+    /**
+     * OK
+     */
+    200: AstralInternalWorkgraphWorkPage;
+};
+
+export type WorkGraphResponse = WorkGraphResponses[keyof WorkGraphResponses];
+
+export type ManageWorkGraphData = {
+    body: AstralInternalWorkgraphWorkAction;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/work-graph';
+};
+
+export type ManageWorkGraphErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type ManageWorkGraphError = ManageWorkGraphErrors[keyof ManageWorkGraphErrors];
+
+export type ManageWorkGraphResponses = {
+    /**
+     * OK
+     */
+    200: AstralInternalWorkgraphWorkPage;
+};
+
+export type ManageWorkGraphResponse = ManageWorkGraphResponses[keyof ManageWorkGraphResponses];
 
 export type AuthSettingsData = {
     body?: never;
@@ -4551,6 +4702,14 @@ export type BotSessionTimelineData = {
         id: string;
     };
     query?: {
+        /**
+         * Read a bounded Owner trace window around a committed entry.
+         */
+        around_entry?: string;
+        /**
+         * Center an Owner trace on an applied input or tool execution.
+         */
+        around_reference?: string;
         cursor?: string;
         activity_cursor?: string;
         limit?: number;
@@ -7225,6 +7384,14 @@ export type SessionTimelineData = {
         id: string;
     };
     query?: {
+        /**
+         * Read a bounded Owner trace window around a committed entry.
+         */
+        around_entry?: string;
+        /**
+         * Center an Owner trace on an applied input or tool execution.
+         */
+        around_reference?: string;
         cursor?: string;
         activity_cursor?: string;
         limit?: number;
@@ -9601,3 +9768,55 @@ export type AgentWebSearchResponses = {
 };
 
 export type AgentWebSearchResponse = AgentWebSearchResponses[keyof AgentWebSearchResponses];
+
+export type CiteHistoryData = {
+    body: AstralInternalGatewayCiteHistory;
+    path?: never;
+    query?: never;
+    url: '/v1/work-anchors';
+};
+
+export type CiteHistoryErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type CiteHistoryError = CiteHistoryErrors[keyof CiteHistoryErrors];
+
+export type CiteHistoryResponses = {
+    /**
+     * OK
+     */
+    200: AstralInternalGatewayWorkAnchor;
+};
+
+export type CiteHistoryResponse = CiteHistoryResponses[keyof CiteHistoryResponses];
+
+export type ResolveWorkAnchorData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/v1/work-anchors/{id}';
+};
+
+export type ResolveWorkAnchorErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type ResolveWorkAnchorError = ResolveWorkAnchorErrors[keyof ResolveWorkAnchorErrors];
+
+export type ResolveWorkAnchorResponses = {
+    /**
+     * OK
+     */
+    200: AstralInternalRecallWorkLocation;
+};
+
+export type ResolveWorkAnchorResponse = ResolveWorkAnchorResponses[keyof ResolveWorkAnchorResponses];

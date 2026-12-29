@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { useAstralHost } from '../host'
-import { computed, nextTick, provide, ref, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, provide, ref, useTemplateRef, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import { Bot, FolderOpen, FolderTree, X } from '@astral/icons'
+import { Bot, FolderOpen, FolderTree, GitBranch, Monitor, X } from '@astral/icons'
 import { Button } from '@astral/ui'
 import { useSurfaceStore, type SurfaceTab } from '../stores/surface'
 import { useAppStore } from '../stores/app'
@@ -19,6 +19,8 @@ import { workspaceTabKeys } from './files/workspace-context'
 import SubagentSurface from './SubagentSurface.vue'
 import SubagentList from './SubagentList.vue'
 
+const WorkGraph = defineAsyncComponent(() => import('./work/WorkGraph.vue'))
+const WorkComputers = defineAsyncComponent(() => import('./work/WorkComputers.vue'))
 const props = defineProps<{ rootID: string; activities: Record<string, SubagentActivity> }>()
 const surface = useSurfaceStore()
 const { features } = useAstralHost()
@@ -71,6 +73,8 @@ function openFile(file: ComputerFile, sessionID = directoryTarget.value?.session
   if (sessionID && !app.deletedSessions.has(sessionID) && surface.workspaceFor(props.rootID)) surface.openPath(file, sessionID, props.rootID)
 }
 function title(tab: SurfaceTab) {
+  if (tab.kind === 'graph') return t('work.name')
+  if (tab.kind === 'computers') return t('computers')
   if (tab.kind === 'host' || tab.kind === 'directory') return tab.title
   if (tab.kind !== 'file') return tab.kind === 'subagent' ? app.sessionViews[tab.id]?.title || tab.title : t('workspaceSubagents')
   const nameOf = (file?: typeof tab.ref) => file?.display_name || (file && filePathName(file.path)) || t('workspaceFile')
@@ -166,8 +170,10 @@ function escape(event: KeyboardEvent) {
               @pointerenter="revealOverflowLabel($event, 'span')"
               @focus="revealOverflowLabel($event, 'span')"
             >
+              <GitBranch v-if="tab.kind === 'graph'" />
+              <Monitor v-else-if="tab.kind === 'computers'" />
               <FolderOpen
-                v-if="tab.kind === 'directory'"
+                v-else-if="tab.kind === 'directory'"
                 aria-hidden="true"
               />
               <Bot
@@ -191,6 +197,26 @@ function escape(event: KeyboardEvent) {
           v-if="viewing"
           name="actions"
         />
+        <Button
+          v-if="app.data?.work_graph && app.activeAgentID && !tabs.some(tab => tab.kind === 'graph')"
+          size="icon"
+          variant="ghost"
+          :aria-label="t('work.name')"
+          :title="t('work.name')"
+          @click="surface.graph(rootSession?.agent_id || app.activeAgentID)"
+        >
+          <GitBranch />
+        </Button>
+        <Button
+          v-if="app.data?.work_graph && rootID && features.computers && features.files"
+          size="icon"
+          variant="ghost"
+          :aria-label="t('computers')"
+          :title="t('computers')"
+          @click="surface.open({ kind: 'computers', id: rootID })"
+        >
+          <Monitor />
+        </Button>
         <Button
           v-if="rootID"
           size="icon"
@@ -245,8 +271,22 @@ function escape(event: KeyboardEvent) {
           @leave-cancelled="contentEntering"
         >
           <KeepAlive :max="6">
+            <WorkGraph
+              v-if="active?.kind === 'graph' && app.data?.work_graph && active.id === app.activeAgentID"
+              :key="active.key"
+              :bot="active.id"
+              :session="rootID"
+              :viewing="viewing"
+              :lookup="active.focus"
+              :origin="active.origin"
+            />
+            <WorkComputers
+              v-else-if="active?.kind === 'computers'"
+              :key="active.key"
+              :session="rootID"
+            />
             <SurfaceFile
-              v-if="active?.kind === 'file'"
+              v-else-if="active?.kind === 'file'"
               :key="active.key"
               :tab="active"
               :computer-name="active.ref ? computerName(active.ref.computer_id) : ''"

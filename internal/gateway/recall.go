@@ -50,7 +50,11 @@ func (s *Service) recallRoutes() {
 			if len(r.URL.Query()) != 0 {
 				return recall.SearchPage{}, domain.Invalid("search parameters belong in the JSON body")
 			}
-			return s.Harness.Recall.Search(r.Context(), binding(r).AgentID, request)
+			page, err := s.Harness.Recall.Search(r.Context(), binding(r).AgentID, request)
+			if err == nil {
+				s.linkSearch(r, &page)
+			}
+			return page, err
 		})
 	outlineParameters := []httpcontract.Parameter{
 		{Name: "view", Description: "Outline granularity: steps (default, user/assistant/paired tool_call+tool_result), dialogue (user/assistant/send_message), or user (only user turns)."},
@@ -98,7 +102,11 @@ func (s *Service) recallRoutes() {
 				return recall.OutlinePage{}, err
 			}
 			request.Limit = integerValue(limit)
-			return s.Harness.Recall.Outline(r.Context(), binding(r).AgentID, r.PathValue("id"), request)
+			page, err := s.Harness.Recall.Outline(r.Context(), binding(r).AgentID, r.PathValue("id"), request)
+			if err == nil {
+				s.linkSteps(r, &page)
+			}
+			return page, err
 		})
 	readParameters := []httpcontract.Parameter{
 		{Name: "around", Description: "Stable source ref returned by search/history. Expands its precise text location on the captured branch."},

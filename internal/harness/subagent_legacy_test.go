@@ -54,7 +54,7 @@ func subagentTestLegacySpawn(t *testing.T, f *fixture, parent *runtime, executio
 		t.Fatal(err)
 	}
 	configuration.Selection = parentSettings.Configuration.Selection
-	configuration.SystemPrompt, err = parent.currentSystemPrompt(f.ctx, configuration.SystemPrompt)
+	configuration.SystemPrompt, err = parent.currentSystemPrompt(f.ctx, configuration.SystemPrompt, configuration.Tools)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -334,7 +334,8 @@ func extract(e core.Entry) []block {
 		}
 		sender := senderLabel(metadata.Sender)
 		kind, role, scope, isSelf := classifyMessage(e.Kind, m, metadata)
-		display := metadata.Source == "web" || metadata.Source == "acp" || metadata.Source == "im" || metadata.Source == "schedule" || metadata.Source == "external"
+		display := metadata.Source == "web" || metadata.Source == "acp" || metadata.Source == "im" || metadata.Source == "schedule" || metadata.Source == "external" ||
+			metadata.Source == "parent" && m.ContextKind == "astral.subagent_instruction"
 
 		for i, part := range m.Content {
 			switch part.Type {
@@ -427,7 +428,7 @@ func extract(e core.Entry) []block {
 
 func isIgnoredContextKind(kind string) bool {
 	switch kind {
-	case standardtools.CommandCompletionKind, "astral.environment", "astral.identity", "astral.model", "astral.time", "im.trigger", "im.reply_reminder", "external.wakeup":
+	case standardtools.CommandCompletionKind, "astral.work_graph", "astral.environment", "astral.identity", "astral.model", "astral.time", "im.trigger", "im.reply_reminder", "external.wakeup":
 		return true
 	default:
 		return false

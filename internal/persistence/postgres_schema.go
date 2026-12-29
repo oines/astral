@@ -113,3 +113,82 @@ BEGIN
   END LOOP;
 END $$;
 `
+
+const postgresSchemaV2 = `
+-- A revision is ordered within a Bot. superseded is the exclusive end
+-- of a version's lifetime, or zero for the sole current version.
+CREATE TABLE astral_host.work_nodes (
+    namespace_key BYTEA NOT NULL DEFAULT astral_host.scope() REFERENCES astral_host.workspaces ON DELETE CASCADE,
+    agent_id TEXT NOT NULL, revision BIGINT NOT NULL, id TEXT NOT NULL,
+    superseded BIGINT NOT NULL DEFAULT 0, session_id TEXT NOT NULL,
+    created_ns BIGINT NOT NULL, archived BIGINT NOT NULL,
+    pinned BIGINT NOT NULL, deleted BIGINT NOT NULL, parent_count BIGINT NOT NULL DEFAULT 0,
+    data BYTEA NOT NULL,
+    PRIMARY KEY (namespace_key,agent_id,revision)
+);
+CREATE UNIQUE INDEX work_current ON astral_host.work_nodes(namespace_key,agent_id,id) WHERE superseded=0;
+CREATE INDEX work_versions ON astral_host.work_nodes(namespace_key,agent_id,id,revision);
+CREATE INDEX work_recent ON astral_host.work_nodes(namespace_key,agent_id,deleted,revision DESC) WHERE superseded=0;
+CREATE INDEX work_overview ON astral_host.work_nodes(namespace_key,agent_id,pinned DESC,revision DESC) WHERE superseded=0 AND deleted=0 AND archived=0;
+CREATE INDEX work_roots ON astral_host.work_nodes(namespace_key,agent_id,revision DESC) WHERE superseded=0 AND deleted=0 AND archived=0 AND parent_count=0;
+CREATE INDEX work_structural ON astral_host.work_nodes(namespace_key,agent_id,revision DESC) WHERE superseded=0 AND deleted=0 AND archived=0 AND parent_count<>1;
+CREATE INDEX work_running ON astral_host.work_nodes(namespace_key,agent_id,revision DESC) WHERE superseded=0 AND deleted=0 AND archived=0 AND (astral_host.fields(data)->>'child_session_id') IS NOT NULL;
+CREATE INDEX work_sessions ON astral_host.work_nodes(namespace_key,agent_id,session_id,revision DESC) WHERE superseded=0;
+CREATE INDEX work_child ON astral_host.work_nodes(namespace_key,agent_id,(astral_host.fields(data)->>'child_session_id'),revision DESC)
+    WHERE superseded=0 AND (astral_host.fields(data)->>'child_session_id') IS NOT NULL;
+CREATE INDEX work_execution ON astral_host.work_nodes(namespace_key,agent_id,(astral_host.fields(data)->>'execution_id'))
+    WHERE superseded=0 AND (astral_host.fields(data)->>'execution_id') IS NOT NULL;
+
+CREATE TABLE astral_host.work_sources (
+    namespace_key BYTEA NOT NULL DEFAULT astral_host.scope() REFERENCES astral_host.workspaces ON DELETE CASCADE,
+    agent_id TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL,
+    entry_id TEXT NOT NULL, input_id TEXT NOT NULL, execution_id TEXT NOT NULL,
+    work_id TEXT NOT NULL, created_ns BIGINT NOT NULL, data BYTEA NOT NULL,
+    PRIMARY KEY (namespace_key,agent_id,id)
+);
+CREATE INDEX work_evidence ON astral_host.work_sources(namespace_key,agent_id,created_ns DESC,id);
+CREATE INDEX work_entries ON astral_host.work_sources(namespace_key,agent_id,session_id,entry_id);
+CREATE INDEX work_entry_ids ON astral_host.work_sources(namespace_key,agent_id,entry_id);
+CREATE INDEX work_inputs ON astral_host.work_sources(namespace_key,agent_id,session_id,input_id);
+CREATE INDEX work_calls ON astral_host.work_sources(namespace_key,agent_id,session_id,execution_id);
+CREATE INDEX work_anchors ON astral_host.work_sources(namespace_key,agent_id,work_id,created_ns DESC,id);
+
+-- Positive revisions are versioned work references. Zero is an explicit
+-- source reference. -1 records the source's own origin for access checks.
+CREATE TABLE astral_host.work_refs (
+    namespace_key BYTEA NOT NULL DEFAULT astral_host.scope() REFERENCES astral_host.workspaces ON DELETE CASCADE,
+    agent_id TEXT NOT NULL, target_id TEXT NOT NULL, id TEXT NOT NULL,
+    revision BIGINT NOT NULL,
+    PRIMARY KEY (namespace_key,agent_id,target_id,revision,id)
+);
+CREATE INDEX work_inputs_of ON astral_host.work_refs(namespace_key,agent_id,id,revision);
+
+-- Visibility follows all retained evidence, even after an edge is edited.
+CREATE TABLE astral_host.work_dependencies (
+    namespace_key BYTEA NOT NULL DEFAULT astral_host.scope() REFERENCES astral_host.workspaces ON DELETE CASCADE,
+    agent_id TEXT NOT NULL, id TEXT NOT NULL, session_id TEXT NOT NULL,
+    PRIMARY KEY (namespace_key,agent_id,id,session_id)
+);
+CREATE INDEX work_by_origin ON astral_host.work_dependencies(namespace_key,session_id,agent_id,id);
+
+-- Idempotency receipts contain only a digest and revision numbers, never a
+-- second copy of a title, note, or evidence payload that could outlive erasure.
+CREATE TABLE astral_host.work_receipts (
+    namespace_key BYTEA NOT NULL DEFAULT astral_host.scope() REFERENCES astral_host.workspaces ON DELETE CASCADE,
+    agent_id TEXT NOT NULL, operation_key TEXT NOT NULL, digest TEXT NOT NULL,
+    revisions BYTEA NOT NULL,
+    PRIMARY KEY (namespace_key,agent_id,operation_key)
+);
+
+DO $$
+DECLARE t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['work_nodes','work_sources','work_refs','work_dependencies','work_receipts'] LOOP
+    EXECUTE format('ALTER TABLE astral_host.%I ENABLE ROW LEVEL SECURITY', t);
+    EXECUTE format('ALTER TABLE astral_host.%I FORCE ROW LEVEL SECURITY', t);
+    EXECUTE format('CREATE POLICY workspace ON astral_host.%I
+        USING (namespace_key=astral_host.scope()) WITH CHECK (namespace_key=astral_host.scope())', t);
+  END LOOP;
+END $$;
+UPDATE astral_host.format SET version=2;
+`

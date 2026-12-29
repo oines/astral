@@ -68,6 +68,7 @@ export default defineConfig({
         ]),
         group('Using Astral', '日常使用', [
           page('Sessions and subagents', '会话与子代理', 'usage/conversations'),
+          page('Work graph', '工作图谱', 'usage/work-graph'),
           page('Files and multiple computers', '文件与跨电脑', 'usage/files'),
           page('Configure Bots', '配置 Bot', 'usage/bots'),
           page('Models and web search', '模型与网页搜索', 'usage/models'),

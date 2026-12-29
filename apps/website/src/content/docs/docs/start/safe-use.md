@@ -30,11 +30,14 @@ Sessions under the same Bot can search each other's history and may share defaul
 - The cleanest boundary is separate Bots with separate computers.
 - When sharing one Bot, mark personal sessions as [private](/docs/usage/conversations/#private-sessions) so other sessions under that Bot cannot discover or read them (the Web admin can still view them, and local files still require OS/directory separation).
 
+In the [Work graph](/docs/usage/work-graph/), a Bot can see a record only when the current session can read its sources and supporting evidence. A session connected to a chat can see work from that chat and its accessible subagents. You may be able to open a record on the web but lack permission to reference it in a group chat.
+
 ## Where your data goes
 
 | Data | Destination | Notes |
 | --- | --- | --- |
 | Messages, files/images read by the Bot, command output | **Your configured model providers** | Files stay on your computer, but anything loaded into context is sent to the active model (including private sessions and fallback models). |
+| Work graph | **Your configured model providers** | The Bot and its subagents can receive titles and links between accessible records, then look up descriptions and original messages as needed. |
 | Web search queries | **Your configured search provider** | Sent only when the Bot runs a web search. |
 | Group messages | **Astral local archive** | Also enters the group session when “Include group chat messages” is enabled; when disabled, ordinary chat stays in the archive only. |
 

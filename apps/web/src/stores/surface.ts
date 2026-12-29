@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { computerFileURI, type ComputerFile, type PreviewFile } from '../lib/computer-file'
+import type { WorkLookup } from '../lib/work-refs'
 import type { FileRef } from '../lib/types'
 import type { SubagentReference } from '../lib/subagents'
 
@@ -10,6 +11,8 @@ export type Surface =
   | { kind: 'subagent'; id: string; title: string; path: SurfaceSession[] }
   | { kind: 'subagents'; id: string }
   | { kind: 'directory'; id: string; title: string; source: ComputerFile }
+  | { kind: 'graph'; id: string; focus?: string[]; origin?: WorkLookup }
+  | { kind: 'computers'; id: string }
   | { kind: 'host'; id: string; title: string }
 export type SurfaceTab = Surface & { key: string }
 interface Workspace { tabs: SurfaceTab[]; activeKey: string; visible: boolean; directoryOpen: boolean; accessed: number }
@@ -19,6 +22,7 @@ export const useSurfaceStore = defineStore('surface', () => {
   const contextID = ref('')
   const inferredID = ref('')
   const rootID = computed(() => contextID.value || inferredID.value)
+  const graphFull = ref(false)
   const width = ref(620)
   const directoryWidth = ref(200)
   const epoch = ref(0)
@@ -83,6 +87,7 @@ export const useSurfaceStore = defineStore('surface', () => {
     target.activeKey = activeKey
     if (!ownerID) target.visible = true
   }
+  function graph(agentID: string, focus?: string[], origin?: WorkLookup) { open({ kind: 'graph', id: agentID, focus, origin }) }
   function openPath(file: ComputerFile, sessionID: string, ownerID?: string) {
     open({ kind: 'file', id: computerFileURI(file), sessionID, ref: file }, ownerID)
   }
@@ -147,7 +152,7 @@ export const useSurfaceStore = defineStore('surface', () => {
       if (!value.activeKey) value.visible = false
     }
   }
-  function clear() { workspaces.value = {}; contextID.value = ''; inferredID.value = ''; epoch.value++ }
+  function clear() { graphFull.value = false; workspaces.value = {}; contextID.value = ''; inferredID.value = ''; epoch.value++ }
   function workspaceFor(id: string) { return workspaces.value[id] }
-  return { rootID, tabs, selected, current, width, directoryWidth, directoryOpen, epoch, workspaceFor, setSession, startSession, open, openPath, select, updateFile, openSubagent, backToSession, closeTab, close, reopen, forgetSessions, clear }
+  return { graph, graphFull, rootID, tabs, selected, current, width, directoryWidth, directoryOpen, epoch, workspaceFor, setSession, startSession, open, openPath, select, updateFile, openSubagent, backToSession, closeTab, close, reopen, forgetSessions, clear }
 })

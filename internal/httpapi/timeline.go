@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	core "github.com/oines/astral-core"
+	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/gateway"
 )
 
@@ -48,7 +49,7 @@ func timelineProjection(entry core.Entry) (core.Entry, string) {
 		} else {
 			message.Content = timelineContent(message.Content)
 			visibleMetadata = map[string]json.RawMessage{}
-			for _, key := range []string{"source", "platform", "display_text", "files", "sender", "schedule", "external", "accepted_at"} {
+			for _, key := range []string{"source", "platform", "display_text", "files", "sender", "schedule", "external", "accepted_at", "work_anchor", "work_refs", "work_id"} {
 				if value, ok := metadata[key]; ok {
 					visibleMetadata[key] = value
 				}
@@ -335,4 +336,70 @@ func timelineHistory(ctx context.Context, store core.Store, id, cursor string, l
 		}
 		query.Cursor = page.Next
 	}
+}
+
+// timelineWindow anchors on the original writer and reads two bounded pages.
+// A trace is writer-local: a shared Rollout is never sufficient authorization.
+func timelineWindow(ctx context.Context, store core.Store, id, anchor, reference string, limit int) (gateway.HistoryPage, error) {
+	var result gateway.HistoryPage
+	state, err := store.LoadState(ctx, id)
+	if err != nil {
+		return result, err
+	}
+	// A parallel tool's result can be far outside the assistant message's
+	// window. Resolve its own committed row without walking the whole chat.
+	var at core.Record
+	if reference != "" {
+		hits, err := store.Scan(ctx, state.RolloutID, core.Query{SessionID: id, Reference: reference, Reverse: true, HistoryOnly: true, Limit: 1, MaxBytes: timelineScanBytes})
+		if err != nil {
+			return result, err
+		}
+		if len(hits.Records) == 0 {
+			return result, domain.Missing("Session reference", reference)
+		}
+		at = hits.Records[0]
+		anchor = at.Entry.ID
+	} else {
+		at, err = store.Get(ctx, state.RolloutID, anchor)
+		if err != nil {
+			return result, err
+		}
+	}
+	if at.Entry.SessionID != id {
+		return result, domain.Missing("Session entry", anchor)
+	}
+	result.HeadID = state.Branch.HeadID
+	query := core.Query{SessionID: id, Cursor: strconv.FormatUint(at.Entry.Sequence, 10), Limit: max(1, min(limit/2, 60)), MaxBytes: timelinePageBytes / 2, HistoryOnly: true}
+	newer, err := store.Scan(ctx, state.RolloutID, query)
+	if err != nil && !errors.Is(err, core.ErrBudget) {
+		return result, err
+	}
+	query.Reverse = true
+	older, err := store.Scan(ctx, state.RolloutID, query)
+	if err != nil && !errors.Is(err, core.ErrBudget) {
+		return result, err
+	}
+	seen := map[string]bool{}
+	add := func(e core.Entry) {
+		entry, key := timelineProjection(e)
+		if e.ID == anchor && e.Kind == core.EntryContext && e.Message != nil && (e.Message.ContextKind == "astral.subagent" || e.Message.ContextKind == "astral.subagent_instruction") {
+			message := *e.Message
+			message.Metadata = nil
+			message.Content = timelineContent(message.Content)
+			entry.Message = &message
+			key = "message:" + anchor
+		}
+		if key != "" && !seen[key] {
+			result.Entries = append(result.Entries, entry)
+			seen[key] = true
+		}
+	}
+	for i := len(newer.Records) - 1; i >= 0; i-- {
+		add(newer.Records[i].Entry)
+	}
+	add(at.Entry)
+	for _, r := range older.Records {
+		add(r.Entry)
+	}
+	return result, nil
 }

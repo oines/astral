@@ -29,6 +29,8 @@ type HTTP struct {
 // Diagnostics exposes raw history, entries, model requests and rollout exports.
 // Protocol access and owner token management are separate choices.
 type Routes struct {
+	// WorkGraph enables authorized owner graph browsing and management.
+	WorkGraph                                                   bool
 	Overview, Preferences                                       bool
 	ListBots, CreateBots, UpdateBots, DeleteBots                bool
 	Models, ModelUsage, Search, Sessions, Channels              bool
@@ -46,6 +48,9 @@ func (w *Workspace) register(c HTTP, version string) {
 	api.RegisterBots(r.ListBots, r.CreateBots, r.UpdateBots, r.DeleteBots)
 	schedules := r.Schedules && s.Schedules
 	computersEnabled := r.Computers && s.Computers
+	if r.WorkGraph && s.WorkGraph {
+		api.RegisterWorkGraph()
+	}
 	if r.Overview {
 		api.RegisterOverview(schedules, computersEnabled)
 	}

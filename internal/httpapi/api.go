@@ -51,6 +51,7 @@ type Config struct {
 	Storage             *storage.Service
 }
 type API struct {
+	workGraph     bool
 	Config        Config
 	Contract      *httpcontract.Contract
 	mux           *http.ServeMux
@@ -68,6 +69,7 @@ type Preferences struct {
 	domain.Preferences
 }
 type Bootstrap struct {
+	WorkGraph   bool                         `json:"work_graph,omitempty"`
 	Auth        auth.View                    `json:"auth"`
 	Version     string                       `json:"version"`
 	PublicURL   string                       `json:"public_url"`
@@ -208,6 +210,9 @@ func New(config Config) *API {
 	a.RegisterACP()
 	a.RegisterBotAPI()
 	a.RegisterSessions()
+	if config.Harness == nil || config.Harness.WorkGraph != nil {
+		a.RegisterWorkGraph()
+	}
 	a.RegisterBotTokens()
 	a.RegisterACPTokens()
 	if a.hasComputers() {
@@ -405,7 +410,7 @@ func (a *API) computers(ctx context.Context) ([]domain.OwnerComputerStatus, erro
 func (a *API) RegisterOverview(includeSchedules, includeComputers bool) {
 	h := a.Config.Harness
 	route[httpcontract.Empty, Bootstrap](a, "GET", "/bootstrap", "bootstrap", "System", func(r *http.Request, _ httpcontract.Empty) (Bootstrap, error) {
-		v := Bootstrap{Version: a.Config.Version, PublicURL: a.publicURL()}
+		v := Bootstrap{WorkGraph: a.workGraph, Version: a.Config.Version, PublicURL: a.publicURL()}
 		if a.Config.Auth != nil {
 			v.Auth, _ = a.Config.Auth.View(r.Context(), auth.IdentityFromContext(r.Context()))
 		}
@@ -913,6 +918,9 @@ func (a *API) sessionRoutes() {
 		return httpcontract.OK{OK: true}, h.DeleteSession(r.Context(), r.PathValue("id"), revision(r))
 	}, httpcontract.Parameter{Name: "revision", Type: "integer", Required: true})
 	sessionRoute[harness.InputRequest, harness.InputReceipt](a, "POST", "/sessions/{id}/inputs", "submitInput", "Sessions", func(r *http.Request, input harness.InputRequest) (harness.InputReceipt, error) {
+		if len(input.WorkRefs) > 0 && botID(r) != "" {
+			return harness.InputReceipt{}, domain.Forbidden("Work references require an Owner session")
+		}
 		return h.Submit(r.Context(), r.PathValue("id"), input)
 	})
 	sessionRoute[httpcontract.Empty, harness.InputReceipt](a, "GET", "/sessions/{id}/inputs/{input}", "inputReceipt", "Sessions", func(r *http.Request, _ httpcontract.Empty) (harness.InputReceipt, error) {

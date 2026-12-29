@@ -5,6 +5,8 @@ description: "Queue or steer active runs, delegate background work to subagents,
 
 A **Session** holds one continuous line of work with a Bot. You can follow up, switch computers, or spin off background subagents inside it; start a new session when moving to an unrelated topic.
 
+To trace a decision across several sessions or pick up earlier work in a new one, open the [Work graph](/docs/usage/work-graph/).
+
 ## Follow-ups, steering, and stopping
 
 You can send messages while a Bot is still working:
