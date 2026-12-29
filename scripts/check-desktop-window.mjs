@@ -22,9 +22,12 @@ function windowGeometry(page, origin) {
   const native = navigator.windowControlsOverlay
   const toggle = layout.querySelector('button.sidebar-toggle')
   const toggleStyle = toggle && getComputedStyle(toggle)
+  const graph = page === 'chat' && layout.querySelector(':scope > .workspace-launch-tools > button.workspace-graph-launch')
+  const graphRect = graph && visible(graph) && rect(graph)
   const sidebar = layout.querySelector('#chat-sidebar')
-  // This is the one real control intentionally placed inside the titlebar.
-  const controls = [...layout.querySelectorAll('button, a, input, textarea, select, [role="combobox"]')].filter(element => element !== toggle && visible(element))
+  // The empty chat has two titlebar buttons. Verify each against the native
+  // safe area separately from the controls in the page below it.
+  const controls = [...layout.querySelectorAll('button, a, input, textarea, select, [role="combobox"]')].filter(element => element !== toggle && element !== graph && visible(element))
   const content = layout.querySelector({ onboarding: '.onboarding-brand', settings: '.settings-back', chat: '.chat-main' }[page])
   return {
     ready: Boolean(content && visible(content) && (page !== 'chat' || toggle && visible(toggle))),
@@ -37,6 +40,10 @@ function windowGeometry(page, origin) {
     viewport: { width: innerWidth, height: innerHeight },
     overlay: native && { visible: native.visible, ...rect({ getBoundingClientRect: () => native.getTitlebarAreaRect() }) },
     content: rect(content),
+    graph: graphRect ? {
+      ...graphRect, drag: getComputedStyle(graph).getPropertyValue('-webkit-app-region'),
+      reachable: !graph.disabled && graph.contains(document.elementFromPoint(graphRect.x + graphRect.width / 2, graphRect.y + graphRect.height / 2)),
+    } : null,
     controls: controls.map(element => ({ ...rect(element), drag: getComputedStyle(element).getPropertyValue('-webkit-app-region') })),
     drag: getComputedStyle(layout, '::before').getPropertyValue('-webkit-app-region'),
     toggle: toggle && visible(toggle) ? {
@@ -52,7 +59,7 @@ function windowGeometry(page, origin) {
   }
 }
 
-function assertGeometry(state, platform) {
+export function assertGeometry(state, platform) {
   assert.equal(state.platform, platform, 'Window smoke reached the wrong native platform bridge')
   assert.equal(state.desktop, { darwin: 'mac', win32: 'win', linux: 'linux' }[platform], 'The actual renderer did not enable its native titlebar layout')
   assert.equal(state.titlebarHeight, 44, 'The actual renderer did not use the shared 44px titlebar')
@@ -76,6 +83,13 @@ function assertGeometry(state, platform) {
     assert.ok(Math.abs(state.toggle.top + state.toggle.height / 2 - 22) <= 2, 'The chat sidebar toggle is not centered in the titlebar')
     const expectedLeft = platform === 'darwin' ? 92 : state.overlay.x + 20
     assert.ok(Math.abs(state.toggle.left - expectedLeft) <= 2, 'The chat sidebar toggle is not in its platform position')
+    const graph = state.graph
+    assert.ok(graph, 'The empty chat has no visible work graph button')
+    assert.equal(graph.drag, 'no-drag', 'The work graph button became a drag target')
+    assert.ok(graph.reachable, 'The work graph button does not receive pointer input')
+    const safeRight = platform === 'darwin' ? state.viewport.width : state.overlay.right
+    assert.ok(graph.left >= state.toggle.right && Math.abs(safeRight - graph.right - 20) <= 2, 'The work graph button is outside its titlebar position')
+    assert.ok(graph.top >= 0 && graph.bottom <= state.titlebarHeight && Math.abs(graph.top + graph.height / 2 - 22) <= 2, 'The work graph button is not centered in the titlebar')
   }
 }
 

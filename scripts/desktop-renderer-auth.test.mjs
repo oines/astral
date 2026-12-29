@@ -5,9 +5,25 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { assertGeometry } from './check-desktop-window.mjs'
 import { evaluateRenderer, managedRendererEndpoint, RendererConnectionError, RendererNavigationError, RendererTimeoutError, rendererAuthentication, rendererUpdateMethod, rendererUpdateProgress, startRendererUpdate } from './desktop-renderer-auth.mjs'
 
 const origin = 'http://127.0.0.1:4545'
+
+test('chat titlebar reserves native window controls and keeps ordinary buttons below it', () => {
+  const graph = { left: 833, right: 867, top: 5, bottom: 39, height: 34, drag: 'no-drag', reachable: true }
+  const state = {
+    page: 'chat', platform: 'win32', desktop: 'win', titlebarHeight: 44, drag: 'drag', viewport: { width: 1024 },
+    overlay: { visible: true, x: 0, y: 0, width: 887, right: 887, height: 44 },
+    toggle: { left: 20, right: 54, top: 5, height: 34, drag: 'no-drag' },
+    content: { top: 44 }, controls: [{ top: 44, drag: 'no-drag' }], graph,
+  }
+  assertGeometry(state, 'win32')
+  for (const change of [{ left: 970, right: 1004 }, { top: 20, bottom: 54 }, { drag: 'drag' }, { reachable: false }]) {
+    assert.throws(() => assertGeometry({ ...state, graph: { ...graph, ...change } }, 'win32'), /work graph button/)
+  }
+  assert.throws(() => assertGeometry({ ...state, controls: [graph] }, 'win32'), /page control overlaps/)
+})
 
 async function fixture(t, targets) {
   const profile = await mkdtemp(path.join(tmpdir(), 'astral-renderer-test-'))

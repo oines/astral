@@ -217,6 +217,7 @@ watch(id, value => {
     >
       <Button
         v-if="app.data?.work_graph && activeAgent"
+        class="workspace-graph-launch"
         size="icon"
         variant="ghost"
         :title="t('work.name')"
