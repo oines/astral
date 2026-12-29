@@ -66,6 +66,7 @@ type Call struct {
 	APIToken  string                       `json:"api_token,omitempty"`
 	Path      string                       `json:"path,omitempty"`
 	ForRead   bool                         `json:"for_read,omitempty"`
+	Reference bool                         `json:"reference,omitempty"`
 	Process   standardtools.ProcessRequest `json:"process,omitempty"`
 	ProcessID string                       `json:"process_id,omitempty"`
 	Signal    string                       `json:"signal,omitempty"`

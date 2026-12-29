@@ -288,10 +288,14 @@ function externalTime(entry: Entry) { return formatTimestamp.value(externalMessa
                 type="button"
                 class="file-chip"
                 :disabled="!features.attachments"
-                :title="file.display_name"
+                :title="file.source_boot_id ? file.path : file.display_name"
                 @click="openFile(file)"
               >
                 <File /><span>{{ file.display_name }}</span>
+                <small
+                  v-if="file.source_boot_id"
+                  class="attachment-original"
+                >{{ t('originalFile') }}</small>
               </button>
             </div>
             <UserMessageText

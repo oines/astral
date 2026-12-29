@@ -24,7 +24,7 @@ import { applyDownloadSource, useDownloadSource } from '../../lib/download-sourc
 const { sdk, url } = useAstralConnection()
 const { identity, settings } = useAstralHost()
 const storageKeyFor = useStorageKey()
-defineProps<{ confirmLabel?: string }>()
+const props = defineProps<{ confirmLabel?: string; defaultRemoteAPIEnabled?: boolean }>()
 const adding = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ connected: [computer: Computer] }>()
 const { t } = useI18n()
@@ -35,7 +35,7 @@ const list = useComputerDirectory()
 const mode = ref<'choose' | 'local' | 'container' | 'remote'>('choose')
 const localAPIEnabled = ref(true)
 const containerAPIEnabled = ref(true)
-const remoteAPIEnabled = ref(false)
+const remoteAPIEnabled = ref(!!props.defaultRemoteAPIEnabled)
 const localStarted = ref(false)
 const container = ref(false)
 const commandPlatform = ref<'shell' | 'powershell'>('shell')
@@ -84,7 +84,7 @@ function add() {
   mode.value = identity ? 'remote' : 'choose'
   localAPIEnabled.value = true
   containerAPIEnabled.value = true
-  remoteAPIEnabled.value = false
+  remoteAPIEnabled.value = !!props.defaultRemoteAPIEnabled
   localStarted.value = false
   containerIntent.value = undefined
   operation.value = undefined

@@ -604,13 +604,15 @@ func (d *Daemon) handle(ctx context.Context, generation *daemonConnection, reque
 			return domain.Invalid("file must be a regular file")
 		}
 		info := FileInfo{Path: path.Path, Name: stat.Name(), Size: stat.Size(), ModTime: stat.ModTime(), MediaType: fileMediaType(path.Path)}
-		if call.Version != "" {
+		if call.Reference || strings.HasPrefix(call.Version, originalVersionPrefix) {
+			info.Version = originalVersion(stat)
+		} else if call.Version != "" {
 			if info.Version, err = d.fileVersions.version(ctx, file, stat); err != nil {
 				return err
 			}
-			if info.Version != call.Version {
-				return domain.Conflict("source file version changed")
-			}
+		}
+		if call.Version != "" && info.Version != call.Version {
+			return domain.Conflict("source file version changed")
 		}
 		if request.Method == "file.stat" {
 			return out.JSON(info)

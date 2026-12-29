@@ -240,7 +240,7 @@ func (s *Service) submit(ctx context.Context, id string, input InputRequest, acp
 	if prepareOutside {
 		r.mu.Unlock()
 	}
-	message, prepareErr := r.prepareSubmitMessage(ctx, input, acp, images)
+	message, original, prepareErr := r.prepareSubmitMessage(ctx, input, acp, images)
 	if prepareOutside {
 		r.mu.Lock()
 	}
@@ -251,13 +251,21 @@ func (s *Service) submit(ctx context.Context, id string, input InputRequest, acp
 		if receipt, exists, err := r.checkSubmitLocked(ctx, input.ID, hash, acp); err != nil || exists {
 			return receipt, err
 		}
-		if hasInlineImages {
+		if hasInlineImages || original != nil {
 			var record domain.Session
 			if err := s.Store.Get(ctx, "sessions", id, &record); err != nil {
 				return InputReceipt{}, err
 			}
-			if record.ComputerID != computerID {
+			if hasInlineImages && record.ComputerID != computerID {
 				return InputReceipt{}, domain.Conflict("the Session's Computer changed during image preparation")
+			}
+			if original != nil {
+				if record.ComputerID != original.ComputerID {
+					return InputReceipt{}, domain.Conflict("the Session no longer targets the original Computer")
+				}
+				if err := s.Hub.Validate(ctx, *original); err != nil {
+					return InputReceipt{}, err
+				}
 			}
 		}
 	}
@@ -270,26 +278,30 @@ func (s *Service) submit(ctx context.Context, id string, input InputRequest, acp
 	return receipt, err
 }
 
-func (r *runtime) prepareSubmitMessage(ctx context.Context, input InputRequest, acp *acpPromptAdmission, images []ACPImage) (core.Message, error) {
+func (r *runtime) prepareSubmitMessage(ctx context.Context, input InputRequest, acp *acpPromptAdmission, images []ACPImage) (core.Message, *domain.ExecutionBinding, error) {
 	s, id := r.service, r.id
 	files := make([]domain.FileRef, 0, len(input.Files))
 	for _, uri := range input.Files {
 		file, err := s.Files.Get(ctx, r.agentID, uri)
 		if err != nil {
-			return core.Message{}, err
+			return core.Message{}, nil, err
 		}
 		files = append(files, file)
 	}
+	original, err := s.Files.CheckOriginals(ctx, id, files)
+	if err != nil {
+		return core.Message{}, nil, err
+	}
 	location, err := s.Timezone.Location(ctx)
 	if err != nil {
-		return core.Message{}, err
+		return core.Message{}, nil, err
 	}
 	at := time.Now().In(location)
 	var frozen map[string]core.Content
 	if len(images) > 0 {
 		uploaded, prepared, err := r.uploadACPImages(ctx, images)
 		if err != nil {
-			return core.Message{}, err
+			return core.Message{}, nil, err
 		}
 		files, frozen = append(files, uploaded...), prepared
 	}
@@ -307,9 +319,9 @@ func (r *runtime) prepareSubmitMessage(ctx context.Context, input InputRequest, 
 		}
 	}
 	if err := s.Files.FreezeImages(ctx, r.agentID, id, &message); err != nil {
-		return core.Message{}, err
+		return core.Message{}, nil, err
 	}
-	return message, nil
+	return message, original, nil
 }
 
 func (r *runtime) checkSubmitLocked(ctx context.Context, inputID, hash string, acp *acpPromptAdmission) (InputReceipt, bool, error) {

@@ -881,6 +881,10 @@ export type AstralInternalDomainFileRef = {
     path: string;
     revision: number;
     size: number;
+    /**
+     * For a Desktop original, the local Daemon instance that verified the path. Omitted for uploads.
+     */
+    source_boot_id?: string;
     updated_at: string;
     version?: string;
 };
@@ -1948,6 +1952,21 @@ export type AstralInternalHttpapiProviderInput = {
     replay_revision?: number;
     revision: number;
     updated_at: string;
+};
+
+export type AstralInternalHttpapiReferenceAttachmentInput = {
+    /**
+     * The Daemon boot ID verified by Desktop when choosing the original.
+     */
+    boot_id: string;
+    /**
+     * The managed local Computer selected by the Session.
+     */
+    computer_id: string;
+    /**
+     * Absolute path of an existing regular file on that Computer.
+     */
+    path: string;
 };
 
 export type AstralInternalHttpapiResetChatResult = {
@@ -6470,6 +6489,33 @@ export type UploadAttachmentResponses = {
 };
 
 export type UploadAttachmentResponse = UploadAttachmentResponses[keyof UploadAttachmentResponses];
+
+export type ReferenceAttachmentData = {
+    body: AstralInternalHttpapiReferenceAttachmentInput;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/sessions/{id}/attachments/reference';
+};
+
+export type ReferenceAttachmentErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type ReferenceAttachmentError = ReferenceAttachmentErrors[keyof ReferenceAttachmentErrors];
+
+export type ReferenceAttachmentResponses = {
+    /**
+     * OK
+     */
+    200: AstralInternalHttpapiUploadedAttachment;
+};
+
+export type ReferenceAttachmentResponse = ReferenceAttachmentResponses[keyof ReferenceAttachmentResponses];
 
 export type SessionAttemptsData = {
     body?: never;

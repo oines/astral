@@ -9,10 +9,13 @@ For example, if you open a remote Server from your laptop browser while the sess
 
 ## Giving the Bot files
 
-- **Upload attachments:** Confirm the session has the right computer selected, then drag and drop or upload files.
+- **Local originals in Desktop** — When the session uses this computer, selecting, dropping or pasting an existing file adds an original file reference. The Bot receives the local path and can edit the original. Moving, deleting or replacing it can break the reference. Make a copy first if you want to keep the original untouched.
+- **Uploaded attachments** — The browser, Desktop with another computer selected, and clipboard screenshots without a file path send a copy to the selected computer. A hosting provider may limit the size of each upload.
 - **Point to paths on a computer:** Provide the file's absolute or relative path on that computer (Windows accepts native `C:\...` as well as `/c/...` and `/mnt/c/...`).
 
-Built-in file tools read or write up to 32 MiB per call; for larger files, ask the Bot to process them with command-line tools.
+For a local image up to 20 MiB, a vision model can also see the image. Conversation history keeps the image the model received. For larger originals, the Bot gets the file path.
+
+Built-in file tools read or write up to 32 MiB per call. For larger files, ask the Bot to process them with command-line tools.
 
 ## Preview, browse, and download
 

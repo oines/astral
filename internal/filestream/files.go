@@ -21,6 +21,14 @@ type Service struct {
 	Hub   *computers.Hub
 }
 
+const modelImageLimit = 20 << 20
+
+// Oversized Desktop images remain accessible by path without loading pixels.
+// Existing uploads keep their size validation in FreezeImages.
+func ModelImage(ref domain.FileRef) bool {
+	return strings.HasPrefix(ref.MediaType, "image/") && (ref.SourceBootID == "" || ref.Size <= modelImageLimit)
+}
+
 func URL(ref domain.FileRef) string { return "astral-file://" + ref.ComputerID + "/" + ref.ID }
 func Parse(raw string) (computerID, id string, err error) {
 	u, err := url.Parse(raw)
@@ -114,16 +122,81 @@ func (s *Service) Upload(ctx context.Context, b domain.ExecutionBinding, name st
 	if err = json.Unmarshal(raw, &info); err != nil {
 		return domain.FileRef{}, err
 	}
-	ref := domain.FileRef{Meta: domain.Meta{ID: domain.ID("file")}, AgentID: b.AgentID, ComputerID: b.ComputerID, Path: info.Path,
+	return s.save(ctx, b, "", info)
+}
+
+// Reference records a Desktop file in place. The Daemon supplies all metadata.
+func (s *Service) Reference(ctx context.Context, b domain.ExecutionBinding, path string) (domain.FileRef, error) {
+	var info computers.FileInfo
+	if err := s.Hub.JSON(ctx, "file.stat", computers.Call{Binding: b, Path: path, Reference: true}, &info); err != nil {
+		return domain.FileRef{}, err
+	}
+	if info.Version == "" {
+		return domain.FileRef{}, domain.Conflict("the local Daemon does not support references")
+	}
+	if err := s.Hub.Validate(ctx, b); err != nil {
+		return domain.FileRef{}, err
+	}
+	return s.save(ctx, b, b.BootID, info)
+}
+
+func (s *Service) save(ctx context.Context, b domain.ExecutionBinding, bootID string, info computers.FileInfo) (domain.FileRef, error) {
+	ref := domain.FileRef{Meta: domain.Meta{ID: domain.ID("file")}, AgentID: b.AgentID, ComputerID: b.ComputerID, SourceBootID: bootID, Path: info.Path,
 		DisplayName: info.Name, MediaType: info.MediaType, Size: info.Size, Version: info.Version}
-	err = s.Store.Update(ctx, func(tx *persistence.Tx) error {
+	err := s.Store.Update(ctx, func(tx *persistence.Tx) error {
 		if err := tx.RequireActiveAgent(ctx, b.AgentID); err != nil {
 			return err
+		}
+		if bootID != "" {
+			var session domain.Session
+			if err := tx.Get(ctx, "sessions", b.SessionID, &session); err != nil {
+				return err
+			}
+			if session.ComputerID != b.ComputerID || session.AgentID != b.AgentID || session.Archived || session.Deletion != nil {
+				return domain.Conflict("the Session changed while referencing a file")
+			}
 		}
 		return tx.Save(ctx, "files", &ref.Meta, &ref)
 	})
 	return ref, err
 }
+
+// CheckOriginals pins the selected Desktop Daemon once for the entire draft.
+// Image preparation already checks the file version when reading the pixels.
+func (s *Service) CheckOriginals(ctx context.Context, sessionID string, files []domain.FileRef) (*domain.ExecutionBinding, error) {
+	var source *domain.ExecutionBinding
+	for i := range files {
+		ref := &files[i]
+		if ref.SourceBootID == "" {
+			continue
+		}
+		if source == nil {
+			var session domain.Session
+			if err := s.Store.Get(ctx, "sessions", sessionID, &session); err != nil {
+				return nil, err
+			}
+			if session.ComputerID != ref.ComputerID {
+				return nil, domain.Conflict("the Session no longer targets the original Computer")
+			}
+			binding, err := s.Hub.Bind(ctx, ref.AgentID, sessionID, ref.ComputerID, "")
+			if err != nil {
+				return nil, err
+			}
+			source = &binding
+		}
+		if ref.ComputerID != source.ComputerID || ref.SourceBootID != source.BootID || ref.Version == "" {
+			return nil, domain.Conflict("the local Computer changed; select the original again")
+		}
+		if !ModelImage(*ref) {
+			var current computers.FileInfo
+			if err := s.Hub.JSON(ctx, "file.stat", computers.Call{Binding: *source, Path: ref.Path, Version: ref.Version}, &current); err != nil {
+				return nil, domain.Conflict("the original file changed or is no longer available")
+			}
+		}
+	}
+	return source, nil
+}
+
 func (s *Service) Get(ctx context.Context, agentID, raw string) (domain.FileRef, error) {
 	if s.Hub == nil {
 		return domain.FileRef{}, domain.Offline("Computers disabled")
@@ -142,6 +215,12 @@ func (s *Service) Get(ctx context.Context, agentID, raw string) (domain.FileRef,
 	return ref, nil
 }
 func (s *Service) Read(ctx context.Context, agentID, sessionID, raw string, offset int64, length *int64) (domain.FileRef, computers.FileInfo, io.ReadCloser, error) {
+	return s.read(ctx, agentID, sessionID, raw, offset, length, false)
+}
+
+// Pin the Daemon boot only while preparing a new input. Historical reads
+// still require the same Computer, permission and original file version.
+func (s *Service) read(ctx context.Context, agentID, sessionID, raw string, offset int64, length *int64, submitting bool) (domain.FileRef, computers.FileInfo, io.ReadCloser, error) {
 	ref, err := s.Get(ctx, agentID, raw)
 	if err != nil {
 		return ref, computers.FileInfo{}, nil, err
@@ -149,6 +228,12 @@ func (s *Service) Read(ctx context.Context, agentID, sessionID, raw string, offs
 	b, release, err := s.Hub.Acquire(ctx, agentID, sessionID, ref.ComputerID, "")
 	if err != nil {
 		return ref, computers.FileInfo{}, nil, err
+	}
+	if submitting && ref.SourceBootID != "" && ref.SourceBootID != b.BootID {
+		if release != nil {
+			release()
+		}
+		return ref, computers.FileInfo{}, nil, domain.Conflict("the local Computer restarted")
 	}
 	info, stream, err := s.open(ctx, computers.Call{Binding: b, Path: ref.Path, Version: ref.Version, Offset: offset, Length: length}, release)
 	return ref, info, stream, err
@@ -199,7 +284,7 @@ func (s *Service) FreezeImages(ctx context.Context, agentID, sessionID string, m
 		if part.Type != "image" || len(part.Data) > 0 {
 			continue
 		}
-		ref, _, stream, err := s.Read(ctx, agentID, sessionID, part.URL, 0, nil)
+		ref, _, stream, err := s.read(ctx, agentID, sessionID, part.URL, 0, nil, true)
 		if err != nil {
 			return err
 		}
@@ -211,12 +296,12 @@ func (s *Service) FreezeImages(ctx context.Context, agentID, sessionID string, m
 			_ = stream.Close()
 			return domain.Invalid("file reference is not an image")
 		}
-		bytes, err := io.ReadAll(io.LimitReader(stream, (20<<20)+1))
+		bytes, err := io.ReadAll(io.LimitReader(stream, modelImageLimit+1))
 		_ = stream.Close()
 		if err != nil {
 			return err
 		}
-		if len(bytes) > 20<<20 {
+		if len(bytes) > modelImageLimit {
 			return domain.Invalid("image exceeds the 20 MiB model input limit")
 		}
 		image, err := PrepareImage(ctx, bytes, core.ImageOptions{})

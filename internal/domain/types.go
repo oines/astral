@@ -212,13 +212,14 @@ type ExecutionBinding struct {
 
 type FileRef struct {
 	Meta
-	AgentID     string `json:"agent_id"`
-	ComputerID  string `json:"computer_id"`
-	Path        string `json:"path"`
-	DisplayName string `json:"display_name"`
-	MediaType   string `json:"media_type"`
-	Size        int64  `json:"size"`
-	Version     string `json:"version,omitempty"`
+	AgentID      string `json:"agent_id"`
+	ComputerID   string `json:"computer_id"`
+	SourceBootID string `json:"source_boot_id,omitempty" description:"For a Desktop original, the local Daemon instance that verified the path. Omitted for uploads."`
+	Path         string `json:"path"`
+	DisplayName  string `json:"display_name"`
+	MediaType    string `json:"media_type"`
+	Size         int64  `json:"size"`
+	Version      string `json:"version,omitempty"`
 }
 
 type Connection struct {

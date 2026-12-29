@@ -5,7 +5,7 @@ import { useAstralNavigation } from '../navigation'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
-import { createSession, continueSession, decideApproval, disconnectTemporaryComputer, inputReceipt, movePending, removePending, updatePending, selectComputer, selectModel, stopSession, submitInput, uploadAttachment } from '@astral/sdk'
+import { createSession, continueSession, decideApproval, disconnectTemporaryComputer, inputReceipt, movePending, referenceAttachment, removePending, updatePending, selectComputer, selectModel, stopSession, submitInput, uploadAttachment } from '@astral/sdk'
 import { ArrowUp, ArrowDown, Square, Plus, X, CircleAlert, Monitor, File, ChevronDown, Check, Bot, ListEnd, CornerDownRight, Trash2, Ellipsis, Pencil, Settings2, Terminal } from '@astral/icons'
 import { Button, Popover, useDelayedPending } from '@astral/ui'
 import type { Computer, SessionView } from '../lib/types'
@@ -45,13 +45,19 @@ const homeSelection = computed({ get: () => draft.selection || {}, set: value =>
 const view = computed(() => props.view.id ? props.view : { ...(draft.session || props.view), ...homeSelection.value })
 const busy = ref(false)
 const uploading = ref(false)
+const addingFiles = useDelayedPending(uploading)
 const error = ref('')
 const pick = ref<HTMLInputElement>()
 const textarea = ref<HTMLTextAreaElement>()
 const mode = ref(app.data?.preferences.running_input || 'follow_up')
 type Pending = SessionView['pending'][number]
 function fileName(file: FileRef) { return file.display_name.trim() || filePathName(file.path).trim() || t('workspaceFile') }
-function inlineImage(file: FileRef) { return features.attachments && features.inlineFileImages && file.media_type.startsWith('image/') }
+function inlineImage(file: FileRef) {
+  // Large originals have no upload size limit. Wait for an explicit preview
+  // before fetching an image beyond the visual input budget.
+  return features.attachments && features.inlineFileImages && file.media_type.startsWith('image/') &&
+    (!file.source_boot_id || file.size <= 20 * 1024 * 1024)
+}
 const pendingRows = computed(() => view.value.pending?.map(pending => {
   const { display_text, files } = pending.metadata
   const label = display_text.trim() || files?.map(fileName).join(locale.value === 'zh' ? '、' : ', ')
@@ -167,7 +173,7 @@ async function disconnectTemporary(id: string) {
 }
 function previewAttachment(file: FileRef) {
   if (file.media_type.startsWith('image/')) {
-    const imageFiles = attachments.value.filter(item => item.media_type.startsWith('image/'))
+    const imageFiles = attachments.value.filter(item => item.id === file.id || inlineImage(item))
     images.show(imageFiles.map(item => ({ src: connectionConfig.resource(fileURL(item.id, view.value.id)), downloadUrl: connectionConfig.resource(fileURL(item.id, view.value.id, true)), name: item.display_name })), imageFiles.findIndex(item => item.id === file.id))
   } else surface.open({ kind: 'file', id: file.id, sessionID: view.value.id, ref: file })
 }
@@ -198,9 +204,13 @@ async function ensureSession() {
   draft.selection = undefined
 }
 async function changeComputer(id: string) {
-  if (view.value.archived) return
+  if (view.value.archived || uploading.value || busy.value) return
   if (!props.view.id) { homeSelection.value = { ...homeSelection.value, computer_id: id }; return }
   await action(async () => { await request(selectComputer({ ...sdk, path: { id: view.value.id }, body: { computer_id: id } })); if (draft.session) draft.session.computer_id = id })
+}
+function originalSourceChanged(file: FileRef) {
+  const pc = computer.value
+  return file.source_boot_id && (!pc?.online || file.computer_id !== pc.id || file.source_boot_id !== pc.boot_id)
 }
 async function send(overrideMode?: string) {
   if (view.value.archived) return
@@ -232,6 +242,7 @@ async function send(overrideMode?: string) {
       if (result.response?.status !== 404 && result.error) throw result.error
       return result.data
     })
+    if (files.value.some(({ file }) => originalSourceChanged(file))) throw new Error(t('originalComputerChanged'))
     attempt.value = current
     try {
       await request(submitInput({ ...sdk, path: { id: sessionID }, body: current }))
@@ -252,20 +263,53 @@ async function send(overrideMode?: string) {
   } catch (e) { error.value = errorText(e) }
   finally { busy.value = false }
 }
+function attachmentTarget() {
+  const pc = computer.value
+  return { id: view.value.computer_id, bootID: pc?.boot_id || '', local: pc?.local && pc.kind === 'local' && !pc.container }
+}
+let pickerTarget: ReturnType<typeof attachmentTarget> | undefined
+function chooseFiles() {
+  pickerTarget = attachmentTarget()
+  pick.value?.click()
+}
 async function upload(event: Event) {
   const input = event.target as HTMLInputElement
-  await uploadFiles(Array.from(input.files ?? []))
+  const selected = Array.from(input.files ?? [])
   input.value = ''
+  await uploadFiles(selected, pickerTarget)
 }
-async function uploadFiles(selected: globalThis.File[]) {
+async function uploadFiles(selected: globalThis.File[], target = attachmentTarget()) {
   if (view.value.archived) return
-  if (uploading.value || busy.value || editing.value || !view.value.computer_id) return
+  if (!selected.length || uploading.value || busy.value || editing.value || !target.id) return
+  const computerID = target.id
+  const desktop = globalThis.window?.astralDesktop
+  function checkTarget() {
+    const current = attachmentTarget()
+    if (view.value.archived || draftKey !== (props.view.id || `new:${props.view.agent_id}`) || current.id !== computerID || current.local !== target.local ||
+      (desktop && !computer.value) || (target.local && target.bootID !== current.bootID)) throw new Error(t('attachmentComputerChanged'))
+  }
   uploading.value = true
   error.value = ''
   try {
+    checkTarget()
     await ensureSession()
+    const path = { id: view.value.id }
     for (const file of selected) {
-      const result = await request(uploadAttachment({ ...sdk, path: { id: view.value.id }, query: { name: file.name, computer_id: view.value.computer_id }, body: file }))
+      checkTarget()
+      let original: string | undefined
+      if (desktop && target.local) {
+        // Only a pathless clipboard image falls through to upload. A stale
+        // registration or a missing file must never turn into a copy.
+        try { original = await desktop.files.originalPath(file, computerID, target.bootID) }
+        catch { throw new Error(t('originalFileUnavailable')) }
+        checkTarget()
+      }
+      const result = original
+        ? await request(referenceAttachment({ ...sdk, path, body: { computer_id: computerID, boot_id: target.bootID, path: original } }))
+        : await request(uploadAttachment({ ...sdk, path, query: { name: file.name, computer_id: computerID }, body: file }))
+      checkTarget()
+      if (original && (result.file.computer_id !== computerID || result.file.source_boot_id !== target.bootID)) throw new Error(t('attachmentComputerChanged'))
+      if (original && result.file.size !== file.size) throw new Error(t('originalFileUnavailable'))
       files.value.push(result)
     }
   } catch (e) { error.value = `${t('attachmentError')}: ${errorText(e)}` }
@@ -529,7 +573,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
             </button>
           </div>
           <div
-            v-if="attachments.length || uploading"
+            v-if="attachments.length || addingFiles"
             class="attachment-tray"
           >
             <span
@@ -537,6 +581,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
               :key="file.id"
               class="attachment-chip"
               :class="{ 'attachment-image': inlineImage(file) }"
+              :title="file.source_boot_id ? file.path : undefined"
             >
               <button
                 v-if="inlineImage(file)"
@@ -557,6 +602,10 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                 :disabled="!features.attachments"
                 @click="previewAttachment(file)"
               ><File /><span>{{ fileName(file) }}</span></button>
+              <small
+                v-if="file.source_boot_id"
+                class="attachment-original"
+              >{{ t('originalFile') }}</small>
               <button
                 v-if="!busy && !editing"
                 type="button"
@@ -566,7 +615,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
               ><X /></button>
             </span>
             <span
-              v-if="uploading"
+              v-if="addingFiles"
               class="attachment-chip muted"
             ><span class="spinner" />{{ t('upload') }}</span>
           </div>
@@ -609,7 +658,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                     type="button"
                     class="menu-item"
                     :disabled="!view.computer_id || uploading || busy || Boolean(editing)"
-                    @click="pick?.click(); close()"
+                    @click="chooseFiles(); close()"
                   >
                     <Plus />{{ t('attach') }}
                   </button>
@@ -725,7 +774,7 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
                   <button
                     type="button"
                     class="menu-item computer-menu-choice"
-                    :disabled="running"
+                    :disabled="running || uploading || busy"
                     @click="changeComputer(c.id); close()"
                   >
                     <Monitor />

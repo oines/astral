@@ -9,6 +9,8 @@ export interface DesktopFileTarget {
 }
 
 export interface DesktopFileBridge {
+  /** Only an in-memory File has no path. A failed identity check rejects. */
+  originalPath: (file: File, computerID: string, bootID: string) => Promise<string | undefined>
   canReveal: (target: DesktopFileTarget) => Promise<boolean>
   reveal: (target: DesktopFileTarget) => Promise<void>
 }

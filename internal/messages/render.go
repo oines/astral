@@ -67,7 +67,7 @@ func AttachmentParts(files []domain.FileRef) (string, []core.Content) {
 	var images []core.Content
 	for _, file := range files {
 		kind := "file"
-		if strings.HasPrefix(file.MediaType, "image/") {
+		if filestream.ModelImage(file) {
 			kind = "image"
 		}
 		fmt.Fprintf(&text, "\n<attachment type=\"%s\" name=\"%s\" mime=\"%s\" uri=\"%s\" computer-id=\"%s\" path=\"%s\" size=\"%d\"/>",

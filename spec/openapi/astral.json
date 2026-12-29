@@ -2780,6 +2780,10 @@
           "size": {
             "type": "integer"
           },
+          "source_boot_id": {
+            "description": "For a Desktop original, the local Daemon instance that verified the path. Omitted for uploads.",
+            "type": "string"
+          },
           "updated_at": {
             "format": "date-time",
             "type": "string"
@@ -6371,6 +6375,28 @@
           "protocol",
           "dialect",
           "base_url"
+        ],
+        "type": "object"
+      },
+      "astral_internal_httpapi_ReferenceAttachmentInput": {
+        "properties": {
+          "boot_id": {
+            "description": "The Daemon boot ID verified by Desktop when choosing the original.",
+            "type": "string"
+          },
+          "computer_id": {
+            "description": "The managed local Computer selected by the Session.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Absolute path of an existing regular file on that Computer.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "computer_id",
+          "boot_id",
+          "path"
         ],
         "type": "object"
       },
@@ -15942,6 +15968,67 @@
               "schema": {
                 "format": "binary",
                 "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpapi_UploadedAttachment"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "desktop": []
+          },
+          {
+            "webSessionHTTP": []
+          },
+          {
+            "webSessionHTTPS": []
+          }
+        ],
+        "tags": [
+          "Files"
+        ]
+      }
+    },
+    "/api/v1/sessions/{id}/attachments/reference": {
+      "post": {
+        "operationId": "referenceAttachment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/astral_internal_httpapi_ReferenceAttachmentInput"
               }
             }
           },

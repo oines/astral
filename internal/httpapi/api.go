@@ -214,6 +214,7 @@ func New(config Config) *API {
 		a.RegisterComputerSelection()
 		a.RegisterFiles()
 		a.RegisterAttachments()
+		route[ReferenceAttachmentInput, UploadedAttachment](a, "POST", "/sessions/{id}/attachments/reference", "referenceAttachment", "Files", a.referenceAttachment)
 	}
 	a.RegisterDiagnostics()
 	a.RegisterSchedules()

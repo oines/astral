@@ -108,6 +108,17 @@ describe('adding a Computer configures Astral API before connecting', () => {
     expect(fixture.createLocalContainer).toHaveBeenCalledWith({ body: { id: 'original', computer_api_disabled: true } })
   })
 
+  it('lets an embedding application opt into an enabled initial setting for pairing', async () => {
+    await renderToString(createSSRApp(AddComputerDialog, { open: true, defaultRemoteAPIEnabled: true }))
+    const setup = fixture.setup!
+    setup.chooseMode('remote')
+    expect(setup.remoteAPIEnabled).toBe(true)
+    setup.remoteAPIEnabled = false
+    setup.serverAddress = 'https://astral.example'
+    await setup.remote()
+    expect(fixture.enrollComputer).toHaveBeenCalledWith({ body: { container: false, server_url: 'https://astral.example', computer_api_disabled: true } })
+  })
+
   it('defaults remote commands to disabled and displays the enrollment policy', async () => {
     const setup = await dialog()
     setup.chooseMode('remote')
