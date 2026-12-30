@@ -552,10 +552,19 @@ func TestExternalWorkerStopInvalidatesOldGenerationBeforeFreshEvents(t *testing.
 	if err := f.service.Stop(f.ctx, f.session.ID); err != nil {
 		t.Fatal(err)
 	}
-	f.idle(t, f.session.ID)
-	if result, err := f.service.deliverWake(f.ctx, batch); err != nil || !result.Handled || result.Accepted {
-		t.Fatalf("old worker generation survived Stop: %+v %v", result, err)
+	if f.service.WakeEndpoints.BatchActive(batch) {
+		t.Fatal("old worker generation survived Stop")
 	}
+	f.idle(t, f.session.ID)
+	// An idle model does not guarantee an uncontended admission lock.
+	// Retry a busy delivery as the worker does, but never accept the old event.
+	eventually(t, f.ctx, func() bool {
+		result, err := f.service.deliverWake(f.ctx, batch)
+		if err != nil || result.Accepted {
+			t.Fatalf("delivery of a stopped batch: %+v %v", result, err)
+		}
+		return result.Handled
+	})
 	if _, err := f.service.WakeEndpoints.Accept(f.ctx, endpoint.ComputerID, endpoint.ID, event); err != nil {
 		t.Fatal(err)
 	}

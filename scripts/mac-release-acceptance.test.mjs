@@ -89,7 +89,7 @@ if (role === 'notary') {
   try {
     while (!await exists('notary-started') && !gate.signal.aborted) await delay(10)
     gate.signal.throwIfAborted()
-    await writeFile(file('fixture-prepared'), 'signed old fixture')
+    // event() records the ordering before exposing the marker to the notary.
     await event('fixture-prepared')
     if (mode === 'fail-checker') throw new Error('synthetic fixture signing failure')
     if (mode === 'disconnect') process.disconnect()
@@ -118,7 +118,7 @@ test('signed fixture preparation overlaps notarization, while final ZIP use and 
   const f = await fixture(t)
   await f.run()
   const events = await f.events()
-  assert.ok(events.indexOf('fixture-prepared') < events.indexOf('notary-accepted'), 'Notary cannot complete until independent fixture preparation has started.')
+  assert.deepEqual(events.filter(name => name === 'fixture-prepared' || name === 'notary-accepted'), ['fixture-prepared', 'notary-accepted'])
   assert.ok(events.indexOf('notary-cleaned') < events.indexOf('app-started'), 'Accepted output alone is insufficient; the complete notary process must exit successfully.')
   assert.ok(events.includes('checker-cleaned'))
 })
