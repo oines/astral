@@ -324,7 +324,7 @@ func TestRolloutImagesSurviveSourceDeletionReopenAndFork(t *testing.T) {
 		t.Fatalf("original image was not saved in the dedicated attachment directory: %s", ref.Path)
 	}
 	message := messages.Web("image_input", "Inspect this image", "Owner", time.Now(), []domain.FileRef{ref})
-	if err = files.FreezeImages(s.ctx, binding.AgentID, binding.SessionID, &message); err != nil {
+	if message.Content, err = files.FreezeImages(s.ctx, binding.AgentID, binding.SessionID, message.Content); err != nil {
 		t.Fatal(err)
 	}
 	var frozen string

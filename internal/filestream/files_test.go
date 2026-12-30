@@ -7,6 +7,19 @@ import (
 	"github.com/oines/astral/internal/domain"
 )
 
+func TestModelImageCandidates(t *testing.T) {
+	for _, mime := range []string{"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/x-ms-bmp", "image/apng", "image/PNG; charset=binary"} {
+		if !ModelImage(domain.FileRef{MediaType: mime}) {
+			t.Errorf("missing visual input candidate for %s", mime)
+		}
+	}
+	for _, mime := range []string{"image/svg+xml", "image/avif", "image/heic", "image/tiff", "image/x-icon", "image/vnd.adobe.photoshop", "application/pdf"} {
+		if ModelImage(domain.FileRef{MediaType: mime}) {
+			t.Errorf("%s should stay a file", mime)
+		}
+	}
+}
+
 func TestPathSourceWithoutComputers(t *testing.T) {
 	s := &Service{}
 	b := domain.ExecutionBinding{AgentID: "bot", SessionID: "session"}

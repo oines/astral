@@ -13,7 +13,7 @@ For example, if you open a remote Server from your laptop browser while the sess
 - **Uploaded attachments** — The browser, Desktop with another computer selected, and clipboard screenshots without a file path send a copy to the selected computer. A hosting provider may limit the size of each upload.
 - **Point to paths on a computer:** Provide the file's absolute or relative path on that computer (Windows accepts native `C:\...` as well as `/c/...` and `/mnt/c/...`).
 
-For a local image up to 20 MiB, a vision model can also see the image. Conversation history keeps the image the model received. For larger originals, the Bot gets the file path.
+Vision models can see common images such as PNGs and JPEGs directly. Conversation history keeps the image the model received. Astral sends formats such as SVG and HEIC as files so the Bot can work with the originals. For local images larger than 20 MiB, the Bot gets the file path.
 
 Built-in file tools read or write up to 32 MiB per call. For larger files, ask the Bot to process them with command-line tools.
 
