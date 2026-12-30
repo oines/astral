@@ -62,37 +62,45 @@ func AttachmentDownloadPath(conversationID, messageID, ref string) string {
 	return "/v1/conversations/" + url.PathEscape(conversationID) + "/messages/" + url.PathEscape(messageID) + "/attachments/" + url.PathEscape(ref) + "/content"
 }
 
-// AttachmentParts exposes original paths and stable URIs in text while adding
-// native image blocks separately. Descriptive XML never substitutes for pixels.
-func AttachmentParts(files []domain.FileRef) (string, []core.Content) {
-	var text strings.Builder
+// ImageReferences selects candidates in attachment order. Preparation can
+// drop a preview without losing the corresponding file.
+func ImageReferences(files []domain.FileRef) []core.Content {
 	var images []core.Content
 	for _, file := range files {
-		kind := "file"
 		if filestream.ModelImage(file) {
-			kind = "image"
-		}
-		fmt.Fprintf(&text, "\n<attachment type=\"%s\" name=\"%s\" mime=\"%s\" uri=\"%s\" computer-id=\"%s\" path=\"%s\" size=\"%d\"/>",
-			kind, Escape(file.DisplayName), Escape(file.MediaType), Escape(filestream.URL(file)), Escape(file.ComputerID), Escape(file.Path), file.Size)
-		if kind == "image" {
 			images = append(images, core.Content{Type: "image", MediaType: file.MediaType, URL: filestream.URL(file)})
 		}
 	}
-	return text.String(), images
+	return images
+}
+
+func attachmentText(files []domain.FileRef, images []core.Content) string {
+	var text strings.Builder
+	for _, file := range files {
+		uri := filestream.URL(file)
+		kind := "file"
+		if len(images) > 0 && images[0].URL == uri {
+			kind = "image"
+			images = images[1:]
+		}
+		fmt.Fprintf(&text, "\n<attachment type=\"%s\" name=\"%s\" mime=\"%s\" uri=\"%s\" computer-id=\"%s\" path=\"%s\" size=\"%d\"/>",
+			kind, Escape(file.DisplayName), Escape(file.MediaType), Escape(uri), Escape(file.ComputerID), Escape(file.Path), file.Size)
+	}
+	return text.String()
 }
 
 func Web(id, text, owner string, at time.Time, files []domain.FileRef) core.Message {
-	return OwnerMessage(Metadata{Source: "web", DeliveryID: id, DisplayText: text, Sender: domain.Sender{ID: "owner", Name: owner}, Files: files}, at)
+	return OwnerMessage(Metadata{Source: "web", DeliveryID: id, DisplayText: text, Sender: domain.Sender{ID: "owner", Name: owner}, Files: files}, at, ImageReferences(files))
 }
 
 func ACP(id, text, owner, clientName string, at time.Time, files []domain.FileRef) core.Message {
-	return OwnerMessage(Metadata{Source: "acp", DeliveryID: id, DisplayText: text, Sender: domain.Sender{ID: "owner", Name: owner}, Client: clientName, Files: files}, at)
+	return OwnerMessage(Metadata{Source: "acp", DeliveryID: id, DisplayText: text, Sender: domain.Sender{ID: "owner", Name: owner}, Client: clientName, Files: files}, at, ImageReferences(files))
 }
 
 // OwnerMessage keeps work references in the envelope, outside the user's
 // displayed and indexed words. Editing the queued text reuses the same metadata.
-func OwnerMessage(m Metadata, at time.Time) core.Message {
-	attachments, images := AttachmentParts(m.Files)
+func OwnerMessage(m Metadata, at time.Time, images []core.Content) core.Message {
+	attachments := attachmentText(m.Files, images)
 	client := ""
 	if m.Client != "" {
 		client = ` client="` + Escape(m.Client) + `"`
@@ -136,6 +144,7 @@ func ChatContext(connection domain.Connection, conversation domain.Conversation)
 
 func Observation(event domain.Observation, connection domain.Connection, conversation domain.Conversation, files []domain.FileRef, mediaError string) core.Message {
 	var body strings.Builder
+	images := ImageReferences(files)
 	sender := event.Sender.Name
 	if event.Sender.Username != "" {
 		sender += " (@" + event.Sender.Username + ")"
@@ -245,14 +254,12 @@ func Observation(event domain.Observation, connection domain.Connection, convers
 				body.WriteString("/>")
 			}
 		}
-		local, _ := AttachmentParts(files)
-		body.WriteString(local)
+		body.WriteString(attachmentText(files, images))
 		if mediaError != "" {
 			fmt.Fprintf(&body, "\n<attachment-unavailable>%s</attachment-unavailable>", Escape(mediaError))
 		}
 		body.WriteString("\n</message>")
 	}
-	_, images := AttachmentParts(files)
 	metadata, _ := json.Marshal(Metadata{Source: "im", Platform: connection.Platform, DeliveryID: event.ID, EventID: event.ID, ConversationID: conversation.ID, DisplayText: observationDisplayText(event), Sender: event.Sender, Self: event.Self, Files: files, Attachments: event.Attachments, ForwardOrigin: event.ForwardOrigin, ReplyForwardOrigin: event.ReplyForwardOrigin})
 	return core.Message{Role: core.RoleUser, ContextKind: "im.observation", Content: append(core.Text(body.String()), images...), Metadata: metadata}
 }

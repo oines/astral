@@ -42,13 +42,17 @@ Publication remains serialized and compares numeric versions, so an older comple
 
 ## Failure and post-publication checks
 
+When GitHub cannot assign a hosted runner, `retry-release.yml` requests **Re-run failed jobs** in the same Rolling Release run. GitHub resumes the affected jobs and their dependents, preserving successful results. This also covers a missing Mac during public update verification after publication.
+
+Recovery applies only to the latest failed run on `main`. Every unsuccessful job must have no assigned runner, no executed steps and an explicit GitHub runner acquisition failure. A manual cancellation, a job that started, or a newer release request stops recovery. The limit is six total attempts per run, including manual retries. The recovery workflow can read check annotations and request Actions retries. It has no signing credentials or permission to write repository contents.
+
 A failed required stage blocks publication and retains its stage-specific diagnostics. For Apple delays, preserve the original submitted archive or DMG together with its receipt and SHA256; use the explicit same-ID resume command described in [Apple signing](apple-signing.md#checking-a-delayed-submission). Restarting a packaging job is a rebuild, not proof that it resumed the old Apple input.
 
 After publication, native jobs download untouched previous official desktop packages, use their unchanged official Latest feed, and verify actual upgrade, old-process exit, retained Session/model records, keys and Computer identities. Mac Intel and Apple silicon both run natively; Windows and Linux currently exercise x64. A separate disposable Linux user installs the real published Server files and checks service startup, authenticated API and the online Local Computer. These checks retain evidence of the real public downloads. Their failure does not retract or modify an already public release.
 
 The read-only `verify-published-update.yml` workflow remains available to retry public upgrade acceptance against existing `tag` and `previous_tag` values. It reads the published effective version and exact source rather than requiring development package versions to equal a historical release. It does not build, publish, move tags or replace assets.
 
-Signing credentials are limited to disposable Mac jobs in the protected `mac-signing` Environment. They use temporary keychains and unconditional cleanup. Pull-request and Linux/Windows jobs receive no Apple credentials. Only the publication stage receives repository write permissions. OIDC authentication uses job-scoped permissions rather than a personal access token or local signing key. Signing Environment policy must allow the trusted main release jobs without a per-release approval if unattended publishing is required; credential setup and deliberate policy changes remain separate administrative actions.
+Signing credentials are limited to disposable Mac jobs in the protected `mac-signing` Environment. They use temporary keychains and unconditional cleanup. Pull-request and Linux/Windows jobs receive no Apple credentials. Only the publication stage can write repository contents. OIDC authentication uses job-scoped permissions rather than a personal access token or local signing key. Signing Environment policy must allow the trusted main release jobs without a per-release approval if unattended publishing is required; credential setup and deliberate policy changes remain separate administrative actions.
 
 ## Computer environment images
 

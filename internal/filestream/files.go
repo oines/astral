@@ -23,10 +23,19 @@ type Service struct {
 
 const modelImageLimit = 20 << 20
 
-// Oversized Desktop images remain accessible by path without loading pixels.
-// Existing uploads keep their size validation in FreezeImages.
+// ModelImage selects raster candidates for Core. Keep the original media type
+// for browser previews even when the model only receives a file reference.
 func ModelImage(ref domain.FileRef) bool {
-	return strings.HasPrefix(ref.MediaType, "image/") && (ref.SourceBootID == "" || ref.Size <= modelImageLimit)
+	if ref.SourceBootID != "" && ref.Size > modelImageLimit {
+		return false
+	}
+	mediaType, _, _ := strings.Cut(ref.MediaType, ";")
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "image/png", "image/apng", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/x-ms-bmp":
+		return true
+	default:
+		return false
+	}
 }
 
 func URL(ref domain.FileRef) string { return "astral-file://" + ref.ComputerID + "/" + ref.ID }
@@ -275,43 +284,48 @@ func (s *Service) open(ctx context.Context, call computers.Call, release func())
 	return info, stream, nil
 }
 
-// FreezeImages copies the exact native image payload into the Core message.
-// Computer references remain for file work, while rollout replay is independent
-// of those files and of the Computer's future availability.
-func (s *Service) FreezeImages(ctx context.Context, agentID, sessionID string, message *core.Message) error {
-	for i := range message.Content {
-		part := &message.Content[i]
+// FreezeImages replaces file references with self-contained images in place.
+// It preserves the order of the remaining parts when a preview is unavailable.
+func (s *Service) FreezeImages(ctx context.Context, agentID, sessionID string, parts []core.Content) ([]core.Content, error) {
+	frozen := parts[:0]
+	for _, part := range parts {
 		if part.Type != "image" || len(part.Data) > 0 {
+			frozen = append(frozen, part)
 			continue
 		}
 		ref, _, stream, err := s.read(ctx, agentID, sessionID, part.URL, 0, nil, true)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if ref.Version == "" {
 			_ = stream.Close()
-			return domain.Invalid("model images require a source Computer snapshot")
+			return nil, domain.Invalid("model images require a source Computer snapshot")
 		}
-		if !strings.HasPrefix(ref.MediaType, "image/") {
+		if !ModelImage(ref) {
 			_ = stream.Close()
-			return domain.Invalid("file reference is not an image")
+			return nil, domain.Invalid("file reference is not an image")
 		}
 		bytes, err := io.ReadAll(io.LimitReader(stream, modelImageLimit+1))
 		_ = stream.Close()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(bytes) > modelImageLimit {
-			return domain.Invalid("image exceeds the 20 MiB model input limit")
+			return nil, domain.Invalid("image exceeds the 20 MiB model input limit")
 		}
+		// Only the visual input is optional. The original must still pass
+		// authorization, snapshot, read and size checks above.
 		image, err := PrepareImage(ctx, bytes, core.ImageOptions{})
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			continue
 		}
 		image.URL = part.URL
-		*part = image
+		frozen = append(frozen, image)
 	}
-	return nil
+	return frozen, nil
 }
 
 // PrepareImage freezes bytes already available at admission, such as an

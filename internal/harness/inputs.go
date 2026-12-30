@@ -80,14 +80,13 @@ func (s *Service) UpdatePending(ctx context.Context, id, inputID string, edit Pe
 			return domain.Invalid("message or attachment is required")
 		}
 		metadata.DisplayText = *edit.Text
-		updated := messages.OwnerMessage(metadata, receipt.AcceptedAt)
+		updated := messages.OwnerMessage(metadata, receipt.AcceptedAt, receipt.Message.Content[1:])
 		if metadata.Source == "web" {
 			// Preserve the original delivery hint even if a different client edits the queue.
 			if strings.HasSuffix(receipt.Message.Content[0].Text, "\n"+messages.WebReplyReminder) {
 				updated.Content[0].Text += "\n" + messages.WebReplyReminder
 			}
 		}
-		updated.Content = append(updated.Content[:1], receipt.Message.Content[1:]...)
 		message = &updated
 	}
 	if err = r.core.Load().UpdateQueuedInput(ctx, inputID, core.InputKind(edit.Mode), message); err != nil {
@@ -337,18 +336,19 @@ func (r *runtime) prepareSubmitMessage(ctx context.Context, input InputRequest, 
 	if acp != nil {
 		metadata.Source, metadata.Client = "acp", acp.clientName
 	}
-	message := messages.OwnerMessage(metadata, at)
+	parts := messages.ImageReferences(files)
 	if len(images) > 0 {
-		for i, part := range message.Content {
+		for i, part := range parts {
 			if image, ok := frozen[part.URL]; ok {
-				message.Content[i] = image
+				parts[i] = image
 			}
 		}
 	}
-	if err := s.Files.FreezeImages(ctx, r.agentID, id, &message); err != nil {
+	parts, err = s.Files.FreezeImages(ctx, r.agentID, id, parts)
+	if err != nil {
 		return core.Message{}, nil, err
 	}
-	return message, original, nil
+	return messages.OwnerMessage(metadata, at, parts), original, nil
 }
 
 func (r *runtime) checkSubmitLocked(ctx context.Context, inputID, hash string, acp *acpPromptAdmission) (InputReceipt, bool, error) {
@@ -440,9 +440,9 @@ func (s *Service) Deliver(ctx context.Context, id string, observation core.Messa
 	}
 	frozen := observation
 	if needsFreeze && !skipObservation {
-		frozen.Content = slices.Clone(observation.Content)
 		r.mu.Unlock()
-		freezeErr := s.Files.FreezeImages(ctx, r.agentID, id, &frozen)
+		var freezeErr error
+		frozen.Content, freezeErr = s.Files.FreezeImages(ctx, r.agentID, id, slices.Clone(observation.Content))
 		r.mu.Lock()
 		if freezeErr != nil {
 			return InputReceipt{}, freezeErr
