@@ -33,6 +33,61 @@ func TestSpaceCombinesBackupDataAndTemporaryRequirements(t *testing.T) {
 	}
 }
 
+func TestMigrationSpaceReservesConversionOnlyForPendingDatabases(t *testing.T) {
+	root := t.TempDir()
+	data, backup := filepath.Join(root, "server"), filepath.Join(root, "upgrade-backups")
+	for _, dir := range []string{data, backup} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, size := range map[string]int{
+		"astral.db": 100, "astral.db-wal": 20, "astral.db-journal": 5,
+		"core.db": 800, "core.db-wal": 70, "core.db-journal": 5,
+		"recall.db": 200, "server.lock": 6,
+	} {
+		if err := os.WriteFile(filepath.Join(data, name), make([]byte, size), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const tree = 1200 // Both databases, their sidecars and the recall index.
+	for _, tc := range []struct {
+		name       string
+		host, core bool
+		converting uint64
+	}{
+		{"host-only", true, false, 125},
+		{"core-only", false, true, 875},
+		{"both", true, true, 1000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := Plan{Pending: true}
+			plan.Host.NeedsMigration, plan.Core.NeedsMigration = tc.host, tc.core
+			for _, volumes := range []map[string]uint64{
+				{"shared": (64 << 20) + 2*tree + 6*tc.converting},
+				{data: (64 << 20) + tree + 4*tc.converting, backup: tree, sqliteTempDirectory(): 2 * tc.converting},
+			} {
+				probe := func(path string) (diskSpace, error) {
+					if len(volumes) == 1 {
+						path = "shared"
+					}
+					return diskSpace{path, volumes[path]}, nil
+				}
+				if err := migrationSpace(t.Context(), data, plan, probe); err != nil {
+					t.Fatalf("exact budget rejected: %v", err)
+				}
+				for path := range volumes {
+					volumes[path]--
+					if err := migrationSpace(t.Context(), data, plan, probe); err == nil {
+						t.Fatalf("accepted a one-byte shortfall on %s", path)
+					}
+					volumes[path]++
+				}
+			}
+		})
+	}
+}
+
 func TestJournalWriteENOSPCDoesNotStartConversion(t *testing.T) {
 	data := fixture(t)
 	data, err := filepath.EvalSymlinks(data)

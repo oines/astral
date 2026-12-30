@@ -112,10 +112,10 @@ func inspectionSpace(data string) error {
 	return checkSpace([]spaceNeed{{os.TempDir(), temporary + (64 << 20), "read-only WAL inspection"}}, availableSpace)
 }
 
-// Reserve conservative headroom independently of the expected deduplication
-// ratio. This is a preflight, not a quota: other processes can consume space.
-func migrationSpace(ctx context.Context, data string) error {
-	var tree, databases uint64
+// Snapshots and recovery always cover the entire Server directory. Only
+// databases with pending migrations need conversion and SQLite scratch space.
+func migrationSpace(ctx context.Context, data string, plan Plan, probe func(string) (diskSpace, error)) error {
+	var tree, converting uint64
 	err := filepath.WalkDir(data, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -147,10 +147,14 @@ func migrationSpace(ctx context.Context, data string) error {
 			return fmt.Errorf("migration data too large")
 		}
 		tree += n
-		for _, name := range []string{"astral.db", "core.db", "astral.db-wal", "core.db-wal", "astral.db-journal", "core.db-journal"} {
-			if rel == name {
-				databases += n
-				break
+		switch rel {
+		case "astral.db", "astral.db-wal", "astral.db-journal":
+			if plan.Host.NeedsMigration {
+				converting += n
+			}
+		case "core.db", "core.db-wal", "core.db-journal":
+			if plan.Core.NeedsMigration {
+				converting += n
 			}
 		}
 		return nil
@@ -159,10 +163,10 @@ func migrationSpace(ctx context.Context, data string) error {
 		return err
 	}
 	return checkSpace([]spaceNeed{
-		{data, 4*databases + tree + (64 << 20), "database conversion, journal and recovery reserve"},
+		{data, 4*converting + tree + (64 << 20), "database conversion, journal and recovery reserve"},
 		{filepath.Join(filepath.Dir(data), "upgrade-backups"), tree, "complete upgrade snapshot"},
-		{sqliteTempDirectory(), 2 * databases, "SQLite temporary work"},
-	}, availableSpace)
+		{sqliteTempDirectory(), 2 * converting, "SQLite temporary work"},
+	}, probe)
 }
 
 func VacuumSpace(data string) error {

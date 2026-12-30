@@ -152,7 +152,7 @@ func prepare(ctx context.Context, data, version string, protect func(string) err
 	if !plan.Pending {
 		return nil, nil
 	}
-	if err = migrationSpace(ctx, data); err != nil {
+	if err = migrationSpace(ctx, data, plan, availableSpace); err != nil {
 		return nil, err
 	}
 	backup, err := snapshot(ctx, data, version, protect)
