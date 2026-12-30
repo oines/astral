@@ -4,11 +4,13 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import test from 'node:test'
 import { parse } from 'yaml'
+import { retryRelease } from './rolling-release-retry.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const read = name => readFile(path.join(root, name), 'utf8')
 const prepare = parse(await read('.github/workflows/prepare-release.yml'))
 const release = parse(await read('.github/workflows/release.yml'))
+const retry = parse(await read('.github/workflows/retry-release.yml'))
 const ci = parse(await read('.github/workflows/ci.yml'))
 const native = parse(await read('.github/actions/native-release-checks/action.yml'))
 const script = job => (job.steps || []).map(step => step.run || '').join('\n')
@@ -36,6 +38,7 @@ test('documentation, website, workflow and test-only changes do not prepare a re
     'apps/website/src/content/docs/docs/start/get-astral.md', 'apps/website/src/pages/index.astro',
     'apps/website/astro.config.mjs', 'apps/website/package.json', 'wrangler.jsonc',
     '.github/workflows/ci.yml', '.github/workflows/prepare-release.yml', '.github/workflows/release.yml',
+    '.github/workflows/retry-release.yml', 'scripts/rolling-release-retry.mjs',
     '.github/actions/release-source/action.yml', '.github/actions/native-release-checks/action.yml',
     'scripts/check-desktop-update.mjs', 'scripts/desktop-version-acceptance.mjs',
     'scripts/release-draft.mjs', 'scripts/mac-credentials.mjs', 'scripts/build-server.mjs',
@@ -196,12 +199,79 @@ test('public installation and both native Mac updates remain inside the protecte
 })
 
 test('new release Actions are pinned and only credentialed Mac jobs access the signing environment', () => {
-  for (const workflow of [prepare, release]) for (const [name, job] of Object.entries(workflow.jobs)) {
+  for (const workflow of [prepare, release, retry]) for (const [name, job] of Object.entries(workflow.jobs)) {
     if (job.environment === 'mac-signing') assert.ok(['mac-programs', 'mac-binaries-notary', 'mac'].includes(name))
     for (const step of job.steps || []) if (step.uses && !step.uses.startsWith('./')) assert.match(step.uses, /@[a-f0-9]{40}$/, step.uses)
   }
   assert.notEqual(release.jobs.seal.environment, 'mac-signing')
   assert.notEqual(release.jobs.publish.environment, 'mac-signing')
+})
+
+test('runner recovery only watches completed main releases and runs the trusted controller', () => {
+  assert.deepEqual(retry.on, { workflow_run: { workflows: [release.name], types: ['completed'], branches: ['main'] } })
+  assert.equal(retry.concurrency.group, 'astral-release-retry-${{ github.event.workflow_run.id }}')
+  const job = retry.jobs.retry
+  assert.deepEqual(job.permissions ?? retry.permissions, { contents: 'read', checks: 'read', actions: 'write' })
+  assert.ok(job.if.includes("github.event.workflow_run.conclusion == 'failure'"))
+  assert.ok(job.if.includes('github.event.workflow_run.head_repository.full_name == github.repository'))
+  const checkout = job.steps.find(step => step.uses?.startsWith('actions/checkout@'))
+  assert.equal(checkout.with.ref, '${{ github.sha }}')
+  assert.equal(checkout.with['persist-credentials'], false)
+  assert.equal(script(job).trim(), 'node scripts/rolling-release-retry.mjs')
+})
+
+// Release #116 reported a failed run with a cancelled, unassigned macOS job.
+const capacity = { annotation_level: 'failure', message: 'The job was not acquired by Runner of type hosted even after multiple attempts' }
+const notice = { annotation_level: 'notice', message: 'Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.' }
+const unassigned = {
+  id: 10, name: 'Native signed Mac (arm64)', status: 'completed', conclusion: 'cancelled',
+  runner_id: 0, runner_name: '', steps: [], check_run_url: 'https://api.github.com/repos/oines/astral/check-runs/10',
+}
+const other = { ...unassigned, id: 11, name: 'Native Desktop (win)', check_run_url: 'https://api.github.com/repos/oines/astral/check-runs/11' }
+
+async function retryRequests({ event, latest, jobs = [unassigned], annotations = [capacity, notice], otherAnnotations = [capacity] } = {}) {
+  const repository = 'oines/astral'
+  const run = {
+    id: 116, run_attempt: 2, head_branch: 'main', head_repository: { full_name: repository },
+    path: '.github/workflows/release.yml', event: 'workflow_run', status: 'completed', conclusion: 'failure', ...event,
+  }
+  const writes = []
+  const api = async (route, method = 'GET') => {
+    if (method !== 'GET') return writes.push([method, route])
+    if (route === `/actions/runs/116/attempts/${run.run_attempt}/jobs?per_page=100`) return { jobs, total_count: jobs.length }
+    if (route === '/check-runs/10/annotations?per_page=100') return annotations
+    if (route === '/check-runs/11/annotations?per_page=100') return otherAnnotations
+    if (route === '/actions/workflows/release.yml/runs?branch=main&per_page=1') return { workflow_runs: [{ ...run, ...latest }] }
+    assert.fail(`Unexpected GitHub request: ${route}`)
+  }
+  await retryRelease({ run, repository, api })
+  return writes
+}
+
+test('one or several confirmed allocation failures request only failed jobs in the same run, once', async () => {
+  const expected = [['POST', '/actions/runs/116/rerun-failed-jobs']]
+  assert.deepEqual(await retryRequests({ jobs: [{ conclusion: 'success' }, unassigned, { conclusion: 'skipped' }] }), expected)
+  assert.deepEqual(await retryRequests({ jobs: [unassigned, other], event: { run_attempt: 5 } }), expected)
+})
+
+test('a queue notice, manual cancellation or any other failed job prevents automatic recovery', async () => {
+  const cancelled = { annotation_level: 'failure', message: 'The operation was canceled.' }
+  for (const annotations of [[], [notice], [cancelled], [capacity, cancelled]]) {
+    assert.deepEqual(await retryRequests({ annotations }), [])
+  }
+  assert.deepEqual(await retryRequests({ jobs: [unassigned, other], otherAnnotations: [notice] }), [])
+  for (const started of [{ runner_id: 42 }, { runner_name: 'runner' }, { steps: [{ conclusion: 'failure' }] }]) {
+    assert.deepEqual(await retryRequests({ jobs: [unassigned, { ...other, conclusion: 'failure', ...started }] }), [])
+  }
+})
+
+test('retry stops at attempt six and ignores cancelled, foreign, superseded and duplicate events', async () => {
+  for (const event of [{ run_attempt: 6 }, { conclusion: 'cancelled' }, { head_branch: 'topic' }, { head_repository: { full_name: 'fork/astral' } }]) {
+    assert.deepEqual(await retryRequests({ event }), [])
+  }
+  for (const latest of [{ id: 117 }, { run_attempt: 3 }, { status: 'in_progress' }, { conclusion: 'success' }, { path: '.github/workflows/ci.yml' }]) {
+    assert.deepEqual(await retryRequests({ latest }), [])
+  }
 })
 
 test('metadata artifacts stay visible and every metadata consumer can read Actions artifacts', () => {
