@@ -106,6 +106,16 @@ describe('work graph availability', () => {
 })
 
 describe('sidebar ownership across the real session stream', () => {
+  it('reloads the workspace when Desktop learns the new Web username without logging out', () => {
+    mocks.auth.status.username = ''
+    const reloads = Object.values(mocks.queries).map(query => vi.spyOn(query, 'refetch'))
+    app = useAppStore()
+    mocks.auth.status.username = 'owner'
+    for (const reload of reloads) expect(reload).toHaveBeenCalledTimes(1)
+    mocks.auth.authenticated = false
+    for (const reload of reloads) expect(reload).toHaveBeenCalledTimes(1)
+  })
+
   it('invalidates drafts and old schedule frames even when the account changes without an intervening logout', () => {
     app = useAppStore()
     app.drafts.root = { text: 'private', files: [] }

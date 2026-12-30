@@ -1281,7 +1281,7 @@ async function verify() {
     bootstrap.work_graph = false
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await page.locator('.work-graph').waitFor({ state: 'detached' })
-    await page.waitForTimeout(300)
+    await composer.waitFor()
     assert.equal(await page.locator('.work-chip').count(), 0)
     assert.equal(await button('Work graph').count(), 0)
     assert.equal(page.workers().length, 0)

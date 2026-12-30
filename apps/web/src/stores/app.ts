@@ -101,7 +101,7 @@ export const useAppStore = defineStore('app', () => {
   const models = computed(() => data.value?.models ?? [])
   const availableModels = computed(() => models.value.filter(model => model.available))
   const sessions = computed(() => (sessionQuery.data.value ?? data.value?.sessions ?? []).filter(session => !deletedSessions.value.has(session.id)).map(s => sessionWithMetadata(s, sessionViews.value[s.id])))
-  watch(identity, () => {
+  watch(identity, (current, previous) => {
     sessionCatalog.clear()
     surface.clear()
     images.close()
@@ -117,6 +117,11 @@ export const useAppStore = defineStore('app', () => {
     }
     deletedSessions.value = new Set()
     selectingModelIDs.value = new Set()
+    // A username change can keep the session authenticated. The queries stay
+    // enabled, so clearing their data above won't trigger another initial load.
+    if (current && previous) {
+      void Promise.allSettled([query.refetch(), sessionQuery.refetch(), computerQuery?.refetch()])
+    }
   }, { flush: 'sync' })
   watch(() => Object.values(sessionViews.value), views => {
     if (authorized.value) sessionCatalog.remember(views.filter(view => !deletedSessions.value.has(view.id)))
