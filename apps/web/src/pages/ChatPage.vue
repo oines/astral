@@ -55,7 +55,7 @@ const archived = computed(() => !!view.value?.archived)
 const composer = useTemplateRef<InstanceType<typeof Composer>>('composer')
 const panel = useTemplateRef<InstanceType<typeof ContextSurface>>('panel')
 function currentGraph(scope: WorkScope) {
-  return scope.bot === app.activeAgentID && scope.session === id.value &&
+  return app.workGraphEnabled && scope.bot === app.activeAgentID && scope.session === id.value &&
     surface.current?.kind === 'graph' && surface.current.id === scope.bot
 }
 const transcript = useTemplateRef('transcript')
@@ -65,7 +65,7 @@ function returnToChat() {
   navigation++
   reading.value = undefined
 }
-watch([id, () => app.activeAgentID, () => app.data?.work_graph, showSchedules], returnToChat, { flush: 'sync' })
+watch([id, () => app.activeAgentID, () => app.workGraphEnabled, showSchedules], returnToChat, { flush: 'sync' })
 watch(() => surface.graphFull, full => { if (full) returnToChat() })
 watch(() => app.deletedSessions, removed => {
   if (reading.value && removed?.has(reading.value.origin.session_id)) returnToChat()
@@ -93,9 +93,7 @@ provide(workChat, {
 watch([() => surface.current?.kind, () => surface.rootID, () => app.activeAgentID], () => {
   surface.graphFull = false
 }, { flush: 'sync' })
-watch(() => app.activeAgentID, () => {
-  if (!id.value && surface.current?.kind === 'graph') surface.closeTab(surface.current.key)
-})
+watch(() => app.activeAgentID, () => surface.clearDraftWork())
 provide(quoteTarget, {
   canQuote: sessionID => sessionID === id.value && !!composer.value?.canQuote(sessionID),
   quoteFile(sessionID, file) {
@@ -211,12 +209,12 @@ watch(id, value => {
       <PanelLeftOpen v-else />
     </Button>
     <div
-      v-if="($slots['workspace-actions'] || app.data?.work_graph && activeAgent) && !surface.current && !showSchedules"
+      v-if="($slots['workspace-actions'] || app.workGraphEnabled && activeAgent) && !surface.current && !showSchedules"
       class="workspace-launch-tools"
       :class="{ 'with-reopen': id }"
     >
       <Button
-        v-if="app.data?.work_graph && activeAgent"
+        v-if="app.workGraphEnabled && activeAgent"
         class="workspace-graph-launch"
         size="icon"
         variant="ghost"

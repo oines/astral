@@ -192,3 +192,20 @@ BEGIN
 END $$;
 UPDATE astral_host.format SET version=2;
 `
+
+const postgresSchemaV3 = `
+CREATE TABLE astral_host.work_members (
+    namespace_key BYTEA NOT NULL DEFAULT astral_host.scope() REFERENCES astral_host.workspaces ON DELETE CASCADE,
+    agent_id TEXT NOT NULL, id TEXT NOT NULL, revision BIGINT NOT NULL,
+    member_id TEXT NOT NULL, position INTEGER NOT NULL,
+    PRIMARY KEY (namespace_key,agent_id,member_id,revision)
+);
+CREATE INDEX work_members_of ON astral_host.work_members(namespace_key,agent_id,id,revision);
+ALTER TABLE astral_host.work_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE astral_host.work_members FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace ON astral_host.work_members
+    USING (namespace_key=astral_host.scope()) WITH CHECK (namespace_key=astral_host.scope());
+CREATE INDEX work_removed ON astral_host.work_nodes(namespace_key,agent_id,id)
+    WHERE superseded=0 AND (deleted<>0 OR archived<>0);
+UPDATE astral_host.format SET version=3;
+`

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 type WorkAction struct {
 	Op         string   `json:"op"`
 	IDs        []string `json:"ids,omitempty"`
+	IDsOnly    bool     `json:"ids_only,omitempty"`
 	Key        string   `json:"key,omitempty"`
 	IfRevision int64    `json:"if_revision,omitempty"`
 }
@@ -81,6 +83,10 @@ func create(ctx context.Context, tx *persistence.Tx, bot string, n domain.WorkNo
 	if err != nil {
 		return "", err
 	}
+	n.Includes = unique(n.Includes)
+	if err := a.members(n.Includes); err != nil {
+		return "", err
+	}
 	n.Refs = ids
 	n.Dependencies = unique(append(deps, n.SessionID))
 	// Keep the existing execution receipt key and digest so even a call
@@ -102,7 +108,8 @@ func (s *Service) Manage(ctx context.Context, bot string, action WorkAction) (Wo
 func (s *Service) mutate(ctx context.Context, bot, session string, action WorkAction) (WorkPage, error) {
 	var result WorkPage
 	action.IDs = unique(action.IDs)
-	if action.Op != "clear" && len(action.IDs) == 0 || action.Op == "clear" && len(action.IDs) != 0 {
+	whole := action.Op == "clear" || action.Op == "empty_trash"
+	if whole && len(action.IDs) != 0 || !whole && len(action.IDs) == 0 {
 		return result, domain.Invalid("Select the work to change")
 	}
 	if action.IfRevision < 0 {
@@ -112,7 +119,10 @@ func (s *Service) mutate(ctx context.Context, bot, session string, action WorkAc
 	if actor == "" {
 		actor = "owner"
 	}
-	w := domain.WorkWrite{Op: action.Op, IDs: action.IDs, Actor: actor, Digest: digest(action), IfRevision: action.IfRevision}
+	// Response size is independent of the operation's idempotency key.
+	idsOnly := action.IDsOnly || whole || action.Op == "purge"
+	action.IDsOnly = false
+	w := domain.WorkWrite{Op: action.Op, IDs: action.IDs, IDsOnly: idsOnly, Actor: actor, Digest: digest(action), IfRevision: action.IfRevision}
 	if action.Key != "" {
 		w.Key = digest([]string{actor, action.Key})
 	}
@@ -123,16 +133,14 @@ func (s *Service) mutate(ctx context.Context, bot, session string, action WorkAc
 		}
 		switch w.Op {
 		case "delete", "restore":
-			for _, id := range w.IDs {
-				if _, err := a.nodeIncludingTrash(id); err != nil {
-					return err
-				}
+			if _, err := a.selection(w.IDs, true); err != nil {
+				return err
 			}
-		case "purge", "clear":
+		case "purge", "clear", "empty_trash":
 			if session != "" {
 				return unavailable()
 			}
-			if w.Op == "clear" && w.IfRevision == 0 {
+			if whole && w.IfRevision == 0 {
 				return domain.Invalid("Confirm the current graph revision before clearing")
 			}
 		default:
@@ -142,10 +150,17 @@ func (s *Service) mutate(ctx context.Context, bot, session string, action WorkAc
 		if err != nil {
 			return err
 		}
+		// Historical receipts may include work outside the explicit selection.
+		// Only the requested IDs have been authorized for this replay.
+		if !whole && len(result.Nodes) > len(w.IDs) {
+			result.Nodes = slices.DeleteFunc(result.Nodes, func(n domain.WorkNode) bool {
+				return !slices.Contains(w.IDs, n.ID)
+			})
+		}
 		for _, n := range result.Nodes {
 			result.AffectedIDs = append(result.AffectedIDs, n.ID)
 		}
-		if action.Op == "purge" || action.Op == "clear" {
+		if idsOnly {
 			result.Nodes = nil
 		}
 		result.Revision, err = tx.WorkHead(ctx, bot)

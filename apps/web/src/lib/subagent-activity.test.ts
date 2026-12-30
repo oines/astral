@@ -17,6 +17,22 @@ function statuses(state: ReturnType<typeof emptyState>) {
 }
 
 describe('durable subagent activity in the parent transcript', () => {
+  it('links only the run with an explicit work ID, including after a late report', () => {
+    const state = fromSnapshot(snapshot([activity(1, 'started'), activity(2, 'completed'), activity(3, 'started')], '3'))
+    const links = () => transcriptGroups(state).flatMap(g => g.blocks).filter(b => b.kind === 'subagent-status').map(b => b.workID)
+    const report = (id: string, run: string, work?: string) => addEntry(state, {
+      ...message(id, 4), kind: 'context', message: {
+        role: 'user', context_kind: 'astral.subagent',
+        metadata: { source: 'subagent', child_session_id: 'child', run_id: run, work_anchor: id, work_id: work },
+      },
+    }, true)
+    expect(links()).toEqual([undefined, undefined, undefined])
+    report('r_one', 'first', 'w_1')
+    report('r_two', 'second')
+    expect(links()).toEqual(['w_1', 'w_1', undefined])
+    report('r_shared', 'second', 'w_3')
+    expect(links()).toEqual(['w_1', 'w_1', undefined])
+  })
   it('keeps both runs and their terminal transitions once across live replay and reconnect', () => {
     const first = activity(1, 'started')
     const state = fromSnapshot(snapshot([first], '1'))

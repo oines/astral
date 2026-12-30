@@ -77,7 +77,13 @@ func MigratePostgres(ctx context.Context, pool *sql.DB) error {
 		}
 		version = 2
 	}
-	if version != 2 {
+	if version == 2 {
+		if _, err = tx.ExecContext(ctx, postgresSchemaV3); err != nil {
+			return err
+		}
+		version = 3
+	}
+	if version != 3 {
 		return fmt.Errorf("unsupported PostgreSQL Host schema version %d", version)
 	}
 	return tx.Commit()
@@ -113,7 +119,7 @@ func OpenPostgres(ctx context.Context, pool *sql.DB, namespace string, key []byt
 			WHERE namespace_key=astral_host.scope()) FROM astral_host.format`).Scan(&version, &stored); err != nil {
 			return err
 		}
-		if version != 2 {
+		if version != 3 {
 			return fmt.Errorf("unsupported PostgreSQL Host schema version %d", version)
 		}
 		if stored == nil {

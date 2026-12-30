@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,16 +22,17 @@ const WorkCountLimit = 1000
 // expressions that differ between backends here. Administrative Postgres
 // connections may bypass RLS, so every joined table has its own scope guard.
 type workSQL struct {
-	nodes, sources, refs, deps, receipts string
-	pg                                   bool
+	nodes, sources, refs, members, deps, receipts string
+	pg                                            bool
+	noTopics, noRemovals                          bool
 }
 
 var sqliteWork = workSQL{
-	nodes: "work_nodes", sources: "work_sources", refs: "work_refs", deps: "work_dependencies", receipts: "work_receipts",
+	nodes: "work_nodes", sources: "work_sources", refs: "work_refs", members: "work_members", deps: "work_dependencies", receipts: "work_receipts",
 }
 
 var postgresWork = workSQL{
-	nodes: "astral_host.work_nodes", sources: "astral_host.work_sources", refs: "astral_host.work_refs",
+	nodes: "astral_host.work_nodes", sources: "astral_host.work_sources", refs: "astral_host.work_refs", members: "astral_host.work_members",
 	deps: "astral_host.work_dependencies", receipts: "astral_host.work_receipts", pg: true,
 }
 
@@ -66,11 +68,25 @@ func (w *workSQL) list(placeholder string) string {
 }
 
 func (w *workSQL) projection() string {
+	return "n.data," + w.originProjection()
+}
+
+func (w *workSQL) originProjection() string {
 	aggregate := "json_group_array(d.session_id)"
 	if w.pg {
 		aggregate = "coalesce(json_agg(d.session_id)::text,'[]')"
 	}
-	return "n.data,(SELECT " + aggregate + " FROM " + w.deps + " d WHERE " + w.scope("d") + "d.agent_id=n.agent_id AND d.id=n.id)"
+	return "(SELECT " + aggregate + " FROM " + w.deps + " d WHERE " + w.scope("d") + "d.agent_id=n.agent_id AND d.id=n.id)"
+}
+
+// Keep unbounded notes and transcript anchors out of large map reads.
+// InputID stays until the Host has verified the child's runtime status.
+func (w *workSQL) compactProjection() string {
+	data := "json_remove(n.data,'$.note','$.entry_id','$.execution_id','$.actor')"
+	if w.pg {
+		data = "astral_host.fragment(astral_host.fields(n.data) - ARRAY['note','entry_id','execution_id','actor'])"
+	}
+	return data + "," + w.originProjection()
 }
 
 type workArgs []any
@@ -81,6 +97,9 @@ func (a *workArgs) bind(v any) string {
 }
 
 func workIDs[T string | int64](ids []T) string {
+	if len(ids) == 0 {
+		return "[]"
+	}
 	encoded, _ := json.Marshal(ids)
 	return string(encoded)
 }
@@ -88,6 +107,10 @@ func workIDs[T string | int64](ids []T) string {
 // Scope by all origins before applying order, page sizes or aggregate counts.
 // A nil allowance belongs to a trusted owner. An empty one never matches.
 func (w *workSQL) visible(a *workArgs, allowed []string) string {
+	return w.visibleAs(a, allowed, "n")
+}
+
+func (w *workSQL) visibleAs(a *workArgs, allowed []string, alias string) string {
 	if allowed == nil {
 		return ""
 	}
@@ -102,14 +125,14 @@ func (w *workSQL) visible(a *workArgs, allowed []string) string {
 		boundary = " OFFSET 0"
 	}
 	return " AND NOT EXISTS (SELECT 1 FROM " + w.deps + " d WHERE " + w.scope("d") +
-		"d.agent_id=n.agent_id AND d.id=n.id AND d.session_id NOT IN (" + w.list(a.bind(workIDs(allowed))) + ")" + boundary + ")"
+		"d.agent_id=" + alias + ".agent_id AND d.id=" + alias + ".id AND d.session_id NOT IN (" + w.list(a.bind(workIDs(allowed))) + ")" + boundary + ")"
 }
 
 // SQLite often prefers a reverse scan of the revision PK over a sparse
 // partial index to satisfy ORDER BY. In particular a Bot with only one old
 // root must not pay a full history scan on every overview.
 func (w *workSQL) indexHint(q domain.WorkQuery) string {
-	if w.pg || q.Ref != "" || q.Targets != nil {
+	if w.pg || q.Ref != "" || q.Targets != nil || q.MemberOf != "" || q.MemberOfIDs != nil {
 		return ""
 	}
 	if q.At > 0 || q.History {
@@ -122,7 +145,10 @@ func (w *workSQL) indexHint(q domain.WorkQuery) string {
 	case q.IDs != nil || q.WorkID != "":
 		return " INDEXED BY work_current"
 	case q.Filter == "roots":
-		return " INDEXED BY work_roots"
+		if w.noRemovals {
+			return " INDEXED BY work_roots"
+		}
+		return ""
 	case q.Filter == "structural":
 		return " INDEXED BY work_structural"
 	case q.Filter == "running":
@@ -178,6 +204,9 @@ func (w *workSQL) query(agentID string, q domain.WorkQuery, mode workReadMode) (
 		order = "r.revision DESC"
 	}
 	body += w.visible(&a, q.Allowed)
+	if !source && (q.MemberOf != "" || q.MemberOfIDs != nil) {
+		body += w.memberTopicFilter(&a, q)
+	}
 	if q.IDs != nil {
 		body += " AND n.id IN (" + w.list(a.bind(workIDs(q.IDs))) + ")"
 	}
@@ -235,6 +264,9 @@ func (w *workSQL) query(agentID string, q domain.WorkQuery, mode workReadMode) (
 		if q.Since > 0 {
 			body += " AND n.revision>" + a.bind(q.Since)
 		}
+		if q.BeforeRevision > 0 {
+			body += " AND n.revision<" + a.bind(q.BeforeRevision)
+		}
 		if q.At > 0 {
 			upper := a.bind(q.At)
 			body += " AND n.revision<=" + upper
@@ -248,7 +280,7 @@ func (w *workSQL) query(agentID string, q domain.WorkQuery, mode workReadMode) (
 		case "", "all", "active", "overview", "roots", "running", "structural":
 			body += " AND n.deleted=0 AND n.archived=0"
 			if q.Filter == "roots" {
-				body += " AND n.parent_count=0"
+				body += w.roots(&a, q)
 			}
 			if q.Filter == "structural" {
 				body += " AND n.parent_count<>1"
@@ -284,14 +316,22 @@ func (w *workSQL) query(agentID string, q domain.WorkQuery, mode workReadMode) (
 	if mode == workCountRows {
 		return "SELECT COUNT(*)" + body, a, nil
 	}
-	fields := w.projection()
-	if mode == workHeadingRows {
+	var fields string
+	switch {
+	case mode == workNodeRows && q.Compact:
+		fields = w.compactProjection()
+	case mode == workHeadingRows:
 		// Directory reads still use the same indexed filters and permission
 		// predicate. Keep notes and dependency lists in storage.
 		fields = "n.id,n.created_ns," + w.field("title") + ",coalesce(" + w.field("refs") + ",'[]')"
-		if q.Filter == "roots" {
+		if !w.noTopics {
+			fields += "," + w.memberProjection(&a, q)
+		}
+		if q.Filter == "roots" && q.Limit == 0 {
 			return "SELECT " + fields + body + " ORDER BY " + order, a, nil
 		}
+	default:
+		fields = w.projection()
 	}
 	limit := q.Limit
 	if limit <= 0 {
@@ -304,12 +344,17 @@ type WorkHeading struct {
 	ID, Title string
 	CreatedAt time.Time
 	Refs      []string
+	Includes  []string
 }
 
 // WorkHeadings streams the complete root set, plus bounded samples
 // of recent activity. Pagination for explicit work reads stays independent.
 func (s *Store) WorkHeadings(ctx context.Context, agentID string, q domain.WorkQuery, visit func(WorkHeading)) error {
-	query, args, err := s.workSQL().query(agentID, q, workHeadingRows)
+	w, err := s.workReader(ctx, nil, agentID, q, true)
+	if err != nil {
+		return err
+	}
+	query, args, err := w.query(agentID, q, workHeadingRows)
 	if err != nil {
 		return err
 	}
@@ -317,8 +362,20 @@ func (s *Store) WorkHeadings(ctx context.Context, agentID string, q domain.WorkQ
 		var h WorkHeading
 		var created int64
 		var refs string
-		if err := r.Scan(&h.ID, &created, &h.Title, &refs); err != nil {
-			return err
+		if w.noTopics {
+			if err := r.Scan(&h.ID, &created, &h.Title, &refs); err != nil {
+				return err
+			}
+		} else {
+			var members string
+			if err := r.Scan(&h.ID, &created, &h.Title, &refs, &members); err != nil {
+				return err
+			}
+			if members != "[]" {
+				if err := json.Unmarshal([]byte(members), &h.Includes); err != nil {
+					return err
+				}
+			}
 		}
 		if refs != "[]" {
 			if err := json.Unmarshal([]byte(refs), &h.Refs); err != nil {
@@ -361,11 +418,16 @@ func decodeWorkNode(raw []byte, origins string) (domain.WorkNode, error) {
 }
 
 func (s *Store) workNodes(ctx context.Context, tx *sql.Tx, agentID string, q domain.WorkQuery) ([]domain.WorkNode, error) {
-	query, args, err := s.workSQL().query(agentID, q, workNodeRows)
+	w, err := s.workReader(ctx, tx, agentID, q, false)
+	if err != nil {
+		return nil, err
+	}
+	query, args, err := w.query(agentID, q, workNodeRows)
 	if err != nil {
 		return nil, err
 	}
 	result := []domain.WorkNode{}
+	var members []string
 	err = s.each(ctx, tx, query, args, func(r scanner) error {
 		var raw []byte
 		var origins string
@@ -376,10 +438,28 @@ func (s *Store) workNodes(ctx context.Context, tx *sql.Tx, agentID string, q dom
 		if err != nil {
 			return err
 		}
+		if q.Allowed != nil {
+			members = append(members, n.Includes...)
+		}
+		// Wait for a dense page before reserving space for large work
+		// records. Small lookups and empty polls stay small.
+		if q.Compact && len(result) == 64 && q.Limit > 64 {
+			result = slices.Grow(result, min(q.Limit, 501)-len(result))
+		} else if !q.Compact && len(result) == 8 && q.Limit > 8 {
+			result = slices.Grow(result, min(q.Limit, 256)-len(result))
+		}
 		result = append(result, n)
 		return nil
 	})
-	return result, err
+	if err != nil {
+		return nil, err
+	}
+	if len(members) > 0 {
+		if err = s.filterMembers(ctx, tx, agentID, q, result, members); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
 }
 func (s *Store) WorkNodes(ctx context.Context, agentID string, q domain.WorkQuery) ([]domain.WorkNode, error) {
 	return s.workNodes(ctx, nil, agentID, q)
@@ -388,8 +468,49 @@ func (tx *Tx) WorkNodes(ctx context.Context, agentID string, q domain.WorkQuery)
 	return tx.store.workNodes(ctx, tx.tx, agentID, q)
 }
 
+// WorkOrigins returns every audience check required by an explicit selection.
+// Do not decode one full work record per ID just to authorize its references.
+// The match count and the dependency union belong to the same snapshot.
+func (s *Store) workOrigins(ctx context.Context, tx *sql.Tx, agentID string, ids []string, includeTrash bool) ([]string, error) {
+	w := s.workSQL()
+	state := "n.deleted=0 AND n.archived=0"
+	if includeTrash {
+		state = "n.deleted<>2"
+	}
+	query := "WITH selected AS MATERIALIZED (SELECT n.id,n.session_id FROM " + w.nodes + " n" + w.indexHint(domain.WorkQuery{IDs: ids}) +
+		" WHERE " + w.scope("n") + "n.agent_id=$1 AND n.superseded=0 AND " + state + " AND n.id IN (" + w.list("$2") + "))," +
+		" origins AS (SELECT session_id FROM selected UNION SELECT d.session_id FROM selected n CROSS JOIN " + w.deps + " d WHERE " +
+		w.scope("d") + "d.agent_id=$1 AND d.id=n.id)" +
+		" SELECT (SELECT COUNT(*) FROM selected),session_id FROM origins ORDER BY session_id"
+	var count int
+	var origins []string
+	err := s.each(ctx, tx, query, []any{agentID, workIDs(ids)}, func(row scanner) error {
+		var session string
+		if err := row.Scan(&count, &session); err != nil {
+			return err
+		}
+		origins = append(origins, session)
+		return nil
+	})
+	if err == nil && count != len(ids) {
+		return nil, domain.Missing("work", "")
+	}
+	return origins, err
+}
+
+func (s *Store) WorkOrigins(ctx context.Context, agentID string, ids []string, includeTrash bool) ([]string, error) {
+	return s.workOrigins(ctx, nil, agentID, ids, includeTrash)
+}
+func (tx *Tx) WorkOrigins(ctx context.Context, agentID string, ids []string, includeTrash bool) ([]string, error) {
+	return tx.store.workOrigins(ctx, tx.tx, agentID, ids, includeTrash)
+}
+
 func (s *Store) WorkCount(ctx context.Context, agentID string, q domain.WorkQuery) (int, error) {
-	query, args, err := s.workSQL().query(agentID, q, workCountRows)
+	w, err := s.workReader(ctx, nil, agentID, q, false)
+	if err != nil {
+		return 0, err
+	}
+	query, args, err := w.query(agentID, q, workCountRows)
 	if err != nil {
 		return 0, err
 	}
@@ -459,4 +580,26 @@ func (s *Store) WorkHead(ctx context.Context, agentID string) (int64, error) {
 }
 func (tx *Tx) WorkHead(ctx context.Context, agentID string) (int64, error) {
 	return tx.store.workHead(ctx, tx.tx, agentID)
+}
+
+func (s *Store) workPrevious(ctx context.Context, tx *sql.Tx, agentID, id string, revision int64) (domain.WorkNode, error) {
+	w := s.workSQL()
+	var raw []byte
+	var origins string
+	err := s.scan(ctx, tx, "SELECT "+w.projection()+" FROM "+w.nodes+" n WHERE "+w.scope("n")+
+		"n.agent_id=$1 AND n.id=$2 AND n.revision<$3 ORDER BY n.revision DESC LIMIT 1", []any{agentID, id, revision}, &raw, &origins)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.WorkNode{}, domain.Missing("work revision", id)
+	}
+	if err != nil {
+		return domain.WorkNode{}, err
+	}
+	return decodeWorkNode(raw, origins)
+}
+
+func (s *Store) WorkPrevious(ctx context.Context, agentID, id string, revision int64) (domain.WorkNode, error) {
+	return s.workPrevious(ctx, nil, agentID, id, revision)
+}
+func (tx *Tx) WorkPrevious(ctx context.Context, agentID, id string, revision int64) (domain.WorkNode, error) {
+	return tx.store.workPrevious(ctx, tx.tx, agentID, id, revision)
 }

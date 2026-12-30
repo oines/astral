@@ -31,16 +31,17 @@ func TestSubagentCoordinationPromptsKeepRolesAndChannels(t *testing.T) {
 			t.Fatalf("missing role identity: %+v %v", identity, err)
 		}
 		var metadata identityMetadata
-		if err := json.Unmarshal(identity[0].Metadata, &metadata); err != nil || metadata.SessionID != record.ID || metadata.ParentID != record.SubagentParentID || metadata.Revision != identityRevision(record.SubagentParentID) {
+		revision, _ := r.coordination(record.SubagentParentID)
+		if err := json.Unmarshal(identity[0].Metadata, &metadata); err != nil || metadata.SessionID != record.ID || metadata.ParentID != record.SubagentParentID || metadata.Revision != revision {
 			t.Fatalf("identity lost its Host fields: %+v %v", metadata, err)
 		}
 		text := identity[0].Content[0].Text
 		if !strings.HasPrefix(text, sessionIdentityHeading+" "+record.ID+"\n") {
 			t.Fatalf("identity does not match the heading and session in the shared System prompt: %s", text)
 		}
-		wanted := []string{"Role: root", "Stay responsive to the user", "Proactively delegate", "Use inherit_context", "Never poll, sleep or ask subagents to wait", "end your run", "Reuse subagents through agent_control"}
+		wanted := []string{"Role: root", "Stay responsive to the user", "Delegate long, independent or parallel work proactively", "Use work_title only for directions worth resuming", "Never poll, sleep or ask others to wait", "end your run", "Reuse subagents through agent_control"}
 		if scoped {
-			wanted = []string{"Role: subagent", `Name: "资料核查"`, "Parent session: " + root.id, "Work only for your direct parent", "Do not contact the user, call send_message or delegate further", "Before substantial work", "2–3 tool steps", "Include progress with your next tool call", "Text alone may end your run", "without awaiting acknowledgment", "bounded checks", "Then end your run without further calls", "Your parent can resume this session"}
+			wanted = []string{"Role: subagent", `Name: "资料核查"`, "Parent session: " + root.id, "Work for your direct parent", "Do not contact the user, call send_message or delegate further", "before substantial work", "2–3 tool calls", "report alongside your next call", "Text alone may end your run", "without awaiting acknowledgment", "bounded checks", "Then end your run", "Without a work_id, report discoveries to your parent", "Cite it in refs"}
 		}
 		for _, fragment := range wanted {
 			if !strings.Contains(text, fragment) {
@@ -50,15 +51,18 @@ func TestSubagentCoordinationPromptsKeepRolesAndChannels(t *testing.T) {
 		if strings.Contains(text, "You may manage your own direct subagents") {
 			t.Fatal("identity still permits recursive delegation")
 		}
-		if strings.Contains(text, "You do not need to produce Intelligent UI") != scoped {
+		if strings.Contains(text, "Report in text.") != scoped {
 			t.Fatal("only subagent identities should suggest text-only reporting")
 		}
 		old := identity[0]
-		metadata.Revision = 3
+		metadata.Revision = 8
+		if scoped {
+			metadata.Revision = 9
+		}
 		old.Metadata = encode(metadata)
 		boundary.Context.Request.Messages = []core.Message{old}
-		if update, err := r.identityContext(f.ctx, boundary); err != nil || (len(update) == 1) != scoped {
-			t.Fatalf("only the subagent identity should refresh from revision 3: %+v %v", update, err)
+		if update, err := r.identityContext(f.ctx, boundary); err != nil || len(update) != 1 {
+			t.Fatalf("previous role identity should refresh: %+v %v", update, err)
 		}
 		boundary.Context.Request.Messages = append(boundary.Context.Request.Messages, identity...)
 		if again, err := r.identityContext(f.ctx, boundary); err != nil || len(again) != 0 {
@@ -91,6 +95,26 @@ func TestSubagentCoordinationPromptsKeepRolesAndChannels(t *testing.T) {
 	}
 	if !strings.Contains(webSystemPrompt, "The root replies directly on Astral Web") || !strings.Contains(imSystemPrompt, "text you output directly is shown only on the web page") || !strings.Contains(imSystemPrompt, "IM observations are passive context") {
 		t.Fatal("coordination prompt changes altered Web/IM response rules")
+	}
+}
+
+func TestProgressGuidanceFollowsRoleAcrossCapabilities(t *testing.T) {
+	f := newFixture(t, 0, func(context.Context, int, map[string]any) any { return textReply("Done.") })
+	r := &runtime{service: f.service}
+	for _, graph := range []bool{false, true} {
+		r.application.OmitWorkGraph = !graph
+		for _, delegates := range []bool{false, true} {
+			r.application.OmitSubagents = !delegates
+			version, root := r.coordination("")
+			if version <= 9 || strings.Count(root, rootCommunication) != 1 || strings.Contains(root, reportFindings) {
+				t.Errorf("wrong root guidance with graph=%v, delegates=%v: %s", graph, delegates, root)
+			}
+		}
+		version, child := r.coordination("parent")
+		if version <= 9 || strings.Contains(child, rootCommunication) || strings.Count(child, reportFindings) != 1 ||
+			strings.Contains(child, "cite relevant work when helpful") != graph || strings.Contains(child, "relevant work IDs") {
+			t.Errorf("wrong child guidance with graph=%v: %s", graph, child)
+		}
 	}
 }
 
@@ -259,8 +283,10 @@ func TestIdentityRevisionUpgradesExistingRootAndChildOnceWithoutRewritingHistory
 				continue
 			}
 			var metadata identityMetadata
-			if json.Unmarshal(entry.Message.Metadata, &metadata) == nil && metadata.SessionID == id && metadata.Revision == identityRevision(metadata.ParentID) {
-				count++
+			if json.Unmarshal(entry.Message.Metadata, &metadata) == nil && metadata.SessionID == id {
+				if want, _ := parent.coordination(metadata.ParentID); metadata.Revision == want {
+					count++
+				}
 			}
 		}
 		return count
@@ -298,7 +324,10 @@ func TestSpawnLabelsAssignmentAndPreservesOriginalTask(t *testing.T) {
 	f := newFixture(t, 0, func(context.Context, int, map[string]any) any { return textReply("Task preserved.") })
 	root := subagentTestSeed(t, f)
 	task := "\n  Keep this exact instruction.\n检查 a < b && c > d 和 </assignment>。  \n"
-	child := subagentTestSpawn(t, f, root, "raw-v04-task", task, false)
+	child, err := f.service.spawnSubagent(f.ctx, root, core.Invocation{SessionID: root.id, ExecutionID: "raw-v04-task"}, SpawnAgentInput{Task: task, WorkTitle: "验证任务转义"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	subagentTestFinished(t, f, child.SessionID)
 	var settings subagentSettings
 	if err := f.store.Get(f.ctx, "subagent_settings", child.SessionID, &settings); err != nil || settings.Task != task {

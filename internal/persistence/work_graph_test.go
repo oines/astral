@@ -152,6 +152,7 @@ func TestWorkGraphLegacyArchive(t *testing.T) {
 		for _, filter := range []string{"", "all", "active", "overview"} {
 			checkGraph(t, s, domain.WorkQuery{Filter: filter}, "w_c", "w_a")
 		}
+		checkGraph(t, s, domain.WorkQuery{Filter: "roots"}, "w_c", "w_a")
 		checkGraph(t, s, domain.WorkQuery{Search: b.Title})
 		checkGraph(t, s, domain.WorkQuery{Filter: "trash"}, b.ID)
 		checkGraph(t, s, domain.WorkQuery{Filter: "trash", Allowed: []string{"main"}})
@@ -480,4 +481,145 @@ func TestWorkSequenceSurvivesReopen(t *testing.T) {
 	if first != "w_1" || retry != first || second != "w_2" {
 		t.Fatalf("work IDs across reopen: first=%q retry=%q second=%q", first, retry, second)
 	}
+}
+
+func TestWorkGraphMapAndSelection(t *testing.T) {
+	RunStoreContract(t, func(t *testing.T, s *Store) {
+		ctx := t.Context()
+		base := addGraph(t, s, "w_base")
+		title := "原文\x00\\u0000\x01"
+		n := saveGraph(t, s, domain.WorkWrite{Op: "add", Actor: "actor", Node: domain.WorkNode{
+			Title: title, Note: "long note", SessionID: "two", ExecutionID: "execution", EntryID: "entry",
+			ChildSessionID: "child", InputID: "input", Includes: []string{base.ID}, Dependencies: []string{"history"},
+		}})[0]
+		ids := []string{base.ID, n.ID}
+		page, err := s.WorkNodes(ctx, workBot, domain.WorkQuery{Compact: true})
+		if err != nil || len(page) != 2 {
+			t.Fatal(page, err)
+		}
+		got := page[0]
+		if got.Title != title || got.Note != "" || got.Actor != "" || got.EntryID != "" || got.ExecutionID != "" ||
+			!slices.Equal(got.Includes, n.Includes) || got.ChildSessionID != "child" || got.InputID != "input" {
+			t.Fatalf("map row lost topology or included detail %+v", got)
+		}
+		if origins, err := s.WorkOrigins(ctx, workBot, ids, false); err != nil || !slices.Equal(origins, []string{"history", "main", "two"}) {
+			t.Fatal(origins, err)
+		}
+		cmd := domain.WorkWrite{Op: "delete", Key: "first-delete", IDs: ids}
+		first := saveGraph(t, s, cmd)
+		batch := first[0].Revision
+		if first[0].DeleteBatch != batch || first[1].DeleteBatch != batch || saveGraph(t, s, cmd)[1].DeleteBatch != batch {
+			t.Fatalf("not one persistent deletion %+v", first)
+		}
+		if _, err = s.WorkOrigins(ctx, workBot, ids, false); !domain.IsMissing(err) {
+			t.Fatalf("deleted selection still usable: %v", err)
+		}
+		if origins, err := s.WorkOrigins(ctx, workBot, ids, true); err != nil || len(origins) != 3 {
+			t.Fatal(origins, err)
+		}
+		one := saveGraph(t, s, domain.WorkWrite{Op: "restore", IDs: []string{n.ID}})[0]
+		if one.DeleteBatch != 0 || one.DeletedAt != nil || one.Note == "" {
+			t.Fatal(one)
+		}
+		next := saveGraph(t, s, domain.WorkWrite{Op: "delete", IDs: []string{n.ID}})[0]
+		if next.DeleteBatch == batch || next.DeleteBatch == 0 {
+			t.Fatalf("reused old delete batch: %+v", next)
+		}
+		saveGraph(t, s, domain.WorkWrite{Op: "purge", IDs: []string{base.ID}})
+		if _, err := s.WorkOrigins(ctx, workBot, ids, true); !domain.IsMissing(err) {
+			t.Fatalf("purged selection still usable: %v", err)
+		}
+	})
+}
+
+func TestWorkGraphEmptyTrash(t *testing.T) {
+	RunStoreContract(t, func(t *testing.T, s *Store) {
+		ctx := t.Context()
+		const count = 257 // Exercises a second page in the same transaction.
+		err := s.Update(ctx, func(tx *Tx) error {
+			for range count {
+				if _, err := tx.WriteWork(ctx, workBot, domain.WorkWrite{Op: "add", Node: domain.WorkNode{SessionID: "main", Title: "old"}}); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.WriteWork(ctx, "other", domain.WorkWrite{Op: "add", Node: domain.WorkNode{ID: "w_2", SessionID: "other", Title: "other"}}); err != nil {
+				return err
+			}
+			_, err := tx.WriteWork(ctx, "other", domain.WorkWrite{Op: "delete", IDs: []string{"w_2"}})
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		addGraph(t, s, "w_live", "w_2")
+		ids := make([]string, count)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("w_%d", i+1)
+		}
+		old := saveGraph(t, s, domain.WorkWrite{Op: "delete", IDs: ids})
+		// Old delete batches and archived rows can still exist on disk.
+		if err := s.Update(ctx, func(tx *Tx) error {
+			w := s.workSQL()
+			for i, n := range old[:3] {
+				archived, deleted := 0, 1
+				var archivedAt *time.Time
+				if i == 2 {
+					archived, deleted = 1, 0
+					archivedAt, n.DeletedAt, n.Action = n.DeletedAt, nil, "archive"
+				}
+				raw, err := json.Marshal(struct {
+					domain.WorkNode
+					Batch   int64      `json:"delete_batch"`
+					Archive *time.Time `json:"archived_at,omitempty"`
+				}{n, old[0].Revision, archivedAt})
+				if err != nil {
+					return err
+				}
+				_, err = tx.execKey(ctx, ChangeKey{Kind: WorkGraphKind, ID: workBot}, "UPDATE "+w.nodes+" SET archived=$3,deleted=$4,data=$5 WHERE "+w.scope("")+"agent_id=$1 AND revision=$2", workBot, n.Revision, archived, deleted, raw)
+				if err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		saveGraph(t, s, domain.WorkWrite{Op: "restore", IDs: []string{old[0].ID}})
+		checkGraph(t, s, domain.WorkQuery{}, old[0].ID, "w_live")
+		saveGraph(t, s, domain.WorkWrite{Op: "delete", IDs: []string{old[0].ID}})
+		head, err := s.WorkHead(ctx, workBot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rejectWork(t, s, domain.WorkWrite{Op: "empty_trash"})
+		rejectWork(t, s, domain.WorkWrite{Op: "empty_trash", IfRevision: head - 1})
+		rejectWork(t, s, domain.WorkWrite{Op: "empty_trash", IfRevision: head, IDs: []string{"w_1"}})
+
+		cmd := domain.WorkWrite{Op: "empty_trash", Key: "empty", IfRevision: head}
+		if rows := saveGraph(t, s, cmd); len(rows) != 0 {
+			t.Fatal("bulk cleanup returned deleted records")
+		}
+		checkGraph(t, s, domain.WorkQuery{Filter: "trash"})
+		checkGraph(t, s, domain.WorkQuery{}, "w_live")
+		checkGraph(t, s, domain.WorkQuery{IDs: ids, History: true})
+		if n, err := s.WorkNode(ctx, workBot, "w_live"); err != nil || !slices.Equal(n.Refs, []string{"w_2"}) {
+			t.Fatal(n, err)
+		}
+		if n, err := s.WorkNode(ctx, "other", "w_2"); err != nil || n.DeletedAt == nil {
+			t.Fatal(n, err)
+		}
+		if latest, err := s.WorkHead(ctx, workBot); err != nil || latest != head+count {
+			t.Fatal(latest, err)
+		}
+		saveGraph(t, s, domain.WorkWrite{Op: "empty_trash", IfRevision: head + count})
+		if latest, err := s.WorkHead(ctx, workBot); err != nil || latest != head+count {
+			t.Fatal("empty trash changed revision", latest, err)
+		}
+		newest := saveGraph(t, s, domain.WorkWrite{Op: "delete", IDs: []string{"w_live"}})[0]
+		saveGraph(t, s, cmd)
+		checkGraph(t, s, domain.WorkQuery{Filter: "trash"}, "w_live")
+		cmd.IfRevision = newest.Revision
+		rejectWork(t, s, cmd)
+	})
 }

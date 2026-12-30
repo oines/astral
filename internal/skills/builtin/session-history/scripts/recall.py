@@ -46,6 +46,13 @@ def clean_path(path):
     return path
 
 
+def reference_url(ctx):
+    path = ctx.get("history_references_url")
+    if not path:
+        raise RecallError("use a history read_url or a session_id and ref")
+    return path
+
+
 def make_client(port, token, timeout):
     def api(method, path, body=None):
         method = method.upper()
@@ -145,16 +152,16 @@ def make_client(port, token, timeout):
     def resolve(target, session_id):
         if not isinstance(target, str) or not re.fullmatch(r"[wure]_[a-zA-Z0-9_-]+", target):
             return session_id, target
-        location = api("GET", "/v1/work-anchors/" + quote(target, safe=""))
+        location = api("GET", reference_url(context()) + "/" + quote(target, safe=""))
         if session_id and session_id != location["session_id"]:
-            raise RecallError("the work reference belongs to a different session")
+            raise RecallError("the reference belongs to a different session")
         return location["session_id"], location["ref"]
 
     def outline(session_id=None, *, view="steps", around=None, limit=None,
                 before_count=None, after_count=None, after=None, before=None, cursor=None):
         session_id, around = resolve(around, session_id)
         if not session_id:
-            raise RecallError("session_id or a work anchor is required")
+            raise RecallError("session_id is required")
         params = {}
         if view:
             params["view"] = view
@@ -258,7 +265,8 @@ def make_client(port, token, timeout):
 def _short_time(iso):
     if not iso:
         return ""
-    return iso[:19].replace("T", " ")
+    # Keep the Server's event-specific offset even on a remote Computer.
+    return re.sub(r"\.\d+(?=Z$|[+-]\d\d:\d\d$)", "", iso).replace("T", " ", 1)
 
 
 def show_sessions(page):
@@ -273,6 +281,11 @@ def show_sessions(page):
         print(f"[{i}] {s['id']} | {' | '.join(m for m in meta if m)} | {s.get('title', '')}")
 
 
+def _related_ids(item):
+    return [key[:-4] + "=" + ",".join(ids) for key, ids in item.items()
+            if key.endswith("_ids") and ids]
+
+
 def show_hits(page, max_text=240, current_sid=None):
     hits = page.get("hits") or []
     print(f"hits: {len(hits)}" + (" (has next_cursor)" if page.get("next_cursor") else ""))
@@ -285,8 +298,8 @@ def show_hits(page, max_text=240, current_sid=None):
             text = text[:max_text] + "…"
         print(f"[{i}] {h['session_id']}{cur}{cnt} | {_short_time(h.get('time'))} | {who} | {h.get('session_title', '')}")
         print(f"    {text}")
-        if h.get("work_ids"):
-            print("    work=" + ", ".join(h["work_ids"]))
+        for link in _related_ids(h):
+            print("    " + link)
         if h.get("ref"):
             print(f"    ref={h['ref']}")
 
@@ -306,11 +319,7 @@ def show_outline(page, show_refs=False):
         size = f"{it.get('chars', 0)}c"
         if it.get("result_chars"):
             size += f"->{it['result_chars']}c"
-        extras = []
-        if it.get("work_ids"):
-            extras.append("work=" + ",".join(it["work_ids"]))
-        if it.get("result_work_ids"):
-            extras.append("result_work=" + ",".join(it["result_work_ids"]))
+        extras = _related_ids(it)
         if it.get("child_session_id"):
             extras.append(f"child={it['child_session_id']}")
         if it.get("is_error"):
@@ -424,9 +433,9 @@ def main():
                     code = fh.read()
                 filename = args.script
             def cite(target):
-                """Make a precise work evidence ID for an existing Recall source."""
+                """Cite an existing history passage by its source reference."""
                 ref = target["ref"] if isinstance(target, dict) else target
-                return api("POST", "/v1/work-anchors", {"ref": ref})["id"]
+                return api("POST", reference_url(context()), {"ref": ref})["id"]
 
             env = {
                 "__name__": "__main__",

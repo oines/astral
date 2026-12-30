@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -35,7 +36,7 @@ func TestRecallCodeActRunnerWorkflowsAndRedaction(t *testing.T) {
 		case r.Method == "GET" && r.URL.Path == "/v1/sessions":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"items": []map[string]any{
-					{"id": "s1", "title": "WMS Research", "source": "im", "cwd": "/repo/wms", "last_activity_at": "2026-04-01T10:00:00Z"},
+					{"id": "s1", "title": "WMS Research", "source": "im", "cwd": "/repo/wms", "last_activity_at": "2026-04-01T10:00:00.95+05:45"},
 				},
 			})
 		case r.Method == "POST" && r.URL.Path == "/v1/sessions/search":
@@ -74,7 +75,7 @@ func TestRecallCodeActRunnerWorkflowsAndRedaction(t *testing.T) {
 				"view":          r.URL.Query().Get("view"),
 				"items": []map[string]any{
 					{
-						"entry_id": "e1", "time": "2026-04-01T10:00:00Z", "kind": "dialogue", "role": "user",
+						"entry_id": "e1", "time": "2026-04-01T18:00:00.123456789+08:00", "kind": "dialogue", "role": "user",
 						"preview": "帮我调研 WMS 架构", "chars": 11, "ref": "ref_e1", "read_url": "/v1/sessions/s1/history?around=ref_e1",
 					},
 					{
@@ -106,7 +107,7 @@ func TestRecallCodeActRunnerWorkflowsAndRedaction(t *testing.T) {
 				"items": []map[string]any{
 					{
 						"entry_id": around, "role": "tool", "tool_name": "spawn_agent",
-						"time": "2026-04-01T10:01:00Z", "text": string(runes[offset:end]),
+						"time": "2026-04-01T06:01:00-04:00", "text": string(runes[offset:end]),
 						"start": offset, "end": end, "total_chars": len(runes),
 					},
 				},
@@ -147,7 +148,8 @@ print("FULL_LEN", len(full["text"]), "HAS_MID", "MIDDLE_EXACT" in full["text"], 
 	if err != nil {
 		t.Fatalf("codeact run failed: %v\n%s", err, out)
 	}
-	for _, want := range []string{"s1 [current] (3x)", "ref=ref_e1", "child=child_42", "entry:ref_e1", "FULL_LEN 252 HAS_MID True TRUNC False"} {
+	for _, want := range []string{"s1 [current] (3x) | 2026-04-01 10:00:00Z", "ref=ref_e1", "child=child_42", "entry:ref_e1",
+		"#0 2026-04-01 18:00:00+08:00", "2026-04-01 06:01:00-04:00", "FULL_LEN 252 HAS_MID True TRUNC False"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in codeact output:\n%s", want, out)
 		}
@@ -157,7 +159,7 @@ print("FULL_LEN", len(full["text"]), "HAS_MID", "MIDDLE_EXACT" in full["text"], 
 	if out, err = run("", "context"); err != nil || !strings.Contains(out, "session_id=s1") {
 		t.Fatalf("context CLI failed: %v\n%s", err, out)
 	}
-	if out, err = run("", "sessions", "--limit", "5"); err != nil || !strings.Contains(out, "WMS Research") {
+	if out, err = run("", "sessions", "--limit", "5"); err != nil || !strings.Contains(out, "WMS Research") || !strings.Contains(out, "10:00:00+05:45") {
 		t.Fatalf("sessions CLI failed: %v\n%s", err, out)
 	}
 	if out, err = run("", "outline", "s1", "--view", "user"); err != nil || !strings.Contains(out, "view=user") {
@@ -182,6 +184,8 @@ func TestRecallWorkAnchors(t *testing.T) {
 	t.Setenv("ASTRAL_API_TOKEN", "test")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/v1/context":
+			_ = json.NewEncoder(w).Encode(map[string]string{"history_references_url": "/v1/work-anchors"})
 		case "/v1/work-anchors/w_123", "/v1/work-anchors/u_abc":
 			_ = json.NewEncoder(w).Encode(map[string]string{"session_id": "s1", "ref": "resolved"})
 		case "/v1/work-anchors":
@@ -203,12 +207,28 @@ func TestRecallWorkAnchors(t *testing.T) {
 	defer srv.Close()
 	cmd := exec.Command(python, filepath.Join("builtin", "session-history", "scripts", "recall.py"), "--base-url", srv.URL, "run", "-")
 	cmd.Stdin = strings.NewReader(`
-row = outline(around="w_123")["items"][0]
+outline_page = outline(around="w_123")
+show_outline(outline_page)
+row = outline_page["items"][0]
 assert row["work_ids"] == ["w_123"]
 assert read("u_abc")["items"][0]["text"] == "original"
 assert cite(row) == "e_proof"
 `)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "work=w_123") {
 		t.Fatalf("%s %v", out, err)
+	}
+}
+
+func TestComputerWideSkillsLeaveGraphDiscoveryToCommandScope(t *testing.T) {
+	for _, path := range []string{"session-history/SKILL.md", "session-history/scripts/recall.py", "swarm-it/SKILL.md"} {
+		body, err := os.ReadFile(filepath.Join("builtin", path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, marker := range []string{"work graph", "work_title", "work_id", "work-anchors", "work anchor", "work tool"} {
+			if strings.Contains(strings.ToLower(string(body)), marker) {
+				t.Errorf("shared file %s exposes %q", path, marker)
+			}
+		}
 	}
 }

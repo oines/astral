@@ -34,7 +34,7 @@ type Store struct {
 }
 
 // FormatVersion is the current Astral Host database schema version.
-const FormatVersion = 8
+const FormatVersion = 9
 
 var schema = fmt.Sprintf(`
 CREATE TABLE IF NOT EXISTS documents(kind TEXT NOT NULL,id TEXT NOT NULL,revision INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(kind,id));
@@ -47,8 +47,9 @@ CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,kind TEXT NOT NULL,sta
 CREATE TABLE IF NOT EXISTS outbox_keys(intent_key TEXT PRIMARY KEY,outbox_id TEXT NOT NULL);
 %s
 %s
+%s
 PRAGMA user_version=%d;
-`, auxiliaryUsageSchema, workGraphSchema, FormatVersion)
+`, auxiliaryUsageSchema, workGraphSchema, workMembershipSchema, FormatVersion)
 
 func Open(directory string) (*Store, error) {
 	if err := os.MkdirAll(directory, 0700); err != nil {

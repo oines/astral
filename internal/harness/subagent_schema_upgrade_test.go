@@ -61,7 +61,10 @@ func TestSubagentUsesCurrentSharedToolsAfterOpeningLegacySettings(t *testing.T) 
 		case "read", "write", "edit":
 			legacy.Tools[i].Version, legacy.Tools[i].Description = "astral-2/2", "Old standard tool declaration."
 		case "spawn_agent", "agent_control":
-			legacy.Tools[i].Version, legacy.Tools[i].Description = "astral-1", "Old delegation tool declaration."
+			legacy.Tools[i].Version, legacy.Tools[i].Description = "astral-3", "Each delegation creates a work node."
+		case "work":
+			// Writing guidance can change without changing the tool contract.
+			legacy.Tools[i].Parameters = []byte(strings.ReplaceAll(string(legacy.Tools[i].Parameters), "A Markdown note", "A plain text note"))
 		}
 	}
 	var settings subagentSettings
@@ -118,12 +121,32 @@ func TestSubagentUsesCurrentSharedToolsAfterOpeningLegacySettings(t *testing.T) 
 		t.Fatalf("current standard edit did not execute: %q %v", raw, err)
 	}
 	request := subagentTestRequest(t, f, child.SessionID)
+	var upgraded int
 	for _, definition := range request.Tools {
+		if definition.Name == "spawn_agent" || definition.Name == "agent_control" || definition.Name == "work" {
+			wantVersion := "astral-4"
+			if definition.Name == "work" {
+				wantVersion = "astral-7"
+			}
+			if definition.Version != wantVersion || strings.Contains(definition.Description, "Each delegation creates") {
+				t.Fatalf("retained legacy registration policy: %+v", definition)
+			}
+			if !strings.Contains(string(definition.Parameters), "short, natural title in the user's language") {
+				t.Errorf("%s is missing the current work title guidance", definition.Name)
+			}
+			if definition.Name == "work" && !strings.Contains(string(definition.Parameters), "A Markdown note displayed to the user") {
+				t.Error("missing Markdown preview guidance for work notes")
+			}
+			upgraded++
+		}
 		if definition.Name == "read" || definition.Name == "write" || definition.Name == "edit" {
 			if definition.Version != "astral-2/3" {
 				t.Fatalf("new request kept a saved standard declaration: %+v", definition)
 			}
 		}
+	}
+	if upgraded != 3 {
+		t.Fatalf("got %d upgraded graph tools", upgraded)
 	}
 	if strings.Contains(request.SystemPrompt, "Legacy saved System") || !strings.HasPrefix(request.SystemPrompt, commonSystemPrompt) {
 		t.Fatal("new request kept the saved child System")

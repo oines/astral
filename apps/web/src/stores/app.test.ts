@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, reactive, ref, type EffectScope, type Ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAppStore } from './app'
+import { useSurfaceStore } from './surface'
 import type { SessionView, Snapshot } from '../lib/types'
 import { useSession } from '../composables/useSession'
 import { indexSessionAutomations, sidebarGroups, visibleSidebarSessions } from '../lib/sidebar-groups'
@@ -62,6 +63,47 @@ beforeEach(() => {
   mocks.writes.mockReset()
 })
 afterEach(() => { sessionScope?.stop(); sessionScope = undefined; app?.$dispose(); app = undefined; vi.useRealTimers(); vi.unstubAllGlobals() })
+
+describe('work graph availability', () => {
+  it('drops graph tabs and references only for the disabled Bot, including background workspaces', () => {
+    app = useAppStore()
+    const surface = useSurfaceStore()
+    const bootstrap = (disabled?: boolean, host = true) => {
+      mocks.queries.bootstrap!.data.value = { work_graph: host, agents: [{ id: 'bot', work_graph_disabled: disabled }, { id: 'other' }] }
+    }
+    bootstrap()
+    app.activeAgentID = 'bot'
+    expect(app.workGraphEnabled).toBe(true)
+    for (const key of ['root', 'fork', 'new:bot', 'new:other']) {
+      app.drafts[key] = { text: key, files: [], quoted: [{ id: 'w_1', title: 'Task' }] }
+    }
+    surface.setSession('fork')
+    surface.graph('bot')
+    surface.setSession('other-root')
+    surface.graph('other')
+    surface.setSession('root')
+    surface.open({ kind: 'computers', id: 'root' })
+    surface.graph('bot')
+    surface.graphFull = true
+    bootstrap(true)
+    expect(app.workGraphEnabled).toBe(false)
+    expect(surface.graphFull).toBe(false)
+    expect(surface.current?.kind).toBe('computers')
+    expect(surface.workspaceFor('fork')?.tabs).toHaveLength(0)
+    expect(surface.workspaceFor('other-root')?.tabs[0]?.kind).toBe('graph')
+    for (const key of ['root', 'fork', 'new:bot']) {
+      expect(app.drafts[key]?.text).toBe(key)
+      expect(app.drafts[key]?.quoted).toBeUndefined()
+    }
+    expect(app.drafts['new:other']?.quoted).toHaveLength(1)
+    bootstrap(false)
+    expect(app.workGraphEnabled).toBe(true)
+    expect(app.drafts.root?.quoted).toBeUndefined()
+    bootstrap(false, false)
+    expect(app.workGraphEnabled).toBe(false)
+    expect(surface.workspaceFor('other-root')?.tabs).toHaveLength(0)
+  })
+})
 
 describe('sidebar ownership across the real session stream', () => {
   it('invalidates drafts and old schedule frames even when the account changes without an intervening logout', () => {

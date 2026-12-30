@@ -70,7 +70,7 @@ func TestWorkGraphParallelProjectionCost(t *testing.T) {
 						return
 					}
 					sizes[k] = utf8.RuneCountInString(msg)
-					if label == "increment" && (!strings.Contains(msg, "(+30 new)") || !strings.Contains(msg, "双端汇合")) {
+					if label == "increment" && (strings.Count(msg, "新测试 ") != 30 || !strings.Contains(msg, "双端汇合")) {
 						t.Errorf("lost a branch %q", msg)
 						return
 					}
@@ -134,4 +134,55 @@ func TestWorkGraphParallelProjectionCost(t *testing.T) {
 	}
 	measure("many-roots", 1, true)
 	measure("steady-after-roots", 1000, false)
+}
+
+// Measure the complete write and model read paths for late organization
+// separately from the unchanged graph benchmark above.
+func TestWorkGraphTopicCost(t *testing.T) {
+	if os.Getenv("ASTRAL_WORK_FANOUT") == "" {
+		t.Skip("set ASTRAL_WORK_FANOUT=1")
+	}
+	g := graphTest(t)
+	var ids []string
+	for i := range 400 {
+		ids = append(ids, g.add("one", fmt.Sprintf("Exploration %d", i)))
+	}
+	measure := func(stage string, call func(i int)) {
+		t.Helper()
+		var times [20]int64
+		runtime.GC()
+		before := perf.Read()
+		begin := time.Now()
+		for i := range times {
+			start := time.Now()
+			call(i)
+			times[i] = time.Since(start).Nanoseconds()
+		}
+		elapsed := time.Since(begin)
+		after := perf.Read()
+		runtime.GC()
+		retained := perf.Read()
+		slices.Sort(times[:])
+		m := perf.Difference(before, after)
+		m["stage"], m["calls"], m["p50_ns"], m["p95_ns"] = stage, len(times), times[9], times[18]
+		m["post_gc_heap_bytes"], m["wall_ns"] = retained.HeapAlloc, elapsed.Nanoseconds()
+		raw, _ := json.Marshal(m)
+		t.Log(string(raw))
+	}
+	var topics []string
+	measure("group-20", func(i int) {
+		title := fmt.Sprintf("Research %d", i)
+		result := g.apply("one", title, Args{Op: "add", Title: &title, Includes: ids[i*20 : i*20+20]})
+		topics = append(topics, result["id"].(string))
+	})
+	measure("amend", func(i int) {
+		title := fmt.Sprintf("Topic %d", i)
+		g.apply("one", title, Args{Op: "update", ID: topics[i], IfVersion: 1, Title: &title, AddIncludes: []string{ids[((i+1)%20)*20]}})
+	})
+	measure("topic-overview", func(i int) {
+		page, err := g.s.readTool(t.Context(), "bot", "two", Args{Op: "overview", ID: topics[i]})
+		if err != nil || len(page.Items) != 22 || !strings.Contains(ModelText("overview", page), "member") {
+			t.Fatal(err, len(page.Items))
+		}
+	})
 }

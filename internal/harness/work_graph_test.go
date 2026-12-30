@@ -246,14 +246,14 @@ func exerciseWorkGraphDelegations(t *testing.T, f *fixture) {
 	inv := core.Invocation{SessionID: parent.id, ExecutionID: "new-agent"}
 	input := SpawnAgentInput{Task: "private task", Name: "审查员", WorkTitle: "验证同步"}
 	child, err := f.service.spawnSubagent(f.ctx, parent, inv, input)
-	if err != nil || child.WorkID != "w_1" {
+	if err != nil || child.WorkID != "w_1" || child.WorkTitle != input.WorkTitle {
 		t.Fatalf("spawn: %+v %v", child, err)
 	}
 	state := subagentTestFinished(t, f, child.SessionID)
 	subagentWorkerCheckpoint(t, f, child.SessionID, state)
 	f.idle(t, parent.id)
 	retry, err := f.service.spawnSubagent(f.ctx, parent, inv, input)
-	if err != nil || retry.WorkID != child.WorkID || child.Name != input.Name {
+	if err != nil || retry.WorkID != child.WorkID || retry.WorkTitle != input.WorkTitle || child.Name != input.Name {
 		t.Fatalf("duplicate spawn %+v %v", retry, err)
 	}
 	input.Task = "different task"
@@ -297,7 +297,7 @@ func exerciseWorkGraphDelegations(t *testing.T, f *fixture) {
 	}
 	control.WorkTitle, control.Refs = "再跑双端测试", []string{child.WorkID, report}
 	result, err = f.service.controlSubagent(f.ctx, parent.id, "rerun", control)
-	if err != nil || result.(SubagentView).WorkID != "w_2" {
+	if err != nil || result.(SubagentView).WorkID != "w_2" || result.(SubagentView).WorkTitle != control.WorkTitle {
 		t.Fatalf("new control work: %v %v", result, err)
 	}
 	twice, err := f.service.controlSubagent(f.ctx, parent.id, "rerun", control)
@@ -355,10 +355,10 @@ func TestWorkGraphSchemaAndOptOut(t *testing.T) {
 	if err := json.Unmarshal(tool.Definition().Parameters, &schemaFields); err != nil {
 		t.Fatal(err)
 	}
-	if ops := schemaFields.Properties["op"].Enum; !slices.Equal(ops, []string{"add", "get", "find", "overview", "delete", "restore"}) {
+	if ops := schemaFields.Properties["op"].Enum; !slices.Equal(ops, []string{"add", "update", "overview", "get", "find", "delete", "restore"}) {
 		t.Fatalf("unexpected work operations %v", ops)
 	}
-	for _, name := range []string{"if_version", "reason", "archive_filter"} {
+	for _, name := range []string{"reason", "archive_filter"} {
 		if _, ok := schemaFields.Properties[name]; ok {
 			t.Fatalf("unusable field %s in work schema", name)
 		}
@@ -368,6 +368,9 @@ func TestWorkGraphSchemaAndOptOut(t *testing.T) {
 	}
 	for _, raw := range []string{
 		`{"op":"delete","ids":["w_1"]}`, `{"op":"restore","ids":["w_1"]}`,
+		`{"op":"overview","id":"w_1","depth":0}`, `{"op":"update","id":"w_1","note":"","if_version":1}`,
+		`{"op":"update","id":"w_1","add_refs":["u_1"]}`, `{"op":"update","id":"w_1","add_includes":["w_2"]}`,
+		`{"op":"add","title":"Topic","includes":["w_2"]}`,
 		`{"op":"find","query":"copy","trash":true}`, `{"op":"find","query":"copy","trash":false}`,
 	} {
 		if _, err := parseWorkArgs([]byte(raw)); err != nil {
@@ -376,8 +379,10 @@ func TestWorkGraphSchemaAndOptOut(t *testing.T) {
 	}
 	for _, raw := range []string{
 		`{"op":"delete"}`, `{"op":"delete","ids":[]}`, `{"op":"restore","ids":[]}`, `{"op":"add","title":"x","session_id":"x"}`,
+		`{"op":"update","id":"w_1","if_version":2}`, `{"op":"update","id":"w_1","remove_refs":["w_3"]}`,
+		`{"op":"update","id":"w_1","remove_includes":["w_3"]}`, `{"op":"update","id":"w_1","refs":["w_3"]}`,
 		`{"op":"update","id":"w_1","title":"rewritten"}`, `{"op":"get","id":"w_1","reason":""}`,
-		`{"op":"archive","ids":["w_1"]}`, `{"op":"purge","ids":["w_1"]}`, `{"op":"clear"}`,
+		`{"op":"archive","ids":["w_1"]}`, `{"op":"purge","ids":["w_1"]}`, `{"op":"clear"}`, `{"op":"empty_trash"}`,
 		`{"op":"get","id":"w_1","trash":true}`, `{"op":"find","query":"copy","archive_filter":"all"}`,
 		`{"op":"find","query":"copy","trash":"true"}`, `{"op":"delete","ids":["w_1"],"reason":"old"}`,
 		`{"op":"delete","ids":["w_1"],"if_version":1}`, `{"op":"add","title":"x","refs":null}`,
@@ -442,13 +447,20 @@ func TestWorkGraphConcurrentReportsDoNotMoveAcrossBranches(t *testing.T) {
 		return textReply("BETA_FINAL_REPORT")
 	})
 	root := subagentTestSeed(t, f)
-	a := subagentTestSpawn(t, f, root, "alpha", "ALPHA_INITIAL_TASK", false)
+	spawn := func(key, task string) SubagentView {
+		child, err := f.service.spawnSubagent(f.ctx, root, core.Invocation{SessionID: root.id, ExecutionID: key}, SpawnAgentInput{Task: task, WorkTitle: key})
+		if err != nil || child.WorkID == "" {
+			t.Fatalf("missing assignment: %+v %v", child, err)
+		}
+		return child
+	}
+	a := spawn("alpha", "ALPHA_INITIAL_TASK")
 	select {
 	case <-entered:
 	case <-f.ctx.Done():
 		t.Fatal(f.ctx.Err())
 	}
-	b := subagentTestSpawn(t, f, root, "beta", "BETA_TASK", false)
+	b := spawn("beta", "BETA_TASK")
 	bState := subagentTestFinished(t, f, b.SessionID)
 	subagentWorkerCheckpoint(t, f, b.SessionID, bState)
 	if _, err := f.service.controlSubagent(f.ctx, root.id, "alpha-again", AgentControlInput{AgentID: a.SessionID, Input: "ALPHA_SECOND_TASK", WorkTitle: "独立复核"}); err != nil {
@@ -643,7 +655,7 @@ func TestWorkGraphDelegationReceiptsKeepCallsInputsAndReportsTogether(t *testing
 			verified.Store(true)
 		}
 		if n == 1 {
-			return toolReply("first-child", "spawn_agent", map[string]any{"name": "同步测试员", "task": "Run the dual edit test."})
+			return toolReply("first-child", "spawn_agent", map[string]any{"name": "同步测试员", "task": "Run the dual edit test.", "work_title": "双端编辑测试"})
 		}
 		if strings.Contains(string(encode(req["messages"])), "REPEAT_DUAL_TEST") {
 			if args := followUp.Swap(nil); args != nil {
@@ -801,6 +813,7 @@ func TestWorkGraphAllRootsReachInitialAndRestoredModelRequests(t *testing.T) {
 func TestWorkGraphCreationUsesCommittedReceiptOnly(t *testing.T) {
 	for _, test := range []struct{ name, args, details, want string }{
 		{"work", `{"op":"add","title":"Decision"}`, `{"id":"w_27"}`, "w_27"},
+		{"work", `{"op":"update","id":"w_27","if_version":1,"title":"Changed"}`, `{"id":"w_27","version":2}`, ""},
 		{"work", `{"op":"get","id":"w_27"}`, `{"id":"w_27"}`, ""},
 		{"work", `{"op":"add","title":"Decision"}`, `{}`, ""},
 		{"spawn_agent", `{"task":"Check"}`, `{"session_id":"child","work_id":"w_28"}`, "w_28"},

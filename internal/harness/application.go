@@ -17,8 +17,36 @@ func (r *runtime) usesSearch() bool {
 func (r *runtime) usesSubagents() bool {
 	return r.service.options.Services.Subagents && !r.application.OmitSubagents
 }
-func (r *runtime) usesWorkGraph() bool {
+
+// Update the live gate separately from Core's immutable tool registry. A
+// session opening concurrently with SaveAgent may have read an older revision.
+// The caller holds Service.mu. No store reads are needed on commit callbacks.
+func (r *runtime) setWorkPolicy(bot *domain.Agent) {
+	if bot.Revision >= r.workPolicyRevision {
+		r.workPolicyRevision = bot.Revision
+		r.workDisabled.Store(bot.WorkGraphDisabled)
+	}
+}
+
+func (r *runtime) offersWorkGraph() bool {
 	return r != nil && r.service != nil && r.service.WorkGraph != nil && !r.application.OmitWorkGraph
+}
+
+func (r *runtime) usesWorkGraph() bool {
+	return r.offersWorkGraph() && !r.workDisabled.Load()
+}
+
+func (r *runtime) registersWorkGraph() bool {
+	return r.offersWorkGraph() && !r.registeredWithoutGraph
+}
+
+func (r *runtime) workRegistryChanged() bool {
+	return r.offersWorkGraph() && r.registeredWithoutGraph != r.workDisabled.Load()
+}
+
+func (s *Service) botWorkGraphEnabled(ctx context.Context, id string) bool {
+	var bot domain.Agent
+	return s.WorkGraph != nil && s.Store.Get(ctx, "agents", id, &bot) == nil && !bot.Deletion && !bot.WorkGraphDisabled
 }
 
 // WorkGraphAvailable checks the command's existing session policy. A custom
@@ -29,7 +57,9 @@ func (s *Service) WorkGraphAvailable(sessionID string) bool {
 	}
 	r := s.acquireCachedRuntime(sessionID)
 	if r == nil {
-		return s.options.ConfigureSession == nil
+		var session domain.Session
+		return s.options.ConfigureSession == nil && s.Store.Get(s.ctx, "sessions", sessionID, &session) == nil &&
+			session.Deletion == nil && s.botWorkGraphEnabled(s.ctx, session.AgentID)
 	}
 	defer r.releaseRuntime()
 	select {

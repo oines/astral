@@ -17,6 +17,10 @@ import (
 // are complete: expanding them requires no second network request. Provider
 // protocol data and image bytes remain outside the transcript response.
 func timelineProjection(entry core.Entry) (core.Entry, string) {
+	return projectTimelineEntry(entry, false)
+}
+
+func projectTimelineEntry(entry core.Entry, isAnchor bool) (core.Entry, string) {
 	entry.Created = nil
 	entry.Configuration = nil
 	entry.Input = nil
@@ -44,7 +48,11 @@ func timelineProjection(entry core.Entry) (core.Entry, string) {
 			_ = json.Unmarshal(metadata["event_id"], &eventID)
 			directIM = eventID != "" && entry.InputID == eventID+":trigger"
 		}
-		if !external && !directIM && (entry.Kind != core.EntryMessage || message.ContextKind != "" || source == "im.trigger" || source == "im.wakeup" || source == "external.trigger") {
+		// A child receives its assignment as a user message. Only the exact
+		// origin may show it, using the same display_text filtering as chat.
+		assignment := isAnchor && entry.Kind == core.EntryMessage && message.Role == core.RoleUser && message.ContextKind == "astral.subagent_instruction"
+		ordinary := entry.Kind == core.EntryMessage && message.ContextKind == "" && source != "im.trigger" && source != "im.wakeup" && source != "external.trigger"
+		if !ordinary && !external && !directIM && !assignment {
 			entry.Message = nil
 		} else {
 			message.Content = timelineContent(message.Content)
@@ -381,7 +389,7 @@ func timelineWindow(ctx context.Context, store core.Store, id, anchor, reference
 	}
 	seen := map[string]bool{}
 	add := func(e core.Entry) {
-		entry, key := timelineProjection(e)
+		entry, key := projectTimelineEntry(e, e.ID == anchor)
 		if e.ID == anchor && e.Kind == core.EntryContext && e.Message != nil && (e.Message.ContextKind == "astral.subagent" || e.Message.ContextKind == "astral.subagent_instruction") {
 			message := *e.Message
 			message.Metadata = nil

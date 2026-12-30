@@ -49,17 +49,24 @@ func New(store *persistence.Store, history core.Store) *Service {
 }
 
 type Args struct {
-	Op        string    `json:"op"`
-	ID        string    `json:"id,omitempty"`
-	IDs       []string  `json:"ids,omitempty"`
-	Title     *string   `json:"title,omitempty"`
-	Note      *string   `json:"note,omitempty"`
-	Refs      *[]string `json:"refs,omitempty"`
-	Query     string    `json:"query,omitempty"`
-	Direction string    `json:"direction,omitempty"`
-	Trash     bool      `json:"trash,omitempty"`
-	Limit     int       `json:"limit,omitempty"`
-	Cursor    string    `json:"cursor,omitempty"`
+	Op             string    `json:"op"`
+	ID             string    `json:"id,omitempty"`
+	IDs            []string  `json:"ids,omitempty"`
+	Title          *string   `json:"title,omitempty"`
+	Note           *string   `json:"note,omitempty"`
+	Refs           *[]string `json:"refs,omitempty"`
+	Includes       []string  `json:"includes,omitempty"`
+	AddRefs        []string  `json:"add_refs,omitempty"`
+	RemoveRefs     []string  `json:"remove_refs,omitempty"`
+	AddIncludes    []string  `json:"add_includes,omitempty"`
+	RemoveIncludes []string  `json:"remove_includes,omitempty"`
+	IfVersion      int64     `json:"if_version,omitempty"`
+	Depth          *int      `json:"depth,omitempty"`
+	Query          string    `json:"query,omitempty"`
+	Direction      string    `json:"direction,omitempty"`
+	Trash          bool      `json:"trash,omitempty"`
+	Limit          int       `json:"limit,omitempty"`
+	Cursor         string    `json:"cursor,omitempty"`
 }
 
 type Projection struct {

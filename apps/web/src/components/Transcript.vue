@@ -82,6 +82,7 @@ async function reveal(origin: WorkOrigin) {
   return true
 }
 defineExpose({ reveal })
+const showWork = computed(() => app.workGraphEnabled && !props.historyWindow && props.state.view?.agent_id === app.activeAgentID)
 function groupWork(group: TranscriptGroup) {
   const ids = group.entries.flatMap(entryWorkIDs)
   for (const block of group.blocks) {
@@ -93,7 +94,7 @@ function groupWork(group: TranscriptGroup) {
 }
 function openWork(group: TranscriptGroup) {
   const bot = props.state.view?.agent_id
-  if (!bot || bot !== app.activeAgentID) return
+  if (!bot || !showWork.value) return
   const entry = group.entries[0]
   if (group.role === 'user' && entry) {
     surface.graph(bot, groupWork(group), { session_id: props.sessionID, entry_id: entry.id })
@@ -101,22 +102,14 @@ function openWork(group: TranscriptGroup) {
 }
 function openBlock(block: TranscriptGroup['blocks'][number]) {
   const bot = props.state.view?.agent_id
-  if (!bot || bot !== app.activeAgentID) return
-  if (block.kind === 'subagent-status') {
-    surface.graph(bot, [], { child_session_id: block.activity.child_session_id })
-    return
-  }
+  if (!bot || !showWork.value) return
   const ids = blockWork(block)
-  if (block.kind === 'process' && ids.length === 1) {
-    const execution = block.items.find(item => item.kind === 'tool' && entryWorkIDs(item.entry).length)
-    if (execution?.kind === 'tool') {
-      surface.graph(bot, ids, { session_id: props.sessionID, execution_id: execution.key })
-      return
-    }
-  }
-  surface.graph(bot, ids)
+  // A correction has a new execution, while the work keeps its original
+  // creation anchor. Resolve the stable IDs returned by the host.
+  if (ids.length) surface.graph(bot, ids)
 }
 function blockWork(block: TranscriptGroup['blocks'][number]) {
+  if (block.kind === 'subagent-status') return block.workID ? [block.workID] : []
   if (block.kind !== 'process') return []
   return [...new Set(block.items.flatMap(item => item.kind === 'tool' ? entryWorkIDs(item.entry) : []))]
 }
@@ -237,7 +230,7 @@ function externalTime(entry: Entry) { return formatTimestamp.value(externalMessa
         <section
           v-for="(group, groupIndex) in groups"
           :key="group.key"
-          v-memo="[group, groupIndex === groups.length - 1, locale, app.displayTimezone, day, state, sessionID, readonly, app.data?.work_graph, disclosure?.group === group.key ? disclosure : null]"
+          v-memo="[group, groupIndex === groups.length - 1, locale, app.displayTimezone, day, state, sessionID, readonly, showWork, disclosure?.group === group.key ? disclosure : null]"
           class="transcript-turn"
           :class="`turn-${group.role}`"
         >
@@ -282,7 +275,7 @@ function externalTime(entry: Entry) { return formatTimestamp.value(externalMessa
                 @open="scroll.pause"
               />
               <Button
-                v-if="app.data?.work_graph && !historyWindow && (block.kind === 'subagent-status' || blockWork(block).length)"
+                v-if="showWork && blockWork(block).length"
                 class="work-locate"
                 variant="ghost"
                 size="icon"
@@ -400,7 +393,7 @@ function externalTime(entry: Entry) { return formatTimestamp.value(externalMessa
             @fork="fork(group)"
           >
             <Button
-              v-if="app.data?.work_graph && !historyWindow && groupWork(group).length"
+              v-if="showWork && groupWork(group).length"
               variant="ghost"
               size="icon"
               :title="t('work.locate')"

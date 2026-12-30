@@ -1,13 +1,13 @@
 #app { height: 100dvh; }
 /* Native controls share a compact titlebar above the inset content. */
 :root[data-desktop] :is(button, a, input, textarea, select, [role='combobox']) { -webkit-app-region: no-drag; }
-:root[data-desktop] .chat-layout { padding-top: var(--desktop-titlebar-height); }
+:root[data-desktop] .chat-layout:not(.work-graph-full) { padding-top: var(--desktop-titlebar-height); }
 :root[data-desktop] .sidebar { padding-top: 0; }
 :root[data-desktop] .sidebar-heading { padding: 0; user-select: none; }
 :root[data-desktop] :is(.sidebar-toggle, .workspace-reopen, .workspace-launch-tools) { top: calc((var(--desktop-titlebar-height) - var(--control-icon-size)) / 2); -webkit-app-region: no-drag; }
 :root[data-desktop='mac'] .sidebar-toggle { left: 92px; }
 /* Keep the native drag rectangle clear of the sidebar button's full hit area. */
-:root[data-desktop] .chat-layout::before { content: ''; position: absolute; top: 0; left: 136px; right: 0; height: var(--desktop-titlebar-height); -webkit-app-region: drag; user-select: none; }
+:root[data-desktop] .chat-layout:not(.work-graph-full)::before { content: ''; position: absolute; top: 0; left: 136px; right: 0; height: var(--desktop-titlebar-height); -webkit-app-region: drag; user-select: none; }
 :root[data-desktop='mac'] .settings-nav { padding-top: calc(var(--desktop-titlebar-height) + 4px); }
 :root[data-desktop] :is(.settings-layout, .login-screen, .onboarding-layout)::before { content: ''; position: fixed; inset: 0 0 auto; height: var(--desktop-titlebar-height); z-index: 4; -webkit-app-region: drag; user-select: none; }
 :root[data-desktop] .surface-heading { -webkit-app-region: drag; user-select: none; }
@@ -16,7 +16,7 @@
 :root:is([data-desktop='win'], [data-desktop='linux']) :is(summary, [role='button'], [tabindex]) { -webkit-app-region: no-drag; }
 :root:is([data-desktop='win'], [data-desktop='linux']) .sidebar-toggle { left: calc(var(--desktop-titlebar-x) + 20px); }
 :root:is([data-desktop='win'], [data-desktop='linux']) :is(.workspace-reopen, .workspace-launch-tools) { right: calc(100vw - var(--desktop-titlebar-x) - var(--desktop-titlebar-width) + 20px); }
-:root:is([data-desktop='win'], [data-desktop='linux']) .chat-layout::before { left: calc(var(--desktop-titlebar-x) + 64px); right: auto; width: max(0px, calc(var(--desktop-titlebar-width) - 64px)); }
+:root:is([data-desktop='win'], [data-desktop='linux']) .chat-layout:not(.work-graph-full)::before { left: calc(var(--desktop-titlebar-x) + 64px); right: auto; width: max(0px, calc(var(--desktop-titlebar-width) - 64px)); }
 :root:is([data-desktop='win'], [data-desktop='linux']) :is(.settings-layout, .onboarding-layout) { padding-top: var(--desktop-titlebar-height); }
 :root:is([data-desktop='win'], [data-desktop='linux']) :is(.settings-nav, .onboarding-content) { padding-top: 4px; }
 :root:is([data-desktop='win'], [data-desktop='linux']) .login-screen { padding-top: calc(var(--desktop-titlebar-height) + 24px); }
@@ -461,7 +461,7 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .surface-heading h2 { font-size: 14px; overflow-wrap: anywhere; }
 .surface-heading h2:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: 4px; border-radius: 3px; }
 .surface-body { padding: 14px 20px 24px; overflow: auto; min-height: 0; flex: 1; gap: 20px; }
-.subagent-surface-body { min-height: 0; flex: 1; display: flex; flex-direction: column; }
+.subagent-surface-body { position: relative; min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .subagent-surface-error { padding: 12px 20px; display: flex; align-items: flex-start; gap: 12px; }
 .subagent-surface-error > p { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .subagent-surface-loading { display: grid; place-items: center; flex: 1; min-height: 160px; }
@@ -963,11 +963,25 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .work-compose-target { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; text-align: left; font-size: 12px; margin: 2px 4px; flex-shrink: 0; }
 .attachment-chip.work-chip .attachment-preview-file > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chat-layout.work-graph-full { padding: 0; background: var(--bg); }
+/* In fullscreen the graph or trash toolbar is the native drag strip. */
+:root[data-desktop] .work-graph-full :is(.work-bar, .trash-bar) {
+  margin-left: var(--desktop-titlebar-x, 92px);
+  width: var(--desktop-titlebar-width, auto);
+  height: var(--desktop-titlebar-height);
+  min-height: var(--desktop-titlebar-height);
+  padding: 0 20px;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+:root[data-desktop='mac'] .work-graph-full :is(.work-bar, .trash-bar) { padding-left: 0; }
+:root[data-desktop] .work-graph-full :is(.work-count, .trash-count) { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .work-graph-full > :not(.chat-workspace), .work-graph-full .surface-resize,
-.work-graph-full .workspace-heading, .work-graph-full .workspace-directory,
+.work-graph-full .surface-workspace .workspace-heading, .work-graph-full .surface-workspace .workspace-directory,
 .work-graph-full .chat-main > .transcript-viewport, .work-graph-full .welcome > :not(.composer-area) { display: none; }
 .work-graph-full .chat-workspace { flex-direction: column-reverse; background: radial-gradient(var(--panel-line) .65px, transparent .85px) 0 0 / 24px 24px; }
 .work-graph-full .chat-main { flex: 0 0 auto; width: min(808px, calc(100% - 24px)); margin: 10px auto 16px; background: var(--bg); border-radius: var(--radius-panel); box-shadow: var(--composer-shadow); }
+.work-graph-full .chat-workspace:has(.work-trash) { background: var(--bg); }
+.work-graph-full .chat-workspace:has(.work-trash) .chat-main { display: none; }
 .work-graph-full .welcome { padding: 0; }
 .work-graph-full .composer-area { max-height: 50dvh; overflow: auto; padding-bottom: 12px; }
 .work-graph-full .context-surface { flex: 1; min-height: 0; position: relative; width: 100% !important; margin: 0; box-shadow: none; border-radius: 0; }

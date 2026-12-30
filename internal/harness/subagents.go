@@ -21,6 +21,7 @@ import (
 const identityKind = "astral.identity"
 const subagentUpdateKind = "astral.subagent"
 const maxSubagentDepth = 1
+const delegationWorkVersion = "astral-4"
 
 type subagentSettings struct {
 	domain.Meta
@@ -60,6 +61,7 @@ type AgentControlInput struct {
 	Reasoning *core.ReasoningOptions `json:"reasoning,omitempty"`
 }
 type SubagentView struct {
+	WorkTitle       string              `json:"work_title,omitempty"`
 	WorkID          string              `json:"work_id,omitempty"`
 	SessionID       string              `json:"session_id"`
 	ParentSessionID string              `json:"parent_session_id"`
@@ -70,26 +72,42 @@ type SubagentView struct {
 	Error           string              `json:"error,omitempty"`
 }
 
-func delegationSchemas(properties map[string]any, spawn bool) (json.RawMessage, json.RawMessage) {
+// Build both schemas once. Graph-disabled sessions retain their original
+// parameter set and descriptions.
+func delegationSchemas(properties map[string]map[string]any, graphDescriptions map[string]string, spawn bool) (json.RawMessage, json.RawMessage) {
 	params := map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
 	if spawn {
 		params["required"] = []string{"task"}
 	}
 	plain := encode(params)
-	properties["work_title"] = map[string]any{"type": "string", "minLength": 1, "description": "A short title for this assignment in the user's language."}
-	properties["refs"] = workRefsSchema
+	// Match spawn_agent: an empty model string keeps the current selection.
+	delete(properties["model"], "minLength")
+	for name, field := range properties {
+		field["description"] = graphDescriptions[name]
+	}
+	properties["work_title"] = workStringSchema(graphDescriptions["work_title"])
+	properties["refs"] = workIDsSchema(graphDescriptions["refs"])
 	return plain, encode(params)
 }
 
 type spawnAgentTool struct{ runtime *runtime }
 
-var spawnAgentToolParams, spawnAgentToolWorkParams = delegationSchemas(map[string]any{
-	"name":            map[string]any{"type": "string", "maxLength": 100, "description": "Always give a short, stable role name in the user's language."},
-	"task":            map[string]any{"type": "string", "minLength": 1, "description": "Give the task, constraints and expected result. Include any new instructions from this turn."},
-	"inherit_context": map[string]any{"type": "boolean", "description": "Defaults to false. Set true to copy history up to the message before this tool batch. The assistant message issuing these calls and all results from this batch are excluded."},
-	"model":           map[string]any{"type": "string", "description": "Omit model and reasoning to inherit the parent's active model and reasoning. To override, use a profile id from GET /v1/models. current_model.id identifies the upstream model."},
+var spawnAgentToolParams, spawnAgentToolWorkParams = delegationSchemas(map[string]map[string]any{
+	"name":            {"type": "string", "maxLength": 100, "description": "Always give a short, stable role name in the user's language."},
+	"task":            {"type": "string", "minLength": 1, "description": "Give the task, constraints and expected result. Include any new instructions from this turn."},
+	"inherit_context": {"type": "boolean", "description": "Defaults to false. Set true to copy history up to the message before this tool batch. The assistant message issuing these calls and all results from this batch are excluded."},
+	"model":           {"type": "string", "description": "Omit model and reasoning to inherit the parent's active model and reasoning. To override, use a profile id from GET /v1/models. current_model.id identifies the upstream model."},
 	"reasoning":       subagentReasoningSchema(),
-	"computer_id":     map[string]any{"type": "string", "description": "Defaults to the current Computer and working directory. A different Computer starts in its own default directory."},
+	"computer_id":     {"type": "string", "description": "Defaults to the current Computer and working directory. A different Computer starts in its own default directory."},
+}, map[string]string{
+	"name":            "A short, stable role name in the user's language.",
+	"task":            "Give the goal, essential context, constraints and expected result. Include applicable user instructions. Leave room for independent judgment.",
+	"work_title":      "Optional. Give a direction worth resuming a short, natural title in the user's language. Name its purpose. Omit for routine execution and one-off checks.",
+	"refs":            "Only with work_title. Cite confirmed work or evidence IDs that motivated this direction.",
+	"inherit_context": "Default false. Set true to copy parent history up to the message before this tool batch. The batch and its results are excluded.",
+	"model":           "Omit model and reasoning to inherit the parent's active settings. To override, use a profile ID from GET /v1/models. current_model.id identifies the underlying model.",
+	"reasoning":       "Requires model. Use reasoning_controls from GET /v1/models. Omit for profile defaults or pass {} for API defaults.",
+	"computer_id":     "Defaults to the current Computer and working directory. Another Computer starts in its default directory.",
 }, true)
 
 func (t spawnAgentTool) Definition() core.ToolDefinition {
@@ -98,14 +116,12 @@ func (t spawnAgentTool) Definition() core.ToolDefinition {
 		Description: "Start a persistent subagent asynchronously. A queued result confirms creation. Use the returned session_id as agent_control.agent_id for follow-ups.",
 		Parameters:  spawnAgentToolParams,
 	}
-	if t.runtime.usesWorkGraph() {
-		definition.Version = "astral-3"
+	if t.runtime.registersWorkGraph() {
+		definition.Version = delegationWorkVersion
 		definition.Parameters = spawnAgentToolWorkParams
-		definition.Description += `
+		definition.Description = `Start a persistent subagent asynchronously. Queued confirms creation. Use session_id for follow-ups via agent_control.
 
-Each delegation creates a work node and returns work_id.
-
-For parallel assignments serving a shared goal, obtain the goal's work ID first and pass it in each assignment's refs.`
+By default, delegation creates no graph entry. Providing work_title creates one and returns work_id.`
 	}
 	definition.Parameters = slices.Clone(definition.Parameters)
 	return definition
@@ -124,12 +140,20 @@ func (t spawnAgentTool) Execute(ctx context.Context, inv core.Invocation, _ func
 
 type agentControlTool struct{ runtime *runtime }
 
-var agentControlToolParams, agentControlToolWorkParams = delegationSchemas(map[string]any{
-	"agent_id":  map[string]any{"type": "string", "description": "Use the child's session_id from spawn_agent or its report."},
-	"input":     map[string]any{"type": "string", "minLength": 1, "description": "Send a new instruction. It steers an active run or resumes an idle session."},
-	"model":     map[string]any{"type": "string", "minLength": 1, "description": "Omit to keep this child's selection. A profile id from GET /v1/models changes only this child, before any new input. Changing it alone starts no work. Requests already in flight keep their original model."},
+var agentControlToolParams, agentControlToolWorkParams = delegationSchemas(map[string]map[string]any{
+	"agent_id":  {"type": "string", "description": "Use the child's session_id from spawn_agent or its report."},
+	"input":     {"type": "string", "minLength": 1, "description": "Send a new instruction. It steers an active run or resumes an idle session."},
+	"model":     {"type": "string", "minLength": 1, "description": "Omit to keep this child's selection. A profile id from GET /v1/models changes only this child, before any new input. Changing it alone starts no work. Requests already in flight keep their original model."},
 	"reasoning": subagentReasoningSchema(),
-	"signal":    map[string]any{"type": "string", "enum": []string{"stop", "delete"}, "description": "stop interrupts the current run and preserves history. delete permanently removes the child and its descendants. Use either signal with agent_id alone."},
+	"signal":    {"type": "string", "enum": []string{"stop", "delete"}, "description": "stop interrupts the current run and preserves history. delete permanently removes the child and its descendants. Use either signal with agent_id alone."},
+}, map[string]string{
+	"agent_id":   "The child's session_id from spawn_agent or its report.",
+	"input":      "Steer an active run or resume an idle session.",
+	"work_title": "With input, creates a new work item and returns work_id. Give it a short, natural title in the user's language. Omit for follow-ups and routine steps.",
+	"refs":       "Only with work_title. Cite the work or evidence that prompted the new assignment.",
+	"model":      "Omit to keep the child's settings. A profile ID from GET /v1/models changes this child before new input. Existing requests keep their model. A change alone starts no work.",
+	"reasoning":  "Requires model. Use reasoning_controls from GET /v1/models. Omit for profile defaults or pass {} for API defaults.",
+	"signal":     "Use with agent_id alone. stop interrupts the run and preserves history. delete permanently removes the child session and its descendants.",
 }, false)
 
 func (t agentControlTool) Definition() core.ToolDefinition {
@@ -138,12 +162,12 @@ func (t agentControlTool) Definition() core.ToolDefinition {
 		Description: "To continue work, pass agent_id and input. Pass agent_id alone to inspect one direct child, or {} to list them. The returned selection is the saved configuration and may differ from the active fallback model.",
 		Parameters:  agentControlToolParams,
 	}
-	if t.runtime.usesWorkGraph() {
-		definition.Version = "astral-3"
+	if t.runtime.registersWorkGraph() {
+		definition.Version = delegationWorkVersion
 		definition.Parameters = agentControlToolWorkParams
-		definition.Description += `
+		definition.Description = `Inspect or control a direct child. Use {} to list children or agent_id alone to inspect one. The saved selection may differ from the active fallback model.
 
-Provide work_title and refs for a distinct new assignment. Omit them when continuing the current assignment.`
+For follow-ups, send agent_id and input. Only add work_title to start a distinct assignment worth keeping in the graph.`
 	}
 	definition.Parameters = slices.Clone(definition.Parameters)
 	return definition
@@ -163,7 +187,7 @@ func (t agentControlTool) Execute(ctx context.Context, inv core.Invocation, _ fu
 		return core.ToolExecution{}, notExecuted("invalid_subagent", err)
 	}
 	if !t.runtime.usesWorkGraph() && (input.WorkTitle != "" || input.Refs != nil) {
-		return core.ToolExecution{}, notExecuted("invalid_subagent", domain.Invalid("work graph is unavailable"))
+		return core.ToolExecution{}, notExecuted("invalid_subagent", domain.Invalid("Use only arguments listed in the current tool definition."))
 	}
 	result, err := t.runtime.service.controlSubagent(ctx, t.runtime.id, inv.ExecutionID, input)
 	if err != nil {
@@ -237,7 +261,7 @@ func (s *Service) spawnSubagent(ctx context.Context, parent *runtime, inv core.I
 		return SubagentView{}, domain.Invalid("reasoning requires an explicit model")
 	}
 	if !parent.usesWorkGraph() && (input.WorkTitle != "" || input.Refs != nil) {
-		return SubagentView{}, domain.Invalid("work graph is unavailable")
+		return SubagentView{}, domain.Invalid("Use only arguments listed in the current tool definition.")
 	}
 	if input.WorkTitle != "" && strings.TrimSpace(input.WorkTitle) == "" {
 		return SubagentView{}, domain.Invalid("a work title must contain text")
@@ -281,10 +305,18 @@ func (s *Service) spawnSubagent(ctx context.Context, parent *runtime, inv core.I
 				return SubagentView{}, domain.Conflict("delegation ID was already used for different content")
 			}
 			view.WorkID = original.WorkID
+			if original.WorkID != "" {
+				view.WorkTitle = input.WorkTitle
+			}
 		}
 		return view, err
 	} else if !domain.IsMissing(err) {
 		return SubagentView{}, err
+	}
+	// A previously committed v3 call may have refs and no work_title.
+	// Honor its original receipt above, but reject new ambiguous calls.
+	if input.WorkTitle == "" && input.Refs != nil {
+		return SubagentView{}, domain.Invalid("omit refs for routine work or supply work_title to record a direction")
 	}
 	depth := 0
 	for ancestor := source; ; {
@@ -392,6 +424,8 @@ func (s *Service) spawnSubagent(ctx context.Context, parent *runtime, inv core.I
 		return SubagentView{}, domain.Conflict("no committed parent history is available to fork")
 	}
 	if parent.usesWorkGraph() {
+		// Text reports remain independently citable even when the assignment
+		// needs no work item. Establish the parent source cursor before launch.
 		if err := parent.prepareWorkSources(ctx, input.Refs...); err != nil {
 			return SubagentView{}, err
 		}
@@ -412,12 +446,8 @@ func (s *Service) spawnSubagent(ctx context.Context, parent *runtime, inv core.I
 		if err := tx.Save(ctx, "sessions", &record.Meta, &record); err != nil {
 			return err
 		}
-		if parent.usesWorkGraph() {
-			workTitle := input.WorkTitle
-			if workTitle == "" {
-				workTitle = title
-			}
-			workID, err := s.WorkGraph.Delegate(ctx, tx, source.AgentID, parent.id, inv.ExecutionID, id, "subagent_initial_"+id, workTitle, input.Refs)
+		if input.WorkTitle != "" {
+			workID, err := s.WorkGraph.Delegate(ctx, tx, source.AgentID, parent.id, inv.ExecutionID, id, "subagent_initial_"+id, input.WorkTitle, input.Refs)
 			if err != nil {
 				return err
 			}
@@ -432,13 +462,13 @@ func (s *Service) spawnSubagent(ctx context.Context, parent *runtime, inv core.I
 	// are reconciled asynchronously, including after a crash before this signal.
 	s.notify(id)
 	s.wakeSubagents(id)
-	return SubagentView{SessionID: id, ParentSessionID: source.ID, Title: title, Name: title, Selection: configuration.Selection, Status: "queued", WorkID: settings.WorkID}, nil
+	return SubagentView{SessionID: id, ParentSessionID: source.ID, Title: title, Name: title, Selection: configuration.Selection, Status: "queued", WorkID: settings.WorkID, WorkTitle: input.WorkTitle}, nil
 }
 
 func (s *Service) controlSubagent(ctx context.Context, parent, execution string, input AgentControlInput) (any, error) {
 	if input.WorkTitle != "" || input.Refs != nil {
 		if s.WorkGraph == nil || input.AgentID == "" || strings.TrimSpace(input.Input) == "" || strings.TrimSpace(input.WorkTitle) == "" {
-			return nil, domain.Invalid("a new work assignment requires an enabled work graph, agent_id, input and work_title")
+			return nil, domain.Invalid("omit refs for a follow-up or provide agent_id, input and work_title for a new work item")
 		}
 	}
 	if input.Model == "" && input.Reasoning != nil {
@@ -554,7 +584,7 @@ func (s *Service) controlSubagent(ctx context.Context, parent, execution string,
 			if err = s.Store.Get(ctx, "subagent_settings", record.ID, &settings); err != nil {
 				return nil, err
 			}
-			return SubagentView{SessionID: record.ID, ParentSessionID: parent, Title: record.Title, Name: record.Title, Selection: settings.Configuration.Selection, Status: status, WorkID: workID}, nil
+			return SubagentView{SessionID: record.ID, ParentSessionID: parent, Title: record.Title, Name: record.Title, Selection: settings.Configuration.Selection, Status: status, WorkID: workID, WorkTitle: input.WorkTitle}, nil
 		}
 	case "stop":
 		if err = s.Stop(ctx, record.ID); err != nil {
@@ -571,17 +601,17 @@ func (s *Service) controlSubagent(ctx context.Context, parent, execution string,
 	return s.subagentView(ctx, record)
 }
 
-// Only refresh a role's identity when its own instructions change.
-func identityRevision(parentID string) int {
-	if parentID != "" {
-		return 4
-	}
-	return 3
-}
+const rootCommunication = `Before substantial work, briefly explain your approach.
+
+Keep the user informed as you work. Share meaningful discoveries, decisions, blockers and changes of direction, roughly every 2–3 tool steps when useful.
+
+Explain why they matter and what you plan to do next. If work remains, share your progress alongside your next tool call. Text alone may end your run.`
 
 const rootCoordinationInstructions = `Stay responsive to the user. Proactively delegate long, independent or parallel work at any stage. Give each subagent an actionable task. Use inherit_context to hand over work in progress.
 
 Continue your own useful work. When none remains, end your run and let completion notifications bring you back. Never poll, sleep or ask subagents to wait just to keep a run alive. Reuse subagents through agent_control.`
+
+const reportFindings = "Explain what you found, why it matters, and what remains uncertain. Include supporting evidence"
 
 const subagentCoordinationInstructions = `Work only for your direct parent. Your output goes to them automatically. Report in text. You do not need to produce Intelligent UI. Do not contact the user, call send_message or delegate further.
 
@@ -589,7 +619,52 @@ Before substantial work, briefly state your approach. Report meaningful findings
 
 Continue without awaiting acknowledgment. You may wait for your own operations and run bounded checks. Never poll or sleep just to stay active.
 
-When finished, report results, evidence and unresolved issues. If blocked, state what you completed, what prevents progress and what you need. Then end your run without further calls. Your parent can resume this session.`
+` + reportFindings + `.
+
+If blocked, state what you completed, what prevents progress and what you need. Then end your run without further calls. Your parent can resume this session.`
+
+const ownOutcome = "Stay responsive to the user. Own the outcome."
+const integrateFindings = "Consider what the findings reveal together. Verify the result. Keep decisions that change future work and cite what shaped them."
+const soloWorkInstructions = ownOutcome + personaSeparator + integrateFindings
+
+const rootWorkInstructions = ownOutcome + personaSeparator + `Delegate long, independent or parallel work proactively. Ask for help framing a problem as well as solving it.
+
+Use work_title only for directions worth resuming. For related branches, reuse or establish a shared goal and cite it in refs. In spawn_agent and agent_control, pair refs with work_title. If the connection becomes clear later, group the work then.` + personaSeparator + integrateFindings + personaSeparator + `Reuse subagents through agent_control. Keep working while you can. When only pending reports can help, end your run and let completion notifications bring you back. Never poll, sleep or ask others to wait just to stay active.`
+
+const childWorkInstructions = `Work for your direct parent. Report in text. Your output reaches them automatically. Do not contact the user, call send_message or delegate further.
+
+An assignment with a work_id is already recorded. Cite it in refs for lasting findings.
+
+Without a work_id, report discoveries to your parent and let them decide what to keep.
+
+Flag evidence that challenges the approach. Briefly state your plan before substantial work. Share useful progress roughly every 2–3 tool calls. If work remains, report alongside your next call. Text alone may end your run.
+
+Continue without awaiting acknowledgment. Wait only for your own operations or bounded checks.
+
+` + reportFindings + ` and cite relevant work when helpful.
+
+If blocked, say what remains and what you need. Then end your run.`
+
+// Each distinct role prompt gets a new revision so existing sessions pick
+// it up once, including when a Host changes the available capabilities.
+func (r *runtime) coordination(parentID string) (int, string) {
+	if parentID != "" {
+		if r.usesWorkGraph() {
+			return 15, childWorkInstructions
+		}
+		return 14, subagentCoordinationInstructions
+	}
+	if r.usesSubagents() {
+		if r.usesWorkGraph() {
+			return 13, rootWorkInstructions + personaSeparator + rootCommunication
+		}
+		return 12, rootCoordinationInstructions + personaSeparator + rootCommunication
+	}
+	if r.usesWorkGraph() {
+		return 11, soloWorkInstructions + personaSeparator + rootCommunication
+	}
+	return 10, rootCommunication
+}
 
 type identityMetadata struct {
 	SessionID    string `json:"session_id"`
@@ -603,7 +678,7 @@ func (r *runtime) identityContext(ctx context.Context, boundary core.ContextBoun
 	if err := r.service.Store.Get(ctx, "sessions", r.id, &record); err != nil {
 		return nil, err
 	}
-	revision := identityRevision(record.SubagentParentID)
+	revision, instructions := r.coordination(record.SubagentParentID)
 	for i := len(boundary.Context.Request.Messages) - 1; i >= 0; i-- {
 		message := boundary.Context.Request.Messages[i]
 		if message.ContextKind != identityKind {
@@ -620,12 +695,12 @@ func (r *runtime) identityContext(ctx context.Context, boundary core.ContextBoun
 	metadata := identityMetadata{SessionID: r.id, ParentID: record.SubagentParentID, CompactionID: boundary.CompactionID, Revision: revision}
 	text := sessionIdentityHeading + " " + r.id
 	if record.SubagentParentID != "" {
-		text += "\nRole: subagent\nName: " + string(encode(record.Title)) + "\nParent session: " + record.SubagentParentID + "\n\n" + subagentCoordinationInstructions
+		text += "\nRole: subagent\nName: " + string(encode(record.Title)) + "\nParent session: " + record.SubagentParentID
 	} else {
 		text += "\nRole: root"
-		if r.usesSubagents() {
-			text += "\n\n" + rootCoordinationInstructions
-		}
+	}
+	if instructions != "" {
+		text += "\n\n" + instructions
 	}
 	return []core.Message{{Role: core.RoleUser, ContextKind: identityKind, Metadata: encode(metadata), Content: core.Text(text)}}, nil
 }
@@ -941,7 +1016,7 @@ func (s *Service) deliverSubagentHistoryLocked(ctx context.Context, record domai
 				continue
 			}
 			fact := entry.Entry
-			if s.WorkGraph != nil {
+			if fact.Message != nil && fact.Message.ContextKind == "astral.subagent_instruction" && s.WorkGraphAvailable(record.ID) {
 				checkpoint.observeAssignment(fact)
 			}
 			terminal := fact.Run != nil && (fact.Run.Status == "completed" || fact.Run.Status == "failed")
@@ -1039,12 +1114,10 @@ func (r *runtime) subagentInstruction(text, parent, workID string) core.Message 
 	if parent != "" {
 		meta["parent_session_id"] = parent
 	}
-	if workID != "" {
+	if workID != "" && r.usesWorkGraph() {
 		meta["work_id"] = workID
-		if r.usesWorkGraph() {
-			meta["display_text"] = text
-			message.Content[0].Text = fmt.Sprintf("<assignment work_id=\"%s\">\n%s\n</assignment>", messages.Escape(workID), escapeAssignmentText.Replace(text))
-		}
+		meta["display_text"] = text
+		message.Content[0].Text = fmt.Sprintf("<assignment work_id=\"%s\">\n%s\n</assignment>", messages.Escape(workID), escapeAssignmentText.Replace(text))
 	}
 	message.Metadata = encode(meta)
 	return message

@@ -51,7 +51,7 @@ function reconcileBlocks(group: TranscriptGroup, previous: TranscriptGroup | und
   return group.blocks.map(block => {
     if (block.kind === 'subagent-status') {
       const old = statusesByKey.get(block.key)
-      return old?.activity === block.activity ? old : block
+      return old?.activity === block.activity && old.workID === block.workID ? old : block
     }
     if (block.kind === 'text') {
       const old = textByKey.get(block.key)

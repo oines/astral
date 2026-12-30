@@ -78,6 +78,21 @@ export const useAppStore = defineStore('app', () => {
   const dark = computed(() => theme.value === 'dark' || (theme.value === 'system' && prefersDark.value))
   const agents = computed(() => data.value?.agents ?? [])
   const activeAgentID = ref(localStorage.getItem(storageKeyFor('astral:agent')) || '')
+  const graphBots = computed(() => new Set(data.value?.work_graph
+    ? agents.value.filter(bot => !bot.work_graph_disabled).map(bot => bot.id) : []))
+  const workGraphEnabled = computed(() => graphBots.value.has(activeAgentID.value))
+  watch(graphBots, (enabled, previous) => {
+    for (const bot of previous) {
+      if (enabled.has(bot)) continue
+      surface.forgetGraph(bot)
+      // A failed send keeps its original receipt for reconciliation. Only
+      // remove the graph references from the editable draft.
+      for (const key of [`new:${bot}`, ...sessionCatalog.agent(bot)]) {
+        const draft = drafts.value[key]
+        if (draft?.quoted) draft.quoted = undefined
+      }
+    }
+  }, { flush: 'sync' })
   watch(agents, value => {
     if (data.value && !value.some(agent => agent.id === activeAgentID.value)) activeAgentID.value = value[0]?.id || ''
   }, { immediate: true })
@@ -298,7 +313,7 @@ export const useAppStore = defineStore('app', () => {
   }
   async function refreshSessions() { await sessionQuery.refetch() }
   const statuses = computed(() => Object.fromEntries((sessionQuery.data.value ?? []).filter(session => !deletedSessions.value.has(session.id)).map(s => [s.id, sessionWithMetadata(s, sessionViews.value[s.id])])))
-  return { authorized, initialPending, initialError, readPreferences, lastChatPath, drafts, selectingModelIDs, data, timezone, timezoneCompatible, displayTimezone, agents, activeAgentID, computers, models, availableModels, sessions, sessionViews, deletedSessions, statuses, sidebar, dark, query, refresh, refreshSessions, preferences, refreshNetwork, networkSettings, presentation, forgetSession, forgetAgent, schedules, schedulesReady, schedulesError, refreshSchedules, saveSchedule, deleteSchedule, wakeEndpoints }
+  return { authorized, initialPending, initialError, readPreferences, lastChatPath, drafts, selectingModelIDs, data, timezone, timezoneCompatible, displayTimezone, agents, activeAgentID, workGraphEnabled, computers, models, availableModels, sessions, sessionViews, deletedSessions, statuses, sidebar, dark, query, refresh, refreshSessions, preferences, refreshNetwork, networkSettings, presentation, forgetSession, forgetAgent, schedules, schedulesReady, schedulesError, refreshSchedules, saveSchedule, deleteSchedule, wakeEndpoints }
 })
 
 if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useAppStore, import.meta.hot))

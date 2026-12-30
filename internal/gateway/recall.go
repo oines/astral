@@ -10,6 +10,8 @@ import (
 	"github.com/oines/astral/internal/recall"
 )
 
+// Localize completed pages only. Recall's indexes, time bounds, cursors and
+// evidence references all use the original instants independent of settings.
 func (s *Service) recallRoutes() {
 	listParameters := []httpcontract.Parameter{
 		{Name: "cursor", Description: "Resume a fixed catalog snapshot; cursors expire after 24 hours. Pass cursor and optional limit, or repeat the same filters."},
@@ -40,9 +42,22 @@ func (s *Service) recallRoutes() {
 				value := values.Get("archived") == "true"
 				archived = &value
 			}
-			return s.Harness.Recall.List(r.Context(), binding(r).AgentID, recall.ListRequest{Cursor: values.Get("cursor"), Limit: integerValue(limit),
+			page, err := s.Harness.Recall.List(r.Context(), binding(r).AgentID, recall.ListRequest{Cursor: values.Get("cursor"), Limit: integerValue(limit),
 				Source: values.Get("source"), ComputerID: values.Get("computer_id"), CWD: values.Get("cwd"),
 				ConversationID: values.Get("conversation_id"), Archived: archived, Title: values.Get("title")})
+			if err != nil || len(page.Items) == 0 {
+				return page, err
+			}
+			loc, err := s.Harness.Timezone.Location(r.Context())
+			if err != nil {
+				return recall.SessionPage{}, err
+			}
+			for i := range page.Items {
+				item := &page.Items[i]
+				item.CreatedAt = item.CreatedAt.In(loc)
+				item.LastActivityAt = item.LastActivityAt.In(loc)
+			}
+			return page, nil
 		})
 	httpcontract.Register(s.Contract, s.mux, httpcontract.Operation{Method: "POST", Path: "/v1/sessions/search", ID: "agentSearchSessions", Tag: "Agent Gateway", CommandAuth: true,
 		Description: "Search committed text across this Bot's accessible sessions, including earlier turns in the current session before compaction. By default, search dialogue in order of relevance. For tool logs use scope=tool or scope=all, optionally filtering by tool_names. Use group_by=session to group matches and get session_match_count. Independent Fork copies remain distinct and shared ancestors are deduplicated. Open a hit's read_url to read the passage or inspect nearby steps via /v1/sessions/{id}/outline."},
@@ -51,10 +66,18 @@ func (s *Service) recallRoutes() {
 				return recall.SearchPage{}, domain.Invalid("search parameters belong in the JSON body")
 			}
 			page, err := s.Harness.Recall.Search(r.Context(), binding(r).AgentID, request)
-			if err == nil {
-				s.linkSearch(r, &page)
+			if err != nil || len(page.Hits) == 0 {
+				return page, err
 			}
-			return page, err
+			loc, err := s.Harness.Timezone.Location(r.Context())
+			if err != nil {
+				return recall.SearchPage{}, err
+			}
+			for i := range page.Hits {
+				page.Hits[i].Time = page.Hits[i].Time.In(loc)
+			}
+			s.linkSearch(r, &page)
+			return page, nil
 		})
 	outlineParameters := []httpcontract.Parameter{
 		{Name: "view", Description: "Outline granularity: steps (default, user/assistant/paired tool_call+tool_result), dialogue (user/assistant/send_message), or user (only user turns)."},
@@ -103,10 +126,18 @@ func (s *Service) recallRoutes() {
 			}
 			request.Limit = integerValue(limit)
 			page, err := s.Harness.Recall.Outline(r.Context(), binding(r).AgentID, r.PathValue("id"), request)
-			if err == nil {
-				s.linkSteps(r, &page)
+			if err != nil || len(page.Items) == 0 {
+				return page, err
 			}
-			return page, err
+			loc, err := s.Harness.Timezone.Location(r.Context())
+			if err != nil {
+				return recall.OutlinePage{}, err
+			}
+			for i := range page.Items {
+				page.Items[i].Time = page.Items[i].Time.In(loc)
+			}
+			s.linkSteps(r, &page)
+			return page, nil
 		})
 	readParameters := []httpcontract.Parameter{
 		{Name: "around", Description: "Stable source ref returned by search/history. Expands its precise text location on the captured branch."},
@@ -145,7 +176,18 @@ func (s *Service) recallRoutes() {
 				}
 				*parameter.target = integerValue(value)
 			}
-			return s.Harness.Recall.Read(r.Context(), binding(r).AgentID, r.PathValue("id"), request)
+			page, err := s.Harness.Recall.Read(r.Context(), binding(r).AgentID, r.PathValue("id"), request)
+			if err != nil || len(page.Items) == 0 {
+				return page, err
+			}
+			loc, err := s.Harness.Timezone.Location(r.Context())
+			if err != nil {
+				return recall.HistoryPage{}, err
+			}
+			for i := range page.Items {
+				page.Items[i].Time = page.Items[i].Time.In(loc)
+			}
+			return page, nil
 		})
 }
 

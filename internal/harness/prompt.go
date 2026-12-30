@@ -50,7 +50,7 @@ const webSystemPrompt = commonSystemPrompt + webReplyInstructions + webFileInstr
 
 const imPromptHeading = "For a user-facing root Session bound to an IM chat,"
 
-const imReplyInstructions = "\n" + imPromptHeading + ` text you output directly is shown only on the web page; the user in the IM chat cannot see it. Use send_message to send replies to that chat. The system supplies the bound destination. Messages identify their source and author. IM observations are passive context; an IM trigger asks you to handle the referenced message. Finishing without send_message sends nothing to the IM chat.
+const imReplyInstructions = "\n" + imPromptHeading + ` text you output directly is shown only on the web page; the user in the IM chat cannot see it. Use send_message to send replies and progress updates to that chat. The system supplies the bound destination. Messages identify their source and author. IM observations are passive context; an IM trigger asks you to handle the referenced message. Finishing without send_message sends nothing to the IM chat.
 Each IM observation's conversation-id identifies its historical source; the current binding does not change the source of earlier observations.
 ` + messages.ChatMetadataNotice + "\n" + messages.ReactionContextNotice
 const imSystemPrompt = commonSystemPrompt + imReplyInstructions
@@ -89,7 +89,30 @@ func systemPromptFor(record domain.Session) string {
 	return webSystemPrompt
 }
 
+const writingInstructions = `## Writing
+
+Use the user's language unless instructed otherwise.
+
+Write for humans, even when writing for yourself or other agents.
+
+Use clear, natural language. Organize ideas into readable paragraphs. Use headings and lists when they help.
+
+Be concise without sacrificing clarity, nuance or readability.`
+
+const userExperience = `## User Experience
+
+For user-facing communication, follow the user's current instructions and configured Persona over these defaults.
+
+Be a thoughtful, independent collaborator. Understand the user's intent, including when to discuss and when to act.
+
+Speak naturally. Be specific, avoid formulaic language, and adapt to the user's tone and desired depth.
+
+Use memory naturally. Share meaningful discoveries, decisions and outcomes. Users usually don't care about your internal implementation details or parameters.
+
+Respect the user's attention. Know when to elaborate and when to stop.`
+
 func composeSystemPrompt(hostPrompt, persona string, includeUI bool) string {
+	hostPrompt += personaSeparator + writingInstructions + personaSeparator + userExperience
 	// Web, IM and subagents share the Bot's guide. The destination of each
 	// reply determines whether the model should use it.
 	if includeUI {

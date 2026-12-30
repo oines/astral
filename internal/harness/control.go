@@ -109,6 +109,15 @@ func (s *Service) saveAgent(ctx context.Context, agent *domain.Agent) error {
 		}
 		return tx.Save(ctx, "agents", &agent.Meta, agent)
 	})
+	if err == nil && s.WorkGraph != nil && previous.WorkGraphDisabled != agent.WorkGraphDisabled {
+		s.mu.Lock()
+		for _, r := range s.runtimes {
+			if r.agentID == agent.ID {
+				r.setWorkPolicy(agent)
+			}
+		}
+		s.mu.Unlock()
+	}
 	if err == nil && s.Hub != nil {
 		s.Hub.ReconcileAgentCommands(ctx, agent.ID)
 	}
@@ -148,6 +157,11 @@ func (r *runtime) syncBusinessConfig(ctx context.Context) error {
 	}
 	if err := r.syncMCPConfig(ctx, record); err != nil {
 		return err
+	}
+	if r.workRegistryChanged() {
+		if err := r.replaceTools(ctx, record, r.mcpDefinitions, r.applicationTools); err != nil {
+			return err
+		}
 	}
 	configuration := r.core.Load().Configuration()
 	selection, err := r.service.modelFallbackSelection(ctx, r.id, configuration.Selection)
@@ -199,6 +213,13 @@ func (r *runtime) syncIdlePrefix(ctx context.Context) error {
 	session, err := r.readableCore()
 	if err != nil {
 		return err
+	}
+	if r.workRegistryChanged() {
+		snapshot, err := r.snapshot()
+		if err != nil || snapshot.Running || snapshot.Maintenance {
+			return err
+		}
+		return r.syncBusinessConfig(ctx)
 	}
 	registered := map[string]core.ToolDefinition{}
 	for _, tool := range r.hostTools() {

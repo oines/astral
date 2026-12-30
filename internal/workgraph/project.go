@@ -15,28 +15,35 @@ import (
 )
 
 const (
-	updateChars = 2000
-	trackedIDs  = 64
-	sampleLimit = 96
-	moreHint    = "… use work overview for more"
+	updateChars      = 2000
+	trackedIDs       = 64
+	sampleLimit      = 96
+	moreHint         = "… use work overview for more"
+	updateTag        = "work_graph_update"
+	updateStart      = "<" + updateTag + ">\n"
+	updateMarkup     = len(updateStart + "</" + updateTag + ">")
+	otherSessionHint = "Updates from other sessions. Ignore unless relevant to your current task.\n\n"
 )
+
+var updateRoom = updateChars - updateMarkup - utf8.RuneCountInString(moreHint) - 1
 
 type directory struct {
 	through int64
 	zone    *time.Location
 	tag     string
+	session string
+	hinted  bool
 	left    int
 	ids     []string
 	body    strings.Builder
 	omitted bool
 }
 
-func newDirectory(overview bool) *directory {
+func newDirectory(overview bool, session string) *directory {
 	if overview {
 		return &directory{tag: "work_graph"}
 	}
-	const tag = "work_graph_update"
-	return &directory{tag: tag, left: updateChars - 2*len(tag) - 6 - utf8.RuneCountInString(moreHint) - 1}
+	return &directory{tag: updateTag, left: updateRoom, session: session}
 }
 
 // Keep the small change-tracking checkpoint independent of the number
@@ -52,16 +59,48 @@ func (d *directory) appendLine(id, text string) {
 	}
 }
 
-func (d *directory) line(id, text string) bool {
-	size := utf8.RuneCountInString(text) + 1
-	if size > d.left {
+// A correction may come from another session even when the work began
+// here. Owner actions have no acting session, so use the work's origin.
+func (d *directory) hintCost(n *domain.WorkNode) int {
+	if d.hinted {
+		return 0
+	}
+	actor := n.Actor
+	if actor == "" || actor == "owner" {
+		actor = n.SessionID
+	}
+	if actor == d.session || actor == "" {
+		return 0
+	}
+	return len(otherSessionHint) // ASCII, including both newlines
+}
+
+func (d *directory) reserve(chars, hint int) bool {
+	if chars+hint > d.left {
+		return false
+	}
+	if hint != 0 {
+		// Only a mixed batch can already contain local notices. Insert
+		// the hint once the first foreign line actually fits.
+		prior := d.body.String()
+		d.body.Reset()
+		d.body.WriteString(updateStart + otherSessionHint)
+		d.body.WriteString(strings.TrimPrefix(prior, updateStart))
+		d.hinted = true
+	}
+	d.left -= chars + hint
+	return true
+}
+
+func (d *directory) line(n *domain.WorkNode, text string) bool {
+	if !d.reserve(utf8.RuneCountInString(text)+1, d.hintCost(n)) {
 		d.omitted = true
 		return false
 	}
-	d.appendLine(id, text)
-	d.left -= size
+	d.appendLine(n.ID, text)
 	return true
 }
+
 func (d *directory) render() string {
 	if d.body.Len() == 0 {
 		return ""
@@ -71,15 +110,6 @@ func (d *directory) render() string {
 	}
 	d.body.WriteString("</" + d.tag + ">")
 	return d.body.String()
-}
-
-// If an update does not fit, try to retain a usable address.
-func (d *directory) record(id, text string) {
-	if text != "" && d.line(id, "- "+text) {
-		return
-	}
-	d.omitted = true
-	d.line(id, "- ["+id+"] (use work get)")
 }
 
 func remaining(total, shown int) string {
@@ -99,21 +129,12 @@ func label(id, title string) string {
 	return "[" + id + "] " + escapeTitle.Replace(title)
 }
 
-func updateLabel(n domain.WorkNode) string {
+func updateLabel(n *domain.WorkNode) string {
 	// Avoid unbounded intermediate strings when composing a small update.
 	if len(n.Title) > updateChars*utf8.UTFMax {
 		return ""
 	}
 	return label(n.ID, n.Title)
-}
-func workRefs(n domain.WorkNode) []string {
-	var ids []string
-	for _, id := range n.Refs {
-		if strings.HasPrefix(id, "w_") {
-			ids = append(ids, id)
-		}
-	}
-	return ids
 }
 
 // A passive collector cannot advance the submitted revision when there
@@ -144,7 +165,7 @@ func (s *Service) Project(ctx context.Context, bot, session string, previous Pro
 	if err != nil {
 		return "", previous, err
 	}
-	d := newDirectory(overview)
+	d := newDirectory(overview, session)
 	d.through = head
 	d.zone, err = s.zone.Location(ctx)
 	if err != nil {
@@ -182,7 +203,7 @@ func (s *Service) Project(ctx context.Context, bot, session string, previous Pro
 func (s *Service) overview(ctx context.Context, bot, session string, allowed []string, d *directory) error {
 	// Every visible root has an address in the directory.
 	// Sample only the additional branches expanded in the thumbnail.
-	candidates := make(map[string]persistence.WorkHeading)
+	candidates := make(map[string]*persistence.WorkHeading)
 	var order []string
 	for _, q := range []domain.WorkQuery{
 		{Filter: "active", SessionID: session, Limit: 8},
@@ -193,7 +214,7 @@ func (s *Service) overview(ctx context.Context, bot, session string, allowed []s
 		err := s.store.WorkHeadings(ctx, bot, q, func(n persistence.WorkHeading) {
 			if _, ok := candidates[n.ID]; !ok {
 				order = append(order, n.ID)
-				candidates[n.ID] = n
+				candidates[n.ID] = &n
 			}
 		})
 		if err != nil {
@@ -205,59 +226,63 @@ func (s *Service) overview(ctx context.Context, bot, session string, allowed []s
 	}
 	// Allow space for the ID, a short UTF-8 title, date and markup.
 	d.body.Grow(len(order) * 64)
+	topics := make(map[string][]string)
+	// Include at most a thumbnail of older members outside the recent
+	// sample. The complete membership remains available through get.
+	var missing, sources []string
+	for _, id := range order {
+		for _, ref := range candidates[id].Refs {
+			if !strings.HasPrefix(ref, "w_") {
+				sources = append(sources, ref)
+			}
+		}
+		for i, member := range candidates[id].Includes {
+			if _, ok := candidates[member]; !ok && i < 4 && len(missing) < sampleLimit {
+				missing = append(missing, member)
+			}
+		}
+	}
+	if len(missing) > 0 {
+		err := s.store.WorkHeadings(ctx, bot, domain.WorkQuery{IDs: missing, Allowed: allowed, Limit: len(missing)}, func(h persistence.WorkHeading) {
+			candidates[h.ID] = &h
+			for _, ref := range h.Refs {
+				if !strings.HasPrefix(ref, "w_") {
+					sources = append(sources, ref)
+				}
+			}
+			order = append(order, h.ID)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	for _, id := range order {
+		for _, member := range candidates[id].Includes {
+			if _, ok := candidates[member]; ok {
+				topics[member] = append(topics[member], id)
+			}
+		}
+	}
+	liveSources, err := s.visibleRefs(ctx, bot, allowed, sources)
+	if err != nil {
+		return err
+	}
 	counts, err := s.store.WorkCounts(ctx, bot, allowed, order)
 	if err != nil {
 		return err
 	}
-	parents := map[string]string{}
-	children := map[string][]string{}
+	items := make([]item, 0, len(order))
 	for _, id := range order {
 		n := candidates[id]
+		v := item{ID: id, Title: n.Title, CreatedAt: n.CreatedAt.In(d.zone), Topics: topics[id], remaining: counts[id] + len(n.Includes)}
 		for _, ref := range n.Refs {
-			if _, ok := candidates[ref]; ok {
-				parents[id] = ref
-				children[ref] = append(children[ref], id)
-				break
+			if _, ok := candidates[ref]; ok || liveSources[ref] {
+				v.Refs = append(v.Refs, ref)
 			}
 		}
+		items = append(items, v)
 	}
-	// Each record is expanded at most once. The first visible explicit edge
-	// determines indentation only; every other visible edge stays explicit.
-	var walk func(string, int)
-	walk = func(id string, depth int) {
-		n := candidates[id]
-		indent := "# "
-		if depth > 0 {
-			indent = strings.Repeat("  ", depth-1) + "- "
-		}
-		text := label(n.ID, n.Title)
-		created := n.CreatedAt.In(d.zone).Format(time.DateOnly)
-		if depth == 0 || candidates[parents[id]].CreatedAt.In(d.zone).Format(time.DateOnly) != created {
-			text += " · " + created
-		}
-		var based []string
-		for _, ref := range n.Refs {
-			if _, ok := candidates[ref]; (ok || !strings.HasPrefix(ref, "w_")) && ref != parents[id] {
-				based = append(based, ref)
-			}
-		}
-		if len(based) > 0 {
-			text += " (based on: " + strings.Join(based, ", ") + ")"
-		}
-		show := min(len(children[id]), 4)
-		if depth >= 2 {
-			show = 0
-		}
-		d.appendLine(id, indent+text+remaining(counts[id], show))
-		for _, cid := range children[id][:show] {
-			walk(cid, depth+1)
-		}
-	}
-	for _, id := range order {
-		if parents[id] == "" {
-			walk(id, 0)
-		}
-	}
+	renderOutline(items, 2, 4, d.appendLine)
 	return nil
 }
 
@@ -299,96 +324,156 @@ func (s *Service) changes(ctx context.Context, bot, session string, allowed []st
 			}
 		}
 	}
-	// Deliver changes in visibility for previously shown IDs before a
-	// concurrent burst of new work. Keep the checkpoint before any omitted
-	// notice so the next request can deliver it.
-	var notices []domain.WorkNode
+	// A tool receipt for an earlier version must never hide a later
+	// correction to that ID. Prioritize notifications over new lines.
+	var notices, additions []*domain.WorkNode
 	var refs []string
-	for _, n := range rows {
-		if n.Actor == session || slices.Contains(known, n.ID) {
+	for i := range rows {
+		n := &rows[i]
+		if n.Actor == session {
 			continue
 		}
 		switch n.Action {
 		case "add":
-			refs = append(refs, workRefs(n)...)
+			if slices.Contains(known, n.ID) {
+				continue
+			}
+			additions = append(additions, n)
 		case "delete", "clear":
 			if slices.Contains(prev.IDs, n.ID) {
 				notices = append(notices, n)
 			}
-		case "restore":
+		case "restore", "update":
 			notices = append(notices, n)
 		}
+		refs = append(refs, n.Refs...)
 	}
-	slices.SortFunc(notices, func(a, b domain.WorkNode) int { return cmp.Compare(a.Revision, b.Revision) })
+	active, err := s.visibleRefs(ctx, bot, allowed, refs)
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(notices, func(a, b *domain.WorkNode) int { return cmp.Compare(a.Revision, b.Revision) })
 	removed := false
 	for _, n := range notices {
 		var line string
-		if n.DeletedAt != nil {
+		switch {
+		case n.DeletedAt != nil:
 			if removed {
 				continue
 			}
 			line = "Prior directory changed. Use work to verify current records."
 			removed = true
 			n.ID = ""
-		} else {
+		case n.Action == "restore":
 			line = "- [" + n.ID + "] restored · " + n.UpdatedAt.In(d.zone).Format(time.DateOnly)
+		default:
+			// Send the current authorized links, not a diff against a
+			// version the reader may never have seen (or can no longer see).
+			line = changeLine(n, d.zone, active)
+			if line == "" || utf8.RuneCountInString(line)+1+d.hintCost(n) > updateRoom {
+				line = "- [" + n.ID + "] updated (use work get)"
+				d.omitted = true
+			}
 		}
-		if !d.line(n.ID, line) {
+		if !d.line(n, line) {
 			d.through = n.Revision - 1
 			return nil
 		}
 	}
-	parents := map[string]domain.WorkNode{}
-	if len(refs) > 0 {
-		ids := unique(refs)
-		nodes, err := s.store.WorkNodes(ctx, bot, domain.WorkQuery{Allowed: allowed, IDs: ids, Filter: "active", Limit: min(len(ids), sampleLimit*2)})
-		if err != nil {
-			return err
-		}
-		for _, n := range nodes {
-			parents[n.ID] = n
-		}
-	}
-	// Fold routine additions to one line per immediate branch.
-	groups := map[string]int{}
-	var branches []string
-	for _, n := range rows {
-		if n.Action != "add" || n.Actor == session || slices.Contains(known, n.ID) {
-			continue
-		}
-		visible := []string{}
-		for _, ref := range n.Refs {
-			if _, ok := parents[ref]; ok || !strings.HasPrefix(ref, "w_") {
-				visible = append(visible, ref)
-			}
-		}
-		if len(n.Refs) == 1 && len(visible) == 1 && strings.HasPrefix(visible[0], "w_") {
-			id := visible[0]
-			if groups[id] == 0 {
-				branches = append(branches, id)
-			}
-			groups[id]++
-			continue
-		}
-		line := updateLabel(n)
-		if line != "" {
-			line += " · " + n.CreatedAt.In(d.zone).Format(time.DateOnly)
-			if len(visible) > 0 {
-				line += " (based on: " + strings.Join(visible, ", ") + ")"
-			}
-		}
-		d.record(n.ID, line)
-	}
-	for _, id := range branches {
-		if text := updateLabel(parents[id]); text != "" {
-			if len(rows) >= sampleLimit && d.omitted {
-				d.record(id, fmt.Sprintf("%s (≥%d new)", text, groups[id]))
-			} else {
-				d.record(id, fmt.Sprintf("%s (+%d new)", text, groups[id]))
-			}
-		} else {
-			d.record(id, "")
-		}
-	}
+	d.additions(additions, active, len(rows) >= sampleLimit && d.omitted)
 	return nil
+}
+
+func changeLine(n *domain.WorkNode, zone *time.Location, active map[string]bool) string {
+	text := updateLabel(n)
+	if text == "" {
+		return ""
+	}
+	var based []string
+	for _, id := range n.Refs {
+		if active[id] {
+			based = append(based, id)
+		}
+	}
+	if n.Action == "update" {
+		text = fmt.Sprintf("Updated %s (v%d) · %s", text, n.Version, n.UpdatedAt.In(zone).Format(time.DateOnly))
+		text += " (current refs: [" + strings.Join(based, ", ") + "]; members: [" + strings.Join(n.Includes, ", ") + "])"
+	} else {
+		text += " · " + n.CreatedAt.In(zone).Format(time.DateOnly)
+		if len(based) > 0 {
+			text += " (based on: " + strings.Join(based, ", ") + ")"
+		}
+		if len(n.Includes) > 0 {
+			text += " (includes: " + strings.Join(n.Includes, ", ") + ")"
+		}
+	}
+	return "- " + text
+}
+
+// Keep full lines whenever possible. Only under pressure collapse a
+// repeated single-parent branch; give its newest finding a usable address.
+func (d *directory) additions(rows []*domain.WorkNode, active map[string]bool, sampled bool) {
+	if len(rows) == 0 {
+		return
+	}
+	type entry struct {
+		node         *domain.WorkNode
+		line, parent string
+	}
+	entries := make([]entry, len(rows))
+	total, hint, bytes := 0, 0, 0
+	for i, n := range rows {
+		e := &entries[i]
+		e.node, e.line = n, changeLine(n, d.zone, active)
+		size := utf8.RuneCountInString(e.line) + 1
+		cost := d.hintCost(n)
+		hint = max(hint, cost)
+		if e.line == "" || size+cost > updateRoom {
+			e.line = "- [" + n.ID + "] (use work get)"
+			d.omitted = true
+			size = len(e.line) + 1
+		}
+		total += size
+		bytes += len(e.line) + 1
+		if len(n.Refs) == 1 && len(n.Includes) == 0 && strings.HasPrefix(n.Refs[0], "w_") && active[n.Refs[0]] {
+			e.parent = n.Refs[0]
+		}
+	}
+	if d.reserve(total, hint) {
+		// The complete batch fits. Write it without measuring each line twice.
+		d.body.Grow(bytes + updateMarkup)
+		for _, e := range entries {
+			d.appendLine(e.node.ID, e.line)
+		}
+		return
+	}
+	// Keep independent headings and convergences, then a representative
+	// from each busy branch with a count of the *other* additions.
+	counts := map[string]int{}
+	for _, e := range entries {
+		if e.parent != "" {
+			counts[e.parent]++
+			continue
+		}
+		if !d.line(e.node, e.line) {
+			d.line(e.node, "- ["+e.node.ID+"] (use work get)")
+		}
+	}
+	for _, e := range entries {
+		count := counts[e.parent]
+		if count == 0 {
+			continue
+		}
+		delete(counts, e.parent)
+		if count > 1 {
+			prefix := "+"
+			if sampled {
+				prefix = "+≥"
+			}
+			e.line += fmt.Sprintf(" (%s%d new)", prefix, count-1)
+		}
+		if !d.line(e.node, e.line) {
+			d.line(e.node, "- ["+e.node.ID+"] (use work get)")
+		}
+	}
 }

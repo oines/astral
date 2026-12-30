@@ -543,3 +543,18 @@ func TestTimelineCompactionFileBindingAndPlatformMetadata(t *testing.T) {
 		t.Fatalf("unexpected IM platform metadata projection: %s", imMsg.Message.Metadata)
 	}
 }
+
+func TestTimelineAnchorOnlyExposesSelectedAssignment(t *testing.T) {
+	message := core.User("original task")
+	message.ContextKind = "astral.subagent_instruction"
+	message.Metadata = json.RawMessage(`{"source":"parent","parent_session_id":"private"}`)
+	entry := core.Entry{ID: "assignment", Kind: core.EntryMessage, Message: &message}
+	got, key := projectTimelineEntry(entry, true)
+	if key != "message:assignment" || got.Message == nil || got.Message.Content[0].Text != "original task" || strings.Contains(string(got.Message.Metadata), "private") {
+		t.Fatal("legacy assignment without display_text lost its text or retained internal metadata")
+	}
+	message.ContextKind = "astral.work_graph"
+	if got, key = projectTimelineEntry(entry, true); got.Message != nil || key != "" {
+		t.Fatal("a different internal message became visible by requesting its ID")
+	}
+}

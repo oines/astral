@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { computerFileURI, type ComputerFile, type PreviewFile } from '../lib/computer-file'
+import type { WorkOrigin } from '../lib/work-graph'
 import type { WorkLookup } from '../lib/work-refs'
 import type { FileRef } from '../lib/types'
 import type { SubagentReference } from '../lib/subagents'
@@ -8,7 +9,7 @@ import type { SubagentReference } from '../lib/subagents'
 export interface SurfaceSession { id: string; title: string }
 export type Surface =
   | { kind: 'file'; id: string; sessionID: string; ref?: PreviewFile }
-  | { kind: 'subagent'; id: string; title: string; path: SurfaceSession[] }
+  | { kind: 'subagent'; id: string; title: string; path: SurfaceSession[]; assignment?: WorkOrigin | 'latest' }
   | { kind: 'subagents'; id: string }
   | { kind: 'directory'; id: string; title: string; source: ComputerFile }
   | { kind: 'graph'; id: string; focus?: string[]; origin?: WorkLookup }
@@ -47,6 +48,13 @@ export const useSurfaceStore = defineStore('surface', () => {
     inferredID.value = ''
     if (id && workspaces.value[id]) ensure(id)
   }
+  function clearDraftWork() {
+    const draft = workspaces.value['']
+    if (!draft?.tabs.some(tab => tab.kind === 'graph' || tab.kind === 'subagent')) return
+    draft.tabs = draft.tabs.filter(tab => tab.kind === 'host' || tab.kind === 'computers')
+    if (!draft.tabs.some(tab => tab.key === draft.activeKey)) draft.activeKey = draft.tabs.at(-1)?.key || ''
+    if (!draft.tabs.length) delete workspaces.value['']
+  }
   // A host tab can be opened before the first message. Only the conversation
   // created by that composer inherits it, never an existing one we navigate to.
   function startSession(id: string) {
@@ -60,7 +68,10 @@ export const useSurfaceStore = defineStore('surface', () => {
   // Async file operations attach to their originating workspace without
   // changing the current conversation or reopening a dismissed panel.
   function open(value: Surface, ownerID?: string) {
-    const owner = ownerID || contextID.value || (value.kind === 'file' ? value.sessionID
+    // A graph opened before the first message already owns a workspace.
+    // Following a link into an older conversation must not switch that owner.
+    const inGraph = selected.value?.kind === 'graph' || selected.value?.kind === 'subagent'
+    const owner = ownerID || contextID.value || (inGraph ? rootID.value : value.kind === 'file' ? value.sessionID
       : value.kind === 'subagent' ? value.path[0]!.id : value.kind === 'subagents' ? value.id : rootID.value)
     if (!ownerID) inferredID.value = owner
     const target = ownerID ? workspaces.value[owner] : ensure(owner)
@@ -112,7 +123,7 @@ export const useSurfaceStore = defineStore('surface', () => {
     value.tabs = value.tabs.filter(other => other.key !== key)
     if (value.activeKey === key) value.activeKey = duplicate.key
   }
-  function openSubagent(child: SubagentReference, parent: SurfaceSession) {
+  function openSubagent(child: SubagentReference, parent: SurfaceSession, assignment?: WorkOrigin | 'latest') {
     const previous = selected.value
     const known = tabs.value.find(tab => tab.kind === 'subagent' && tab.id === parent.id)
     const source = previous?.kind === 'subagent' && previous.path.some(item => item.id === parent.id) ? previous : known?.kind === 'subagent' ? known : undefined
@@ -120,7 +131,7 @@ export const useSurfaceStore = defineStore('surface', () => {
     const path = source && parentIndex >= 0 ? source.path.slice(0, parentIndex + 1) : [parent]
     const existing = path.findIndex(item => item.id === child.sessionID)
     const next = existing >= 0 ? path.slice(0, existing + 1) : [...path, { id: child.sessionID, title: child.title }]
-    open({ kind: 'subagent', id: child.sessionID, title: child.title, path: next })
+    open({ kind: 'subagent', id: child.sessionID, title: child.title, path: next, assignment })
   }
   function backToSession(index: number) {
     if (selected.value?.kind !== 'subagent') return
@@ -130,8 +141,14 @@ export const useSurfaceStore = defineStore('surface', () => {
     if (session) open({ kind: 'subagent', id: session.id, title: session.title, path })
   }
   function closeTab(key: string) {
-    const value = workspace.value
-    if (!value) return
+    if (workspace.value) removeTab(workspace.value, key)
+  }
+  function forgetGraph(bot: string) {
+    if (selected.value?.kind === 'graph' && selected.value.id === bot) graphFull.value = false
+    const key = tabKey({ kind: 'graph', id: bot })
+    for (const value of Object.values(workspaces.value)) removeTab(value, key)
+  }
+  function removeTab(value: Workspace, key: string) {
     const index = value.tabs.findIndex(tab => tab.key === key)
     if (index < 0) return
     value.tabs.splice(index, 1)
@@ -154,5 +171,5 @@ export const useSurfaceStore = defineStore('surface', () => {
   }
   function clear() { graphFull.value = false; workspaces.value = {}; contextID.value = ''; inferredID.value = ''; epoch.value++ }
   function workspaceFor(id: string) { return workspaces.value[id] }
-  return { graph, graphFull, rootID, tabs, selected, current, width, directoryWidth, directoryOpen, epoch, workspaceFor, setSession, startSession, open, openPath, select, updateFile, openSubagent, backToSession, closeTab, close, reopen, forgetSessions, clear }
+  return { graph, graphFull, rootID, tabs, selected, current, width, directoryWidth, directoryOpen, epoch, workspaceFor, setSession, startSession, clearDraftWork, open, openPath, select, updateFile, openSubagent, backToSession, closeTab, close, reopen, forgetGraph, forgetSessions, clear }
 })

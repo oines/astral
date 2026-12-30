@@ -2266,6 +2266,9 @@
           "updated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "work_graph_disabled": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -4093,6 +4096,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "delete_batch": {
+            "type": "integer"
+          },
           "deleted_at": {
             "format": "date-time",
             "type": "string"
@@ -4105,6 +4111,12 @@
           },
           "id": {
             "type": "string"
+          },
+          "includes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "input_id": {
             "type": "string"
@@ -4364,6 +4376,9 @@
             "type": "string"
           },
           "default_conversation_id": {
+            "type": "string"
+          },
+          "history_references_url": {
             "type": "string"
           },
           "session": {
@@ -8565,6 +8580,9 @@
             },
             "type": "array"
           },
+          "ids_only": {
+            "type": "boolean"
+          },
           "if_revision": {
             "type": "integer"
           },
@@ -9340,6 +9358,14 @@
           {
             "in": "query",
             "name": "anchor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "view",
             "required": false,
             "schema": {
               "type": "string"

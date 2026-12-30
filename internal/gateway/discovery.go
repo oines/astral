@@ -2,8 +2,10 @@ package gateway
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/httpcontract"
@@ -154,6 +156,42 @@ func (s capabilitySpec) summary() Capability {
 }
 
 func (s *Service) discoveryRoutes() {
+	// This view contains no per-command data. Build it lazily once, preserving
+	// the shared full contract for commands that have a different grant.
+	withoutWork := sync.OnceValue(func() *httpcontract.Contract {
+		subset := selectContract(s.Contract.Full(), func(_, path string) bool {
+			return path != workReferencesPath && path != workReferencesPath+"/{id}"
+		})
+		for name, raw := range subset.Schemas {
+			schema := raw.(map[string]any)
+			props, _ := schema["properties"].(map[string]any)
+			var fields map[string]any
+			for _, key := range []string{"work_graph_disabled", "history_references_url", "work_ids", "result_work_ids"} {
+				if props[key] == nil {
+					continue
+				}
+				if fields == nil {
+					// Only optional properties change. Share all other schemas.
+					fields = maps.Clone(props)
+					view := maps.Clone(schema)
+					view["properties"] = fields
+					subset.Schemas[name] = view
+				}
+				delete(fields, key)
+			}
+		}
+		return subset
+	})
+	contractFor := func(r *http.Request) *httpcontract.Contract {
+		if s.historyReferences(r) {
+			return s.Contract.Full()
+		}
+		return withoutWork()
+	}
+	s.mux.HandleFunc("GET /v1/openapi.json", func(w http.ResponseWriter, r *http.Request) {
+		httpcontract.JSON(w, 200, contractFor(r).Document())
+	})
+
 	enabled := make(map[string]bool)
 	for path, raw := range s.Contract.Paths {
 		for method := range raw.(map[string]any) {
@@ -172,9 +210,6 @@ func (s *Service) discoveryRoutes() {
 			spec.description = "Read this Bot's accessible session records."
 			spec.notes = []string{rolloutNote}
 			spec.examples = []CapabilityExample{{Description: "Read recent records.", Method: "GET", Path: "/v1/sessions/{id}/rollout"}}
-		}
-		if spec.id == "history" && s.Contract.Paths["/v1/work-anchors"] != nil {
-			spec.notes = append(spec.notes[:len(spec.notes):len(spec.notes)], "Resolve a work, input, report or entry ID with GET /v1/work-anchors/{id}. Use the resulting session_id and ref with outline or history. POST a validated history ref to /v1/work-anchors to cite a particular text part as evidence.")
 		}
 		specs = append(specs, spec)
 	}
@@ -195,15 +230,21 @@ func (s *Service) discoveryRoutes() {
 		for _, capability := range specs {
 			if capability.id == r.PathValue("id") {
 				notes := append([]string{commandAuthentication}, capability.notes...)
-				return CapabilityDocument{Capability: capability.summary(), Notes: notes, Examples: capability.examples, OpenAPI: s.capabilityOpenAPI(capability)}, nil
+				contract := contractFor(r)
+				if capability.id == "history" && contract.Paths[workReferencesPath] != nil {
+					notes = append(notes,
+						"Resolve a work, input, report or entry ID with GET /v1/work-anchors/{id}. Use the resulting session_id and ref with outline or history. POST a validated history ref to /v1/work-anchors to cite a particular text part as evidence.",
+						"With the session-history runner, use outline(around=work_id) or read([input_id, report_id]). Use cite(hit) or cite(step['result_ref']) to link original evidence. Follow work_ids and result_work_ids with the work tool.")
+				}
+				return CapabilityDocument{Capability: capability.summary(), Notes: notes, Examples: capability.examples, OpenAPI: capabilityOpenAPI(contract, capability)}, nil
 			}
 		}
 		return CapabilityDocument{}, domain.Missing("capability", r.PathValue("id"))
 	})
 }
 
-func (s *Service) capabilityOpenAPI(capability capabilitySpec) map[string]any {
-	contract := s.Contract.Full()
+// Select only schemas reachable from operations visible to this caller.
+func selectContract(contract *httpcontract.Contract, keep func(method, path string) bool) *httpcontract.Contract {
 	paths := map[string]any{}
 	schemas := map[string]any{}
 	var collect func(any)
@@ -228,7 +269,7 @@ func (s *Service) capabilityOpenAPI(capability capabilitySpec) map[string]any {
 	}
 	for path, raw := range contract.Paths {
 		for method, operation := range raw.(map[string]any) {
-			if capabilityFor(method, path) != capability.id {
+			if !keep(method, path) {
 				continue
 			}
 			if paths[path] == nil {
@@ -238,7 +279,14 @@ func (s *Service) capabilityOpenAPI(capability capabilitySpec) map[string]any {
 			collect(operation)
 		}
 	}
-	return map[string]any{"openapi": "3.1.0", "info": map[string]any{"title": capability.description, "version": "1"}, "paths": paths, "components": map[string]any{"schemas": schemas, "securitySchemes": map[string]any{"command": httpcontract.CommandSecurityScheme()}}}
+	return &httpcontract.Contract{Paths: paths, Schemas: schemas}
+}
+
+func capabilityOpenAPI(contract *httpcontract.Contract, capability capabilitySpec) map[string]any {
+	view := selectContract(contract, func(method, path string) bool {
+		return capabilityFor(method, path) == capability.id
+	})
+	return map[string]any{"openapi": "3.1.0", "info": map[string]any{"title": capability.description, "version": "1"}, "paths": view.Paths, "components": map[string]any{"schemas": view.Schemas, "securitySchemes": map[string]any{"command": httpcontract.CommandSecurityScheme()}}}
 }
 
 // Group registered operations by resource. Paths and schemas are supplied by

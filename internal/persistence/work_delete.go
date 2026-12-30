@@ -13,7 +13,14 @@ func (tx *Tx) eraseWork(ctx context.Context, agentID, id string, revision int64,
 	key := ChangeKey{Kind: WorkGraphKind, ID: agentID}
 	// Preserve incoming references as evidence of a missing target. Never
 	// rewrite someone else's decision to imply the reference did not exist.
-	for _, table := range []string{w.refs, w.deps, w.nodes} {
+	refs, members, nodes := w.refs, w.members, w.nodes
+	if !w.pg {
+		// A revision-key scan would revisit the whole Bot for each item.
+		refs += " INDEXED BY work_inputs_of"
+		members += " INDEXED BY work_members_of"
+		nodes += " INDEXED BY work_versions"
+	}
+	for _, table := range []string{refs, members, w.deps, nodes} {
 		if _, err := tx.execKey(ctx, key, "DELETE FROM "+table+" WHERE "+w.scope("")+"agent_id=$1 AND id=$2", agentID, id); err != nil {
 			return domain.WorkNode{}, err
 		}
@@ -92,7 +99,7 @@ func (tx *Tx) purgeAgentWork(ctx context.Context, agentID string) error {
 		return err
 	}
 	w := tx.store.workSQL()
-	for _, table := range []string{w.refs, w.deps, w.sources, w.receipts, w.nodes} {
+	for _, table := range []string{w.refs, w.members, w.deps, w.sources, w.receipts, w.nodes} {
 		_, err := tx.execKey(ctx, ChangeKey{Kind: WorkGraphKind, ID: agentID}, "DELETE FROM "+table+" WHERE "+w.scope("")+"agent_id=$1", agentID)
 		if err != nil {
 			return err

@@ -331,7 +331,7 @@ export type ProcessItem =
   | { kind: 'tool'; key: string; entry: Entry }
 export type TranscriptBlock =
   | { kind: 'text'; key: string; text: string; streaming?: boolean }
-  | { kind: 'subagent-status'; key: string; activity: SubagentActivity }
+  | { kind: 'subagent-status'; key: string; activity: SubagentActivity; workID?: string }
   | { kind: 'process'; key: string; items: ProcessItem[]; active?: boolean }
 export interface TranscriptGroup {
   key: string
@@ -417,9 +417,21 @@ function buildDurableGroups(state: SessionState, entries: Entry[]): TranscriptGr
   // records; tool lifecycle entries may repeat the same invocation.
   const tools = new Map<string, Entry>()
   let handoffs: Set<string> | undefined
+  let assignments: Map<string, string> | undefined
   for (const entry of entries) {
     if (entry.tool) tools.set(entry.tool.invocation.execution_id, entry)
     if (entry.compaction?.handoff_id) (handoffs ??= new Set()).add(entry.compaction.handoff_id)
+    // A reused child can have ordinary runs between tracked assignments.
+    // Only the host's report identifies a work item for this exact run.
+    if (entry.message?.context_kind === 'astral.subagent') {
+      const meta = object(entry.message.metadata)
+      if (meta.work_anchor && typeof meta.child_session_id === 'string' && typeof meta.run_id === 'string') {
+        const key = meta.child_session_id + ':' + meta.run_id
+        const id = typeof meta.work_id === 'string' ? meta.work_id : ''
+        assignments ??= new Map()
+        assignments.set(key, assignments.has(key) && assignments.get(key) !== id ? '' : id)
+      }
+    }
   }
   const calls = new Map<string, Entry>()
   for (const entry of tools.values()) {
@@ -472,7 +484,8 @@ function buildDurableGroups(state: SessionState, entries: Entry[]): TranscriptGr
       group = { key: `subagent-status:${activity.id}`, role: 'assistant', entries: [], blocks: [] }
       groups.push(group)
     }
-    group.blocks.push({ kind: 'subagent-status', key: `subagent-status:${activity.id}`, activity })
+    const workID = assignments?.get(activity.child_session_id + ':' + activity.run_id) || undefined
+    group.blocks.push({ kind: 'subagent-status', key: `subagent-status:${activity.id}`, activity, workID })
   }
   for (const entry of entries) {
     while (activityIndex < activities.length && compareEventTime(activities[activityIndex]!.activity.time, entry.time) < 0) activityRow(activities[activityIndex++]!.activity)

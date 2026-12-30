@@ -14,6 +14,7 @@ import Composer from './Composer.vue'
 
 const fixture = vi.hoisted(() => ({
   app: {
+    activeAgentID: 'agent', workGraphEnabled: true,
     drafts: {} as Record<string, unknown>, models: [] as { id: string; available: boolean }[],
     selectingModelIDs: new Set<string>(),
     agents: [] as { id: string; name: string; allowed_computers: string[] }[],
@@ -93,6 +94,7 @@ function view(canContinue: boolean): SessionView {
 }
 beforeEach(async () => {
   setActivePinia(createPinia())
+  fixture.app.workGraphEnabled = true
   fixture.app.drafts = {}; fixture.app.models = []; fixture.app.agents = []; fixture.app.computers = []; fixture.app.data.preferences = {}
   fixture.app.selectingModelIDs = new Set()
   fixture.computerMenu = []
@@ -205,6 +207,34 @@ async function keydown(properties: Partial<KeyboardEvent> = {}) {
   await setImmediate()
   return event
 }
+describe('work references in the composer', () => {
+  it('keeps text but never shows or submits stale work references with the graph disabled', async () => {
+    fixture.app.workGraphEnabled = false
+    fixture.app.drafts.session = { text: 'Continue here', files: [], quoted: [{ id: 'w_1', title: 'Private work' }] }
+    fixture.app.models = [{ id: 'model', available: true }]
+    const html = await renderToString(createSSRApp(Composer, { live: true, view: {
+      ...view(false), status: 'idle', profile_id: 'model', selection: { id: 'model' }, model_available: true,
+    } }))
+    expect(html).not.toContain('Private work')
+    await fixture.send!()
+    const { body } = fixture.submitInput.mock.calls[0]![0]
+    expect(body.text).toBe('Continue here')
+    expect(body).not.toHaveProperty('work_refs')
+  })
+  it.each([1, 12, 13, 10000])('shows a bounded number of chips and sends all %i references in their original order', async count => {
+    const quoted = Array.from({ length: count }, (_, i) => ({ id: 'w_' + (count - i), title: 'Reference ' + i }))
+    fixture.app.drafts.session = { text: 'before', files: [], quoted }
+    fixture.app.models = [{ id: 'model', available: true }]
+    const html = await renderToString(createSSRApp(Composer, { live: true, view: {
+      ...view(false), status: 'idle', profile_id: 'model', selection: { id: 'model' }, model_available: true,
+    } }))
+    expect(html.match(/class="attachment-chip work-chip"/g)).toHaveLength(count > 12 ? 1 : count)
+    expect(html.includes('work.removeAllRefs')).toBe(count > 12)
+    fixture.handlers!.composerText = 'after'
+    await fixture.send!()
+    expect(fixture.submitInput.mock.calls[0]![0].body).toMatchObject({ text: 'after', work_refs: quoted.map(item => item.id) })
+  })
+})
 describe('Composer keyboard input', () => {
   it('keeps Safari confirmation Enter after compositionend local, then sends the next independent Enter', async () => {
     await renderInput()

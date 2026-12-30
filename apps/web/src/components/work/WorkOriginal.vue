@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { sessionTimeline } from '@astral/sdk'
-import { ArrowLeft } from '@astral/icons'
+import { ArrowDown, ArrowLeft } from '@astral/icons'
 import { Button, useDelayedPending } from '@astral/ui'
 import { useAstralConnection } from '../../connection'
 import { useAppStore } from '../../stores/app'
@@ -14,7 +14,7 @@ import Transcript from '../Transcript.vue'
 
 // Only used when the original is outside the loaded conversation. Keep its
 // page local: no new subscription, change to the live cursor or draft switch.
-const props = defineProps<{ origin: WorkOrigin }>()
+const props = defineProps<{ origin: WorkOrigin; inSubagent?: boolean }>()
 defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const { sdk } = useAstralConnection()
@@ -61,7 +61,20 @@ onMounted(() => void load())
 onScopeDispose(() => controller.abort())
 </script>
 <template>
-  <header class="work-reading">
+  <Button
+    v-if="inSubagent"
+    class="scroll-bottom"
+    size="icon"
+    :aria-label="t('bottom')"
+    :title="t('bottom')"
+    @click="$emit('close')"
+  >
+    <ArrowDown />
+  </Button>
+  <header
+    v-else
+    class="work-reading"
+  >
     <Button
       size="small"
       variant="ghost"

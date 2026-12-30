@@ -44,6 +44,7 @@ type Context struct {
 	AgentHome             string         `json:"agent_home"`
 	DefaultConversationID string         `json:"default_conversation_id,omitempty"`
 	CapabilitiesURL       string         `json:"capabilities_url"`
+	HistoryReferencesURL  string         `json:"history_references_url,omitempty"`
 	Timezone              timezone.View  `json:"timezone"`
 }
 type MessagePage struct {
@@ -116,12 +117,23 @@ func assemble(h *harness.Service, c *channels.Service, contract *httpcontract.Co
 		if err := h.Store.Get(r.Context(), "agents", b.AgentID, &value.Agent); err != nil {
 			return value, err
 		}
+		// Builtin files are shared by every Bot on a Computer. Expose the
+		// optional history resolver only to this command, never a policy flag.
+		if !value.Agent.WorkGraphDisabled && s.historyReferences(r) {
+			value.HistoryReferencesURL = workReferencesPath
+		}
+		value.Agent.WorkGraphDisabled = false
 		if err := h.Store.Get(r.Context(), "sessions", b.SessionID, &value.Session); err != nil {
 			return value, err
 		}
-		var err error
-		if value.Timezone, err = h.Timezone.View(r.Context()); err != nil {
+		view, loc, err := h.Timezone.ViewAndLocation(r.Context())
+		if err != nil {
 			return value, err
+		}
+		value.Timezone = view
+		for _, meta := range []*domain.Meta{&value.Agent.Meta, &value.Session.Meta} {
+			meta.CreatedAt = meta.CreatedAt.In(loc)
+			meta.UpdatedAt = meta.UpdatedAt.In(loc)
 		}
 		if value.Session.BindingID != "" {
 			var bound domain.ConversationBinding
@@ -263,7 +275,6 @@ func assemble(h *harness.Service, c *channels.Service, contract *httpcontract.Co
 	}
 	s.discoveryRoutes()
 
-	s.mux.HandleFunc("GET /v1/openapi.json", func(w http.ResponseWriter, r *http.Request) { httpcontract.JSON(w, 200, s.Contract.Document()) })
 	return s
 }
 func register[Request, Response any](s *Service, method, path, id string, handler func(*http.Request, Request) (Response, error), query ...httpcontract.Parameter) {

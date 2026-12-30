@@ -24,6 +24,7 @@ type View struct {
 	Query          domain.WorkQuery
 	Anchor, Cursor string
 	Watch          []string
+	Map            bool
 }
 
 func (s *Service) Owner(ctx context.Context, bot string, v View) (WorkPage, error) {
@@ -35,6 +36,10 @@ func (s *Service) Owner(ctx context.Context, bot string, v View) (WorkPage, erro
 	if v.Query.Limit < 0 || v.Query.Limit > 500 || len(v.Watch) > 150 {
 		return out, domain.Invalid("Work page is too large")
 	}
+	if v.Map && v.Anchor != "" {
+		return out, domain.Invalid("Open related work with the full view")
+	}
+	v.Query.Compact = v.Map
 	cursor := v.Cursor
 	v.Cursor = ""
 	scope := digest([]any{bot, v.Query, v.Anchor})
@@ -52,6 +57,10 @@ func (s *Service) Owner(ctx context.Context, bot string, v View) (WorkPage, erro
 	}
 	q := v.Query
 	q.Offset = page.Offset
+	if v.Map {
+		q.Offset = 0
+		q.BeforeRevision = page.BeforeRevision
+	}
 	if q.Since > out.Revision {
 		return out, domain.Conflict("Work graph revision is not available")
 	}
@@ -60,9 +69,14 @@ func (s *Service) Owner(ctx context.Context, bot string, v View) (WorkPage, erro
 		q.At = out.Revision
 	}
 	if len(v.Watch) > 0 {
-		watched, err := s.store.WorkNodes(ctx, bot, domain.WorkQuery{IDs: v.Watch, Limit: len(v.Watch)})
+		watched, err := s.store.WorkNodes(ctx, bot, domain.WorkQuery{IDs: v.Watch, Limit: len(v.Watch), Compact: true})
 		if err != nil {
 			return out, err
+		}
+		for _, n := range watched {
+			if err := a.authorize(n.SessionID, n.Dependencies); err != nil {
+				return out, err
+			}
 		}
 		s.addStatus(ctx, watched)
 		out.Statuses = map[string]string{}
@@ -84,7 +98,7 @@ func (s *Service) Owner(ctx context.Context, bot string, v View) (WorkPage, erro
 	if v.Anchor != "" {
 		q.Ref = v.Anchor
 		q.Filter = ""
-		if q.Offset == 0 && strings.HasPrefix(v.Anchor, "w_") {
+		if strings.HasPrefix(v.Anchor, "w_") {
 			focus, err := s.store.WorkNodes(ctx, bot, domain.WorkQuery{WorkID: v.Anchor, At: q.At, Limit: 1})
 			if err != nil {
 				return out, err
@@ -92,26 +106,36 @@ func (s *Service) Owner(ctx context.Context, bot string, v View) (WorkPage, erro
 			if len(focus) == 0 {
 				return out, unavailable()
 			}
-			out.Nodes = append(out.Nodes, focus[0])
-			if len(focus[0].Refs) > 0 {
-				parents, err := s.store.WorkNodes(ctx, bot, domain.WorkQuery{IDs: focus[0].Refs, At: q.At, Limit: limit})
-				if err != nil {
+			if page.Offset == 0 {
+				out.Nodes = append(out.Nodes, focus[0])
+			}
+			// A focused view pages all four kinds of direct neighbor in
+			// parallel. Membership is never inserted into evidence refs.
+			for _, neighbors := range []domain.WorkQuery{
+				{IDs: focus[0].Refs}, {IDs: focus[0].Includes}, {MemberOf: v.Anchor},
+			} {
+				if len(neighbors.IDs) == 0 && neighbors.MemberOf == "" {
+					continue
+				}
+				neighbors.At, neighbors.Limit, neighbors.Offset = q.At, q.Limit, q.Offset
+				if err := s.ownerRows(ctx, bot, neighbors, &out, scope); err != nil {
 					return out, err
 				}
-				out.Nodes = append(out.Nodes, parents...)
 			}
 		}
 	}
-	rows, err := s.store.WorkNodes(ctx, bot, q)
-	if err != nil {
+	if err := s.ownerRows(ctx, bot, q, &out, scope); err != nil {
 		return out, err
 	}
-	if len(rows) > limit {
-		rows = rows[:limit]
-		out.NextCursor = s.pageCursor(scope, pageToken{Offset: q.Offset + limit, Revision: out.Revision})
+	if v.Anchor != "" {
+		seen := make(map[string]bool, len(out.Nodes))
+		out.Nodes = slices.DeleteFunc(out.Nodes, func(n domain.WorkNode) bool {
+			duplicate := seen[n.ID]
+			seen[n.ID] = true
+			return duplicate
+		})
 	}
-	out.Nodes = append(out.Nodes, rows...)
-	if q.Filter != "trash" {
+	if q.Filter != "trash" && !v.Map {
 		if err := s.evidence(ctx, bot, v, &out, page.Offset, limit); err != nil {
 			return out, err
 		}
@@ -132,7 +156,33 @@ func (s *Service) Owner(ctx context.Context, bot string, v View) (WorkPage, erro
 		}
 	}
 	s.addStatus(ctx, out.Nodes)
+	if v.Map {
+		for i := range out.Nodes {
+			out.Nodes[i].InputID = ""
+		}
+	}
 	return out, nil
+}
+
+func (s *Service) ownerRows(ctx context.Context, bot string, q domain.WorkQuery, out *WorkPage, scope string) error {
+	rows, err := s.store.WorkNodes(ctx, bot, q)
+	if err != nil {
+		return err
+	}
+	if len(rows) == q.Limit {
+		rows = rows[:q.Limit-1]
+		next := pageToken{Offset: q.Offset + len(rows), Revision: out.Revision}
+		if q.Compact {
+			next.BeforeRevision = rows[len(rows)-1].Revision
+		}
+		out.NextCursor = s.pageCursor(scope, next)
+	}
+	if len(out.Nodes) == 0 {
+		out.Nodes = rows
+	} else {
+		out.Nodes = append(out.Nodes, rows...)
+	}
+	return nil
 }
 
 func (s *Service) evidence(ctx context.Context, bot string, v View, out *WorkPage, offset, limit int) error {

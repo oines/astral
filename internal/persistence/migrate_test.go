@@ -44,7 +44,7 @@ func currentMigrationFixture(t *testing.T) (string, *sql.DB) {
 func migrationFixture(t *testing.T) (string, *sql.DB) {
 	t.Helper()
 	directory, db := currentMigrationFixture(t)
-	execMigrationSQL(t, db, "DROP TABLE work_nodes; DROP TABLE work_sources; DROP TABLE work_refs; DROP TABLE work_dependencies; DROP TABLE work_receipts; DROP TABLE auxiliary_usage; DELETE FROM goose_db_version WHERE version_id>3; PRAGMA user_version=3;")
+	execMigrationSQL(t, db, "DROP TABLE work_members; DROP TABLE work_nodes; DROP TABLE work_sources; DROP TABLE work_refs; DROP TABLE work_dependencies; DROP TABLE work_receipts; DROP TABLE auxiliary_usage; DELETE FROM goose_db_version WHERE version_id>3; PRAGMA user_version=3;")
 	return directory, db
 }
 
@@ -148,7 +148,7 @@ func TestMigrationAdoptsOnlySupportedBaselineAndIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execMigrationSQL(t, db, "DROP TABLE work_nodes; DROP TABLE work_sources; DROP TABLE work_refs; DROP TABLE work_dependencies; DROP TABLE work_receipts; DROP TABLE auxiliary_usage; DROP TABLE goose_db_version; PRAGMA user_version=3;")
+	execMigrationSQL(t, db, "DROP TABLE work_members; DROP TABLE work_nodes; DROP TABLE work_sources; DROP TABLE work_refs; DROP TABLE work_dependencies; DROP TABLE work_receipts; DROP TABLE auxiliary_usage; DROP TABLE goose_db_version; PRAGMA user_version=3;")
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}

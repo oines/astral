@@ -126,16 +126,24 @@ func systemDisplayName(name string, system *time.Location) (string, bool) {
 }
 
 func (s *Service) View(ctx context.Context) (View, error) {
+	view, _, err := s.ViewAndLocation(ctx)
+	return view, err
+}
+
+// ViewAndLocation uses the same preference for a response's zone name
+// and its timestamps, including when the Server uses a fixed system zone.
+func (s *Service) ViewAndLocation(ctx context.Context) (View, *time.Location, error) {
 	value, err := s.configured(ctx)
 	if err != nil {
-		return View{}, err
+		return View{}, nil, err
 	}
-	if err := s.Validate(value); err != nil {
-		return View{}, err
+	loc, err := s.Resolve(value)
+	if err != nil {
+		return View{}, nil, err
 	}
 	name, system, err := s.installed()
 	if err != nil {
-		return View{}, err
+		return View{}, nil, err
 	}
 	if name == "" {
 		name = "System"
@@ -150,7 +158,7 @@ func (s *Service) View(ctx context.Context) (View, error) {
 	} else {
 		view.BrowserCompatible = true // An explicit override passed IANA validation.
 	}
-	return view, nil
+	return view, loc, nil
 }
 
 func (s *Service) Location(ctx context.Context) (*time.Location, error) {

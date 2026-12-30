@@ -28,17 +28,6 @@ PY
 
 CLI subcommands (`context`, `sessions`, `search`, `outline`, `read`) are also available for one-shot checks. For direct HTTP, follow the examples in `astral-api/SKILL.md`. Fetch `local_api.capabilities_url` and follow the `history` capability's `read_url` for supported operations. If the Computer API is unavailable or the catalog omits `history`, report that history lookup is unavailable on this Computer.
 
-## Follow work graph references
-
-When the work graph is enabled, use its IDs directly in the history runner. An outline around a work record opens its creation context. Use the work tool with `op=get` to see other sources. User inputs (`u_`), applied reports (`r_`) and cited entries (`e_`) identify specific passages. Use actual IDs from the current graph.
-
-```python
-show_outline(outline(around=work_id, before_count=5, after_count=8))
-show_reads(read([input_id, report_id]))
-```
-
-Search hits and outline items can include `work_ids`. Follow those IDs with the work tool to inspect subsequent decisions. Use `cite(hit)` or `cite(step["result_ref"])` to get an evidence ID when linking a specific historical passage or saved tool result to new work. Check whether earlier instructions still apply.
-
 ## Read a saved tool result
 
 Use `outline(current_session(), view="steps")` to locate the call. On a paired step, `read_url` opens the call and `result_read_url` opens its saved result. Both use the `history` endpoint. Fetch only the needed passage with `read(step["result_read_url"], offset=0, length=2000)`. To continue, use the returned item's `end` as the next offset. Use `rollout` to check raw execution records, including errors with `trace=true`. Verify the outcome before repeating any action with side effects.
@@ -89,6 +78,8 @@ PY
 ```
 
 ### 2. Browse by time range or without keywords (typically 1 turn)
+
+History timestamps already use Astral's global timezone. Keep the returned offset when interpreting dates. Give `after` and `before` as RFC3339 timestamps with the offset for each boundary.
 
 List recent sessions with `sessions()` (filter by `cwd`, `source`, `title`, or `computer_id`) or use `current_session()` for this conversation, then call `outline(sid, view="user"|"dialogue")` to scan straight through any number of compactions without tool noise (`dialogue` also includes compaction `summary` milestones):
 

@@ -42,7 +42,7 @@ func TestStartupFailureRestoresBothStoresBeforeReleasingLock(t *testing.T) {
 			t.Fatal(err)
 		}
 		if name == "astral.db" {
-			if _, err = db.Exec("DROP TABLE work_nodes; DROP TABLE work_sources; DROP TABLE work_refs; DROP TABLE work_dependencies; DROP TABLE work_receipts; DROP TABLE auxiliary_usage; PRAGMA user_version=3"); err != nil {
+			if _, err = db.Exec("DROP TABLE work_members; DROP TABLE work_nodes; DROP TABLE work_sources; DROP TABLE work_refs; DROP TABLE work_dependencies; DROP TABLE work_receipts; DROP TABLE auxiliary_usage; PRAGMA user_version=3"); err != nil {
 				t.Fatal(err)
 			}
 		}

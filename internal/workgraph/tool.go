@@ -39,8 +39,9 @@ func (s *Service) Head(ctx context.Context, bot string) (int64, error) {
 // pageToken binds a cursor to its original query and authorization. Only the
 // owner needs the raw revision. A model read is checked against its live scope.
 type pageToken struct {
-	Offset   int   `json:"o"`
-	Revision int64 `json:"v,omitempty"`
+	Offset         int   `json:"o"`
+	Revision       int64 `json:"v,omitempty"`
+	BeforeRevision int64 `json:"b,omitempty"`
 }
 
 func (s *Service) pageMAC(scope string, data []byte) []byte {
@@ -78,7 +79,7 @@ func (s *Service) Execute(ctx context.Context, bot, session, execution string, a
 		if a.Title == nil {
 			return nil, domain.Invalid("A work title is required")
 		}
-		node := domain.WorkNode{SessionID: session, ExecutionID: execution, Title: *a.Title}
+		node := domain.WorkNode{SessionID: session, ExecutionID: execution, Title: *a.Title, Includes: unique(a.Includes)}
 		if a.Note != nil {
 			node.Note = *a.Note
 		}
@@ -94,7 +95,16 @@ func (s *Service) Execute(ctx context.Context, bot, session, execution string, a
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"id": id, "refs": node.Refs}, nil
+		result := map[string]any{"id": id, "title": node.Title, "version": 1}
+		if len(node.Refs) > 0 {
+			result["refs"] = node.Refs
+		}
+		if len(node.Includes) > 0 {
+			result["includes"] = node.Includes
+		}
+		return result, nil
+	case "update":
+		return s.update(ctx, bot, session, execution, a)
 	case "delete", "restore":
 		page, err := s.mutate(ctx, bot, session, WorkAction{Op: a.Op, Key: execution, IDs: a.IDs})
 		if err != nil {
@@ -111,6 +121,9 @@ type item struct {
 	CreatedAt time.Time  `json:"created_at"`
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 	ID        string     `json:"id"`
+	Version   int64      `json:"version,omitempty"`
+	Topics    []string   `json:"topics,omitempty"`
+	remaining int
 	Title     string     `json:"title"`
 	Note      string     `json:"note,omitempty"`
 	Refs      []string   `json:"refs,omitempty"`
@@ -127,6 +140,8 @@ type toolPage struct {
 	Items   []item     `json:"items,omitempty"`
 	Inputs  []item     `json:"inputs,omitempty"`
 	Outputs []item     `json:"outputs,omitempty"`
+	Topics  []item     `json:"topics,omitempty"`
+	Members []item     `json:"members,omitempty"`
 	Sources []evidence `json:"sources,omitempty"`
 	Recent  []evidence `json:"recent_evidence,omitempty"`
 	Next    string     `json:"next_cursor,omitempty"`
@@ -159,13 +174,21 @@ func (s *Service) readTool(ctx context.Context, bot, session string, a Args) (to
 	}
 	cursor := a.Cursor
 	a.Cursor = ""
-	scope := digest([]any{bot, session, allowed, a})
+	head, err := s.Head(ctx, bot)
+	if err != nil {
+		return out, err
+	}
+	// Invalidate a stale offset without exposing other sessions' revision numbers.
+	scope := digest([]any{bot, session, allowed, a, head})
 	page, err := s.decodePage(scope, cursor)
 	if err != nil {
 		return out, err
 	}
 	if a.Limit == 0 {
 		a.Limit = 12
+		if a.Op == "overview" {
+			a.Limit = 40
+		}
 	}
 	q := domain.WorkQuery{Limit: a.Limit + 1, Offset: page.Offset, Allowed: allowed}
 	dst := &out.Items
@@ -179,16 +202,17 @@ func (s *Service) readTool(ctx context.Context, bot, session string, a Args) (to
 			q.Filter = "trash"
 		}
 	case "overview":
-		q.Filter = "overview"
-		if page.Offset == 0 {
+		if page.Offset == 0 && a.ID == "" {
 			recent, err := s.store.WorkSources(ctx, bot, domain.WorkQuery{Allowed: allowed, SessionID: session, Limit: 8})
 			if err != nil {
 				return out, err
 			}
 			for _, e := range recent {
-				out.Recent = append(out.Recent, evidence{CreatedAt: e.CreatedAt.In(zone), ID: e.ID, Kind: e.Kind, WorkID: e.WorkID})
+				out.Recent = append(out.Recent, asEvidence(e, zone))
 			}
 		}
+		err = s.readOverview(ctx, bot, a, allowed, scope, page.Offset, zone, &out)
+		return out, err
 	case "get":
 		if !slices.Contains([]string{"", "both", "inputs", "outputs"}, a.Direction) {
 			return out, domain.Invalid("Unknown work direction")
@@ -203,37 +227,55 @@ func (s *Service) readTool(ctx context.Context, bot, session string, a Args) (to
 		}
 		target := asItem(n, zone)
 		target.Note = n.Note
+		target.Version = n.Version
 		out.Node = &target
-		if a.Direction != "outputs" {
-			// The node is complete. Page evidence and neighbors independently of
-			// the length of its author-supplied description.
-			limit := min(page.Offset+a.Limit, len(n.Refs))
-			if page.Offset < limit {
-				refs := n.Refs[page.Offset:limit]
-				visible := make(map[string]bool, len(refs))
-				inputs, err := s.store.WorkNodes(ctx, bot, domain.WorkQuery{IDs: refs, Limit: a.Limit, Allowed: allowed})
-				if err != nil {
-					return out, err
-				}
-				for _, v := range inputs {
-					out.Inputs = append(out.Inputs, asItem(v, zone))
-					visible[v.ID] = true
-				}
-				sources, err := s.store.WorkSources(ctx, bot, domain.WorkQuery{IDs: refs, Limit: a.Limit, Allowed: allowed})
-				if err != nil {
-					return out, err
-				}
-				for _, e := range sources {
-					out.Sources = append(out.Sources, evidence{CreatedAt: e.CreatedAt.In(zone), ID: e.ID, Kind: e.Kind, WorkID: e.WorkID})
-					visible[e.ID] = true
-				}
-				for _, id := range refs {
-					if visible[id] {
-						target.Refs = append(target.Refs, id)
-					}
-				}
-				if limit < len(n.Refs) {
-					out.Next = s.pageCursor(scope, pageToken{Offset: limit})
+		// Every neighbor list pages after authorization, including group members.
+		neighbors := func(query domain.WorkQuery, dst *[]item) error {
+			query.Allowed, query.Offset, query.Limit = allowed, page.Offset, a.Limit+1
+			rows, err := s.store.WorkNodes(ctx, bot, query)
+			if err != nil {
+				return err
+			}
+			if len(rows) > a.Limit {
+				out.Next = s.pageCursor(scope, pageToken{Offset: page.Offset + a.Limit})
+				rows = rows[:a.Limit]
+			}
+			for _, row := range rows {
+				*dst = append(*dst, asItem(row, zone))
+			}
+			return nil
+		}
+		if err = neighbors(domain.WorkQuery{MemberOf: n.ID}, &out.Topics); err != nil {
+			return out, err
+		}
+		if len(n.Includes) > 0 {
+			if err = neighbors(domain.WorkQuery{IDs: n.Includes}, &out.Members); err != nil {
+				return out, err
+			}
+		}
+		if a.Direction != "outputs" && len(n.Refs) > 0 {
+			if err = neighbors(domain.WorkQuery{IDs: n.Refs}, &out.Inputs); err != nil {
+				return out, err
+			}
+			cited, err := s.store.WorkSources(ctx, bot, domain.WorkQuery{IDs: n.Refs, Limit: a.Limit + 1, Offset: page.Offset, Allowed: allowed})
+			if err != nil {
+				return out, err
+			}
+			if len(cited) > a.Limit {
+				out.Next = s.pageCursor(scope, pageToken{Offset: page.Offset + a.Limit})
+				cited = cited[:a.Limit]
+			}
+			visible := make(map[string]bool, len(out.Inputs)+len(cited))
+			for _, in := range out.Inputs {
+				visible[in.ID] = true
+			}
+			for _, e := range cited {
+				out.Sources = append(out.Sources, asEvidence(e, zone))
+				visible[e.ID] = true
+			}
+			for _, id := range n.Refs {
+				if visible[id] {
+					target.Refs = append(target.Refs, id)
 				}
 			}
 		}
@@ -246,7 +288,7 @@ func (s *Service) readTool(ctx context.Context, bot, session string, a Args) (to
 			sources = sources[:a.Limit]
 		}
 		for _, e := range sources {
-			out.Sources = append(out.Sources, evidence{CreatedAt: e.CreatedAt.In(zone), ID: e.ID, Kind: e.Kind, WorkID: e.WorkID})
+			out.Sources = append(out.Sources, asEvidence(e, zone))
 		}
 		if a.Direction == "inputs" {
 			return out, nil
@@ -262,34 +304,12 @@ func (s *Service) readTool(ctx context.Context, bot, session string, a Args) (to
 		out.Next = s.pageCursor(scope, pageToken{Offset: q.Offset + a.Limit})
 		rows = rows[:a.Limit]
 	}
-	// Check the current targets in one batch. An earlier parent may have
-	// been deleted or moved outside the caller's access scope.
-	active := map[string]bool{}
-	if a.Op == "overview" {
-		var refs []string
-		for _, n := range rows {
-			refs = append(refs, workRefs(n)...)
-		}
-		if len(refs) > 0 {
-			nodes, err := s.store.WorkNodes(ctx, bot, domain.WorkQuery{IDs: unique(refs), Filter: "active", Allowed: allowed, Limit: len(refs)})
-			if err != nil {
-				return out, err
-			}
-			for _, n := range nodes {
-				active[n.ID] = true
-			}
-		}
-	}
 	for _, n := range rows {
-		v := asItem(n, zone)
-		if a.Op == "overview" {
-			for _, id := range n.Refs {
-				if !strings.HasPrefix(id, "w_") || active[id] {
-					v.Refs = append(v.Refs, id)
-				}
-			}
-		}
-		*dst = append(*dst, v)
+		*dst = append(*dst, asItem(n, zone))
 	}
 	return out, nil
+}
+
+func asEvidence(e domain.WorkSource, zone *time.Location) evidence {
+	return evidence{CreatedAt: e.CreatedAt.In(zone), ID: e.ID, Kind: e.Kind, WorkID: e.WorkID}
 }

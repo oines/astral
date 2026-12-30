@@ -15,6 +15,7 @@ import { prepareInputAttempt, sameInputContent } from '../lib/input-attempt'
 import { useAppStore } from '../stores/app'
 import ModelSelection from './ModelSelection.vue'
 import ComposerContext from './ComposerContext.vue'
+import ComposerWorkRefs from './ComposerWorkRefs.vue'
 import TemporaryComputerDialog from './TemporaryComputerDialog.vue'
 import type { ModelSelection as Selection } from '../lib/model-reasoning'
 import { modelUnavailableLabel } from '../lib/model-availability'
@@ -39,7 +40,10 @@ const { t, locale } = useI18n()
 const draftKey = props.view.id || `new:${props.view.agent_id}`
 if (!app.drafts[draftKey]) app.drafts[draftKey] = { text: '', files: [] }
 const draft = app.drafts[draftKey]!
-const workRefs = computed(() => draft.quoted || [])
+const workEnabled = computed(() => app.workGraphEnabled && props.view.agent_id === app.activeAgentID)
+const workRefs = computed(() => workEnabled.value ? draft.quoted || [] : [])
+// Keep a large selection out of the typing path. Preserve its order on send.
+const workIDs = computed(() => workRefs.value.map(item => item.id))
 const text = computed({ get: () => draft.text, set: value => { draft.text = value } })
 const files = computed({ get: () => draft.files, set: value => { draft.files = value } })
 const attempt = computed({ get: () => draft.attempt, set: value => { draft.attempt = value } })
@@ -84,7 +88,7 @@ function openActions(open: boolean) {
 const sendLabel = computed(() => editing.value ? t('save') : !text.value.trim() && !files.value.length && canContinue.value ? t('continue') : retrying.value ? t('retry') : running.value ? t(mode.value === 'follow_up' ? 'queueMessage' : 'steerNow') : t('send'))
 const inputContent = computed(() => ({
   text: text.value, files: files.value.map(file => file.uri), mode: mode.value,
-  ...(workRefs.value.length ? { work_refs: workRefs.value.map(item => item.id) } : {}),
+  ...(workIDs.value.length ? { work_refs: workIDs.value } : {}),
 }))
 const retrying = computed(() => !busy.value && attempt.value && sameInputContent(attempt.value, inputContent.value))
 watch(inputContent, () => { if (!busy.value) error.value = '' })
@@ -140,7 +144,7 @@ function quoteFile(sessionID: string, file: PreviewFile) {
     input.setSelectionRange(input.value.length, input.value.length)
   }
 }
-const canReferenceWork = computed(() => !view.value.archived && isRootSession.value && !busy.value && !editing.value)
+const canReferenceWork = computed(() => workEnabled.value && !view.value.archived && isRootSession.value && !busy.value && !editing.value)
 function quoteWork(scope: WorkScope, refs: WorkRef[]) {
   if (!canReferenceWork.value || !ownsWorkDraft(scope, props.view)) return false
   draft.quoted = workReferences(draft, refs)
@@ -247,6 +251,7 @@ async function send(overrideMode?: string) {
   busy.value = true
   error.value = ''
   try {
+    const quotes = workRefs.value
     await ensureSession()
     const sessionID = view.value.id
     const current = await prepareInputAttempt(attempt.value, { ...inputContent.value, mode: overrideMode || mode.value }, async id => {
@@ -254,6 +259,7 @@ async function send(overrideMode?: string) {
       if (result.response?.status !== 404 && result.error) throw result.error
       return result.data
     })
+    if (quotes.length && quotes !== workRefs.value) return
     if (files.value.some(({ file }) => originalSourceChanged(file))) throw new Error(t('originalComputerChanged'))
     attempt.value = current
     try {
@@ -595,26 +601,14 @@ watch(() => props.view.agent_id, () => { homeSelection.value = {}; error.value =
             v-if="attachments.length || addingFiles || !editing && workRefs.length"
             class="attachment-tray"
           >
-            <span
-              v-for="work in editing ? [] : workRefs"
-              :key="work.id"
-              class="attachment-chip work-chip"
-              :title="work.title"
-            >
-              <button
-                type="button"
-                class="attachment-preview-file"
-                :disabled="!work.title"
-                :aria-label="t('work.locate')"
-                @click="surface.graph(view.agent_id, [work.id])"
-              ><CornerDownRight /><span>{{ work.title || t('work.missing') }}</span></button>
-              <button
-                type="button"
-                :disabled="busy"
-                :aria-label="t('work.removeRef', { title: work.title })"
-                @click="removeWorkRef(draft, work.id)"
-              ><X /></button>
-            </span>
+            <ComposerWorkRefs
+              v-if="!editing && workRefs.length"
+              :items="workRefs"
+              :busy="busy"
+              @locate="surface.graph(view.agent_id, [$event])"
+              @remove="removeWorkRef(draft, $event)"
+              @clear="draft.quoted = undefined"
+            />
             <span
               v-for="(file, i) in attachments"
               :key="file.id"

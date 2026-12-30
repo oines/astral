@@ -87,7 +87,7 @@ func workUnion(a, b []string) []string {
 	return ids
 }
 
-func (tx *Tx) workReceipt(ctx context.Context, agentID, opKey, digest string) ([]domain.WorkNode, bool, error) {
+func (tx *Tx) workReceipt(ctx context.Context, agentID, opKey, digest string, idsOnly bool) ([]domain.WorkNode, bool, error) {
 	w := tx.store.workSQL()
 	var previous string
 	var revisions []byte
@@ -112,8 +112,21 @@ func (tx *Tx) workReceipt(ctx context.Context, agentID, opKey, digest string) ([
 		if w.pg {
 			list = "SELECT value::bigint FROM jsonb_array_elements_text($2::jsonb)"
 		}
-		err = tx.store.each(ctx, tx.tx, "SELECT "+w.projection()+" FROM "+w.nodes+" n WHERE "+w.scope("n")+
+		fields := w.projection()
+		if idsOnly {
+			fields = "n.id,n.revision"
+			nodes = make([]domain.WorkNode, 0, len(ids))
+		}
+		err = tx.store.each(ctx, tx.tx, "SELECT "+fields+" FROM "+w.nodes+" n WHERE "+w.scope("n")+
 			"n.agent_id=$1 AND n.revision IN ("+list+") ORDER BY n.revision", []any{agentID, string(revisions)}, func(r scanner) error {
+			if idsOnly {
+				var n domain.WorkNode
+				if err := r.Scan(&n.ID, &n.Revision); err != nil {
+					return err
+				}
+				nodes = append(nodes, n)
+				return nil
+			}
 			var raw []byte
 			var origins string
 			if err := r.Scan(&raw, &origins); err != nil {
@@ -133,7 +146,7 @@ func (tx *Tx) workReceipt(ctx context.Context, agentID, opKey, digest string) ([
 	return nodes, true, err
 }
 
-func (tx *Tx) saveWork(ctx context.Context, agentID string, n domain.WorkNode) error {
+func (tx *Tx) saveWork(ctx context.Context, agentID string, n domain.WorkNode, previous []string) error {
 	w := tx.store.workSQL()
 	key := ChangeKey{Kind: WorkGraphKind, ID: agentID}
 	if n.Version > 1 {
@@ -171,10 +184,15 @@ func (tx *Tx) saveWork(ctx context.Context, agentID string, n domain.WorkNode) e
 		return domain.Conflict("work already exists")
 	}
 	var deps []string
-	if n.Version == 1 {
+	if n.Version == 1 || n.Action == "update" {
 		deps = n.Dependencies
 	}
-	return tx.indexWork(ctx, key, n.ID, n.Revision, n.Refs, deps, nil)
+	if len(n.Includes) > 0 {
+		if err := tx.indexMembers(ctx, key, n); err != nil {
+			return err
+		}
+	}
+	return tx.indexWork(ctx, key, n.ID, n.Revision, n.Refs, deps, previous)
 }
 
 const workSequenceKind = "work_sequence"
@@ -233,7 +251,11 @@ func (tx *Tx) WriteWork(ctx context.Context, agentID string, cmd domain.WorkWrit
 		return nil, domain.Invalid("missing work owner")
 	}
 	switch cmd.Op {
-	case "add", "delete", "restore", "purge", "clear":
+	case "add", "update", "delete", "restore", "purge", "clear":
+	case "empty_trash":
+		if len(cmd.IDs) != 0 || cmd.IfRevision <= 0 {
+			return nil, domain.Invalid("Confirm the current graph revision to empty the entire trash")
+		}
 	default:
 		return nil, domain.Invalid("invalid work mutation")
 	}
@@ -246,7 +268,7 @@ func (tx *Tx) WriteWork(ctx context.Context, agentID string, cmd domain.WorkWrit
 			h := sha256.Sum256(raw)
 			cmd.Digest = hex.EncodeToString(h[:])
 		}
-		if nodes, ok, err := tx.workReceipt(ctx, agentID, cmd.Key, cmd.Digest); ok || err != nil {
+		if nodes, ok, err := tx.workReceipt(ctx, agentID, cmd.Key, cmd.Digest, cmd.IDsOnly); ok || err != nil {
 			return nodes, err
 		}
 	}
@@ -259,7 +281,8 @@ func (tx *Tx) WriteWork(ctx context.Context, agentID string, cmd domain.WorkWrit
 	}
 	now := time.Now().UTC()
 	var out []domain.WorkNode
-	if cmd.Op == "add" {
+	switch cmd.Op {
+	case "add":
 		n := cmd.Node
 		if n.SessionID == "" {
 			return nil, domain.Invalid("missing work origin")
@@ -270,61 +293,88 @@ func (tx *Tx) WriteWork(ctx context.Context, agentID string, cmd domain.WorkWrit
 		if n.CreatedAt.IsZero() {
 			n.CreatedAt = now
 		}
+		if len(n.Includes) > 0 {
+			n.Includes = workUnion(nil, n.Includes)
+			if err = tx.checkWorkCycle(ctx, agentID, n, n.Includes, false); err != nil {
+				return nil, err
+			}
+		}
 		n.Dependencies = workUnion(n.Dependencies, []string{n.SessionID})
 		n.Actor, n.Action, n.Status = cmd.Actor, cmd.Op, ""
 		n.Version, n.Revision, n.UpdatedAt, n.ObservedAt = 1, head+1, now, now
-		if err = tx.saveWork(ctx, agentID, n); err != nil {
+		if err = tx.saveWork(ctx, agentID, n, nil); err != nil {
 			return nil, err
 		}
 		out = []domain.WorkNode{n}
-	} else {
+	case "update":
+		out, err = tx.updateWork(ctx, agentID, cmd, head+1, now)
+		if err != nil {
+			return nil, err
+		}
+	default:
 		ids := cmd.IDs
-		if cmd.Op == "clear" {
+		// The first reserved revision identifies this removal across storage
+		// pages and retries. No clock, client-supplied or project IDs needed.
+		batch := head + 1
+		all := cmd.Op == "clear" || cmd.Op == "empty_trash"
+		purge := cmd.Op == "purge" || cmd.Op == "empty_trash"
+		if all {
 			ids = nil
 		} else if len(ids) == 0 {
 			return nil, domain.Invalid("missing work records")
 		}
 		ids = workUnion(nil, ids)
-		q := domain.WorkQuery{IDs: ids, Limit: len(ids)}
-		if cmd.Op == "restore" || cmd.Op == "purge" {
+		q := domain.WorkQuery{Limit: 256}
+		if cmd.Op == "restore" || purge {
 			q.Filter = "trash"
 		}
-		// Clearing a large graph uses fixed-size pages. The next page always
-		// starts at the front because each write retires the previous one.
-		if cmd.Op == "clear" {
-			q.Limit = 256
+		if !all {
+			out = make([]domain.WorkNode, 0, len(ids))
 		}
 		for {
+			// Bound the number of complete notes held at once. A clear
+			// always starts at the front as each write retires a row.
+			if !all {
+				q.Limit = len(ids)
+				if cmd.IDsOnly {
+					q.Limit = min(q.Limit, 256)
+				}
+				q.IDs, ids = ids[:q.Limit], ids[q.Limit:]
+			}
 			nodes, err := tx.WorkNodes(ctx, agentID, q)
 			if err != nil {
 				return nil, err
 			}
-			if cmd.Op != "clear" && len(nodes) != len(ids) {
+			if !all && len(nodes) != q.Limit {
 				return nil, domain.Missing("work", "")
 			}
 			for _, n := range nodes {
 				head++
-				if cmd.Op == "purge" {
+				if purge {
 					n, err = tx.eraseWork(ctx, agentID, n.ID, head, now)
 				} else {
 					if cmd.Op == "restore" {
 						n.DeletedAt = nil
+						n.DeleteBatch = 0
 					} else {
 						n.DeletedAt = &now
+						n.DeleteBatch = batch
 					}
 					n.Version++
 					n.Revision, n.UpdatedAt, n.ObservedAt = head, now, now
 					n.Actor, n.Action, n.Status = cmd.Actor, cmd.Op, ""
-					err = tx.saveWork(ctx, agentID, n)
+					err = tx.saveWork(ctx, agentID, n, nil)
 				}
 				if err != nil {
 					return nil, err
 				}
-				if cmd.Op != "clear" {
+				if cmd.Op == "clear" || cmd.IDsOnly && !all {
+					out = append(out, domain.WorkNode{ID: n.ID, Revision: n.Revision})
+				} else if !all {
 					out = append(out, n)
 				}
 			}
-			if cmd.Op != "clear" || len(nodes) < q.Limit {
+			if !all && len(ids) == 0 || all && len(nodes) < q.Limit {
 				break
 			}
 		}

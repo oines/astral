@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyWorkDelta, workAge, type WorkNode, type WorkPage } from './work-graph'
+import { mergeWorkMap, selectDownstream, workAge, type WorkNode, type WorkPage } from './work-graph'
 import { workReferences, removeWorkRef, workEntry, entryWorkIDs, ownsWorkDraft } from './work-refs'
 import type { Entry } from './types'
 import { sameInputContent } from './input-attempt'
@@ -17,6 +17,33 @@ const page: WorkPage = {
     { id: 'u_1', kind: 'user', created_at: timestamp(1), observed_at: timestamp(1), session_id: 'chat', refs: ['w_2'] },
   ],
 }
+
+describe('downstream selection', () => {
+  const graph = (...nodes: WorkNode[]) => new Map(nodes.map(n => [n.id, n]))
+
+  it('selects a whole fork and both joins from its origin, regardless of page order', () => {
+    const branches = Array.from({ length: 6 }, (_, i) => node('w_' + (46 + i), i + 2, ['w_45', 'u_1']))
+    const refs = branches.map(n => n.id)
+    const nodes = graph(
+      node('w_54', 10, ['w_52', 'w_53', ...refs]), node('w_53', 9, ['w_45', 'w_52']),
+      node('w_52', 8, refs), ...branches, node('w_45', 1),
+    )
+    expect(selectDownstream(nodes, 'w_45')).toEqual(['w_45', ...refs, 'w_52', 'w_53', 'w_54'])
+    expect(selectDownstream(nodes, 'w_46')).toEqual(['w_46'])
+    expect(selectDownstream(nodes, 'w_54')).toEqual(['w_54'])
+  })
+
+  it('stops at shared work, even when another input is outside the current page', () => {
+    const nodes = graph(
+      { ...node('w_1', 1), includes: ['w_2'] }, node('w_2', 2),
+      node('w_3', 3, ['w_1', 'r_3', 'e_4']), node('w_4', 4, ['w_3', 'w_other']),
+      node('w_5', 5, ['w_4']), node('w_6', 6, ['w_1', 'w_2']),
+    )
+    expect(selectDownstream(nodes, 'w_1')).toEqual(['w_1', 'w_3'])
+    expect(selectDownstream(nodes, 'w_4')).toEqual(['w_4', 'w_5'])
+    expect(selectDownstream(nodes, 'w_other')).toEqual([])
+  })
+})
 
 describe('relative time in work previews', () => {
   const now = new Date('2026-12-30T16:03:00Z')
@@ -47,21 +74,21 @@ describe('work graph windows and evidence', () => {
   })
   it('preserves the current window on a heartbeat, including a reused child changing status', () => {
     const delta = { nodes: [], sources: [], revision: 2 }
-    expect(applyWorkDelta(page, delta, {})).toBe(page)
-    const result = applyWorkDelta(page, { ...delta, statuses: { w_1: 'running' } }, {})
+    expect(mergeWorkMap(page, delta, false)).toBe(page)
+    const result = mergeWorkMap(page, { ...delta, statuses: { w_1: 'running' } }, false)
     expect(result?.nodes[1]?.status).toBe('running')
     expect(result?.nodes[0]).toBe(page.nodes[0])
     expect(result?.sources).toBe(page.sources)
   })
-  it('merges regular work, reloading the server window after a deletion or in the trash', () => {
-    const delta = { nodes: [node('w_2', 3), { ...node('w_3', 4), session_id: 'elsewhere' }], sources: [], revision: 4 }
-    const query = { session_id: 'chat', filter: 'active' }
-    expect(applyWorkDelta(page, delta, query)?.nodes).toEqual([delta.nodes[0], page.nodes[1]])
-    expect(applyWorkDelta(page, delta, {})).toEqual(applyWorkDelta(page, delta, { filter: 'all' }))
-    expect(applyWorkDelta(page, delta, { filter: 'trash' })).toBeUndefined()
-    expect(applyWorkDelta(page, { ...delta, nodes: [{ ...node('w_1', 3), deleted_at: timestamp(3) }] }, query)).toBeUndefined()
-    expect(applyWorkDelta(page, delta, { child_session_id: 'child' })).toBeUndefined()
-    expect(applyWorkDelta(page, { ...delta, next_cursor: 'opaque' }, query)).toBeUndefined()
+  it('moves deleted, restored and permanently deleted work across the two maps', () => {
+    const deleted = { ...node('w_1', 3), deleted_at: timestamp(3) }
+    const empty = { ...page, nodes: [] }
+    const delta = { nodes: [deleted, node('w_3', 4)], sources: [], revision: 4 }
+    expect(mergeWorkMap(page, delta, false).nodes).toEqual([delta.nodes[1], page.nodes[0]])
+    const trash = mergeWorkMap(empty, delta, true)
+    expect(trash.nodes).toEqual([deleted])
+    expect(mergeWorkMap(trash, { ...delta, revision: 5, nodes: [node('w_1', 5)] }, true).nodes).toEqual([])
+    expect(mergeWorkMap(trash, { ...delta, revision: 5, nodes: [{ ...deleted, action: 'purge' }] }, true).nodes).toEqual([])
   })
 })
 

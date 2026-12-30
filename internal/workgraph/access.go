@@ -14,11 +14,12 @@ import (
 type reader interface {
 	persistence.SessionAccessReader
 	WorkNode(context.Context, string, string) (domain.WorkNode, error)
+	WorkOrigins(context.Context, string, []string, bool) ([]string, error)
 	WorkSource(context.Context, string, string) (domain.WorkSource, error)
 }
 
 func unavailable() error {
-	return &domain.Error{Status: 404, Code: "reference_unavailable", Message: "Work reference is unavailable"}
+	return &domain.Error{Status: 404, Code: "reference_unavailable", Message: "One or more references are unavailable here. Use work with op=find or op=overview to locate accessible records."}
 }
 
 func checkBot(ctx context.Context, r persistence.SessionAccessReader, bot string) error {
@@ -28,6 +29,9 @@ func checkBot(ctx context.Context, r persistence.SessionAccessReader, bot string
 	}
 	if a.Deletion {
 		return domain.Missing("Bot", bot)
+	}
+	if a.WorkGraphDisabled {
+		return domain.Missing("Resource", "")
 	}
 	return nil
 }
@@ -199,6 +203,21 @@ func (a *access) nodeIncludingTrash(id string) (domain.WorkNode, error) {
 	}
 	return n, a.authorize(n.SessionID, n.Dependencies)
 }
+func (a *access) selection(ids []string, includeTrash bool) ([]string, error) {
+	origins, err := a.r.WorkOrigins(a.ctx, a.bot, ids, includeTrash)
+	if domain.IsMissing(err) {
+		return nil, unavailable()
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range origins {
+		if err := a.visible(id); err != nil {
+			return nil, err
+		}
+	}
+	return origins, nil
+}
 func (a *access) source(id string) (domain.WorkSource, error) {
 	e, err := a.r.WorkSource(a.ctx, a.bot, id)
 	if domain.IsMissing(err) {
@@ -222,9 +241,18 @@ func unique(ids []string) []string {
 }
 
 // New records only reference work and evidence already committed and
-// available to the caller. The record and its references are immutable.
+// available to the caller. A correction also verifies the original chronology.
 func (a *access) refs(refs []string) ([]string, []string, error) {
 	ids := unique(refs)
+	// A selection from the map consists exclusively of work IDs. Mixed
+	// evidence still requires the per-source visibility checks below.
+	if len(ids) > 1 && !slices.ContainsFunc(ids, func(id string) bool { return !strings.HasPrefix(id, "w_") }) {
+		deps, err := a.selection(ids, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		return ids, deps, nil
+	}
 	var deps []string
 	for _, id := range ids {
 		if strings.HasPrefix(id, "w_") {

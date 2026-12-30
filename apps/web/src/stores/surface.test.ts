@@ -34,6 +34,25 @@ describe('the contextual workspace', () => {
     surface.forgetSessions(new Set(['new']))
     expect(workspace.hasTab('board')).toBe(false)
   })
+  it('keeps graph and reused child tabs in the draft, including nested children, until a Bot switch', () => {
+    const surface = useSurfaceStore()
+    surface.open({ kind: 'host', id: 'board', title: 'Board' })
+    surface.graph('bot')
+    const parent = { id: 'earlier', title: 'Earlier' }
+    surface.openSubagent(child('agent', parent.id), parent, 'latest')
+    const key = surface.current!.key
+    const assignment = { session_id: 'agent', entry_id: 'first-task' }
+    surface.openSubagent(child('agent', parent.id), parent, assignment)
+    expect(surface.current).toMatchObject({ key, assignment })
+    surface.openSubagent(child('nested', 'agent'), { id: 'agent', title: 'Agent' })
+    expect(surface.rootID).toBe('')
+    expect(surface.tabs.map(tab => tab.id)).toEqual(['board', 'bot', 'agent', 'nested'])
+    surface.clearDraftWork()
+    surface.startSession('new')
+    expect(surface.tabs.map(tab => tab.id)).toEqual(['board'])
+    expect(surface.current?.id).toBe('board')
+  })
+
   it('publishes the first file immediately when layout observes the current tab synchronously', () => {
     const surface = useSurfaceStore()
     surface.setSession('root')

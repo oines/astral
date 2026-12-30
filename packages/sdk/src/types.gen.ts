@@ -735,6 +735,7 @@ export type AstralInternalDomainAgent = {
     revision: number;
     search_provider_id?: string;
     updated_at: string;
+    work_graph_disabled?: boolean;
 };
 
 export type AstralInternalDomainAttachment = {
@@ -1279,10 +1280,12 @@ export type AstralInternalDomainWorkNode = {
     actor?: string;
     child_session_id?: string;
     created_at: string;
+    delete_batch?: number;
     deleted_at?: string;
     entry_id?: string;
     execution_id?: string;
     id: string;
+    includes?: Array<string>;
     input_id?: string;
     note?: string;
     observed_at: string;
@@ -1361,6 +1364,7 @@ export type AstralInternalGatewayContext = {
     capabilities_url: string;
     cwd: string;
     default_conversation_id?: string;
+    history_references_url?: string;
     session: AstralInternalDomainSession;
     source_computer_id: string;
     timezone: AstralInternalTimezoneView;
@@ -2676,6 +2680,7 @@ export type AstralInternalWakeReceipt = {
 
 export type AstralInternalWorkgraphWorkAction = {
     ids?: Array<string>;
+    ids_only?: boolean;
     if_revision?: number;
     key?: string;
     op: string;
@@ -3022,6 +3027,7 @@ export type WorkGraphData = {
         q?: string;
         ids?: string;
         anchor?: string;
+        view?: string;
         entry_id?: string;
         execution_id?: string;
         input_id?: string;

@@ -1,5 +1,7 @@
-import { layoutWork, type WorkPoint } from './work-layout'
+import { layoutWork, type WorkMeasurements, type WorkPoint, type WorkViewport } from './work-layout'
 
-self.onmessage = ({ data }: MessageEvent<{ points: WorkPoint[]; vertical: boolean; serial: number }>) => {
-  self.postMessage({ layout: layoutWork(data.points, data.vertical), serial: data.serial })
+const measurements: WorkMeasurements = { width: 0, height: 0, blocks: new Map() }
+self.onmessage = ({ data }: MessageEvent<{ points: WorkPoint[]; view: WorkViewport; columns: number; serial: number; folded?: string[] }>) => {
+  const layout = layoutWork(data.points, data.view, data.columns, data.folded, measurements)
+  self.postMessage({ layout, serial: data.serial })
 }

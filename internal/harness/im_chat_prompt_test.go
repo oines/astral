@@ -115,7 +115,7 @@ func TestIMChatMetadataUpdatesDuringRunAndKeepsFrozenRequestsAndHistory(t *testi
 	}
 	f.idle(t, child.ID)
 	view, err := f.service.InspectContext(f.ctx, child.ID)
-	if err != nil || withoutPromptIdentity(view.Request.SystemPrompt) != fullWebPrompt {
+	if err != nil || withoutPromptIdentity(view.Request.SystemPrompt) != composeSystemPrompt(fullWebPrompt, "", false) {
 		t.Fatalf("Fork inherited a live IM context: %v", err)
 	}
 	found := false

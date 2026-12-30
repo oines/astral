@@ -473,6 +473,8 @@ func (r *runtime) replaceTools(ctx context.Context, record domain.Session, catal
 			failFeed()
 		}
 	}
+	oldGraph := r.registeredWithoutGraph
+	r.registeredWithoutGraph = r.workDisabled.Load()
 	r.mcpDefinitions, r.applicationTools = catalog, application
 	next, err := core.OpenSession(persist, r.coreConfig(record), r.id)
 	if err == nil {
@@ -483,6 +485,7 @@ func (r *runtime) replaceTools(ctx context.Context, record domain.Session, catal
 		if next != nil {
 			_ = next.Close(persist)
 		}
+		r.registeredWithoutGraph = oldGraph
 		r.mcpDefinitions, r.applicationTools = previous, oldTools
 		recovery, rollbackErr := core.OpenSession(persist, r.coreConfig(record), r.id)
 		if rollbackErr != nil {

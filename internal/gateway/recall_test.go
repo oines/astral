@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/channels"
@@ -117,12 +118,44 @@ func TestRecallThroughComputerGatewayWithoutUsableModel(t *testing.T) {
 			t.Fatalf("%s %s: status=%d body=%+v", method, path, response.StatusCode, output)
 		}
 	}
+	var pref struct {
+		domain.Meta
+		domain.Preferences
+	}
+	if err := p.Store.Get(p.Context, "preferences", "owner", &pref); err != nil && !domain.IsMissing(err) {
+		t.Fatal(err)
+	}
+	setZone := func(name string) {
+		t.Helper()
+		pref.ID, pref.Timezone = "owner", name
+		if err := p.Store.Save(p.Context, "preferences", &pref.Meta, &pref); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertZone := func(stamps ...time.Time) {
+		t.Helper()
+		loc, err := time.LoadLocation(pref.Timezone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stamp := range stamps {
+			_, offset := stamp.Zone()
+			if _, want := stamp.In(loc).Zone(); stamp.IsZero() || offset != want {
+				t.Errorf("got %v, expected %s", stamp, pref.Timezone)
+			}
+		}
+	}
+	setZone("Asia/Shanghai")
+	var info Context
+	call("GET", "/v1/context", nil, &info, 200)
+	assertZone(info.Session.CreatedAt, info.Session.UpdatedAt, info.Agent.CreatedAt, info.Agent.UpdatedAt)
 	var catalog recall.SessionPage
 	call("GET", "/v1/sessions?limit=1", nil, &catalog, 200)
 	ids := []string{}
 	for {
 		for _, session := range catalog.Items {
 			ids = append(ids, session.ID)
+			assertZone(session.CreatedAt, session.LastActivityAt)
 		}
 		if catalog.NextCursor == "" {
 			break
@@ -139,6 +172,7 @@ func TestRecallThroughComputerGatewayWithoutUsableModel(t *testing.T) {
 	if len(hits.Hits) != 1 || hits.Hits[0].Start < 4000 || hits.NextCursor == "" {
 		t.Fatalf("deep match missing: %+v", hits)
 	}
+	assertZone(hits.Hits[0].Time)
 	var grouped recall.SearchPage
 	call("POST", "/v1/sessions/search", recall.SearchRequest{Query: "电脑", GroupBy: "session", MaxPerSession: 1, Limit: 10}, &grouped, 200)
 	if len(grouped.Hits) != 1 || grouped.Hits[0].SessionMatchCount < 1 {
@@ -148,6 +182,9 @@ func TestRecallThroughComputerGatewayWithoutUsableModel(t *testing.T) {
 	call("GET", "/v1/sessions/"+p.Session.ID+"/outline?view=steps&around="+url.QueryEscape(hits.Hits[0].Ref)+"&before_count=5&after_count=5", nil, &outline, 200)
 	if len(outline.Items) < 2 || outline.View != "steps" {
 		t.Fatalf("outline around ref: %+v", outline)
+	}
+	for _, step := range outline.Items {
+		assertZone(step.Time)
 	}
 	toolIndex := slices.IndexFunc(outline.Items, func(step recall.OutlineItem) bool { return step.ToolName == "exec_command" })
 	if toolIndex < 0 {
@@ -160,12 +197,16 @@ func TestRecallThroughComputerGatewayWithoutUsableModel(t *testing.T) {
 		if len(page.Items) != 1 || page.Items[0].Kind != kind || !strings.Contains(page.Items[0].Text, "saved_result") {
 			t.Fatalf("outline did not link to the saved %s: %+v", kind, page)
 		}
+		assertZone(page.Items[0].Time)
 	}
 	var userOutline recall.OutlinePage
 	call("GET", "/v1/sessions/"+p.Session.ID+"/outline?view=user&limit=10", nil, &userOutline, 200)
 	if len(userOutline.Items) != 1 || userOutline.Items[0].Role != "user" {
 		t.Fatalf("user outline: %+v", userOutline)
 	}
+	// An existing cursor and an original read URL keep the same instant
+	// when the user changes timezones between requests.
+	setZone("America/New_York")
 	var more recall.SearchPage
 	call("POST", "/v1/sessions/search", map[string]any{"cursor": hits.NextCursor}, &more, 200)
 	if len(more.Hits) != 1 || more.NextCursor != "" || more.Hits[0].Start <= hits.Hits[0].Start {
@@ -175,6 +216,10 @@ func TestRecallThroughComputerGatewayWithoutUsableModel(t *testing.T) {
 	call("GET", hits.Hits[0].ReadURL+"&before=0&after=0&length=100", nil, &around, 200)
 	if len(around.Items) != 1 || !strings.Contains(around.Items[0].Text, "first decision") {
 		t.Fatalf("anchored read: %+v", around)
+	}
+	assertZone(more.Hits[0].Time, around.Items[0].Time)
+	if !hits.Hits[0].Time.Equal(around.Items[0].Time) || !more.Hits[0].Time.Equal(around.Items[0].Time) {
+		t.Fatal("timezone change moved the original entry")
 	}
 	var filtered recall.SessionPage
 	call("GET", "/v1/sessions?archived=true", nil, &filtered, 200)

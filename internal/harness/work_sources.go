@@ -171,6 +171,11 @@ func (w *workSourceWorker) sync(ctx context.Context, id string, create bool, ref
 	if err != nil || saved == "" && !create {
 		return err
 	}
+	// Includes recovery of dormant sessions after restart. An old checkpoint
+	// must not cause any history reads while its Bot is paused.
+	if !create && !s.WorkGraphAvailable(id) {
+		return nil
+	}
 	var cursor workSourceCursor
 	if saved != "" {
 		if err = json.Unmarshal([]byte(saved), &cursor); err != nil {
@@ -276,6 +281,13 @@ func (w *workSourceWorker) sync(ctx context.Context, id string, create bool, ref
 			return err
 		}
 		if session.Deletion != nil {
+			return nil
+		}
+		var bot domain.Agent
+		if err := tx.Get(ctx, "agents", session.AgentID, &bot); err != nil {
+			return err
+		}
+		if bot.WorkGraphDisabled || bot.Deletion {
 			return nil
 		}
 		for i := len(sources) - 1; i >= 0; i-- {

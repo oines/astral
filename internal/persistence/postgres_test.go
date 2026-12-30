@@ -282,6 +282,7 @@ func TestPostgresRuntimeScope(t *testing.T) {
 		}
 		addGraph(t, s, "w_root")
 		addGraph(t, s, "w_next", "w_root")
+		saveGraph(t, s, domain.WorkWrite{Op: "add", Key: "topic", Node: domain.WorkNode{SessionID: "shared", Title: "topic", Includes: []string{"w_root"}}})
 		if err := s.Update(ctx, func(tx *Tx) error {
 			return tx.PutWorkSource(ctx, workBot, domain.WorkSource{ID: "u_1", Kind: "input", SessionID: "shared"})
 		}); err != nil {
@@ -289,7 +290,7 @@ func TestPostgresRuntimeScope(t *testing.T) {
 		}
 		if err := s.View(ctx, func(r *ReadTx) error {
 			var n int
-			for table, want := range map[string]int{"work_nodes": 2, "work_sources": 1, "work_refs": 1, "work_dependencies": 3, "work_receipts": 2} {
+			for table, want := range map[string]int{"work_nodes": 3, "work_sources": 1, "work_refs": 1, "work_dependencies": 4, "work_receipts": 3, "work_members": 1} {
 				if err := r.tx.QueryRowContext(ctx, "SELECT count(*) FROM astral_host."+table).Scan(&n); err != nil {
 					return err
 				}

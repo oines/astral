@@ -17,11 +17,17 @@ type WorkAnchor struct {
 	ID string `json:"id"`
 }
 
+const workReferencesPath = "/v1/work-anchors"
+
+func (s *Service) historyReferences(r *http.Request) bool {
+	return s.Contract.Paths[workReferencesPath] != nil && (s.Harness == nil || s.Harness.WorkGraphAvailable(binding(r).SessionID))
+}
+
 func (s *Service) workRoutes() {
-	register(s, "GET", "/v1/work-anchors/{id}", "resolveWorkAnchor", func(r *http.Request, _ httpcontract.Empty) (recall.WorkLocation, error) {
+	register(s, "GET", workReferencesPath+"/{id}", "resolveWorkAnchor", func(r *http.Request, _ httpcontract.Empty) (recall.WorkLocation, error) {
 		b := binding(r)
 		if !s.Harness.WorkGraphAvailable(b.SessionID) {
-			return recall.WorkLocation{}, domain.Missing("Work graph", "")
+			return recall.WorkLocation{}, domain.Missing("endpoint", "")
 		}
 		id := r.PathValue("id")
 		source, err := s.Harness.WorkGraph.Resolve(r.Context(), b.AgentID, b.SessionID, id)
@@ -36,10 +42,10 @@ func (s *Service) workRoutes() {
 		}
 		return s.Harness.Recall.WorkLocationFor(r.Context(), b.AgentID, source)
 	})
-	register(s, "POST", "/v1/work-anchors", "citeHistory", func(r *http.Request, input CiteHistory) (WorkAnchor, error) {
+	register(s, "POST", workReferencesPath, "citeHistory", func(r *http.Request, input CiteHistory) (WorkAnchor, error) {
 		b := binding(r)
 		if !s.Harness.WorkGraphAvailable(b.SessionID) {
-			return WorkAnchor{}, domain.Missing("Work graph", "")
+			return WorkAnchor{}, domain.Missing("endpoint", "")
 		}
 		e, err := s.Harness.Recall.WorkEvidence(r.Context(), b.AgentID, input.Ref)
 		if err != nil {

@@ -12,7 +12,7 @@ import (
 )
 
 var workGraphParameters = []httpcontract.Parameter{
-	{Name: "filter"}, {Name: "q"}, {Name: "ids"}, {Name: "anchor"},
+	{Name: "filter"}, {Name: "q"}, {Name: "ids"}, {Name: "anchor"}, {Name: "view"},
 	{Name: "entry_id"}, {Name: "execution_id"}, {Name: "input_id"}, {Name: "session_id"},
 	{Name: "child_session_id"}, {Name: "ref"}, {Name: "since", Type: "integer"}, {Name: "cursor"}, {Name: "limit", Type: "integer"}, {Name: "watch"},
 }
@@ -70,6 +70,13 @@ func workGraphView(r *http.Request) (workgraph.View, error) {
 		q.Filter = "trash"
 	default:
 		err = domain.Invalid("Unknown work filter")
+	}
+	switch v.Get("view") {
+	case "":
+	case "map":
+		view.Map = true
+	default:
+		err = domain.Invalid("Unknown work graph view")
 	}
 	if v.Has("ids") {
 		q.IDs = strings.Split(v.Get("ids"), ",")

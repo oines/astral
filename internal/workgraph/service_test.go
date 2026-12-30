@@ -108,7 +108,7 @@ func TestProjectionBudgetDatesAndStructure(t *testing.T) {
 		g.add("child", fmt.Sprintf("试验%d", i), "w_0")
 	}
 	msg, next := g.project("two", p, false)
-	if !strings.Contains(msg, "(+30 new)") || !strings.Contains(msg, join) || strings.Contains(msg, "试验") {
+	if strings.Count(msg, "试验") != 30 || !strings.Contains(msg, join) || strings.Contains(msg, "new)") {
 		t.Fatal(msg)
 	}
 	if other, _ := g.project("two", p, false); msg != other {
@@ -181,7 +181,7 @@ func TestTrashUsesCurrentOriginAndEvidencePermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, action := range []WorkAction{{Op: "purge", IDs: []string{own}}, {Op: "clear", IfRevision: page.Revision}} {
+	for _, action := range []WorkAction{{Op: "purge", IDs: []string{own}}, {Op: "clear", IfRevision: page.Revision}, {Op: "empty_trash", IfRevision: page.Revision}} {
 		if _, err := g.s.Execute(ctx, "bot", "two", action.Op, Args{Op: action.Op, IDs: action.IDs}); err == nil {
 			t.Fatalf("model accepted owner-only %s", action.Op)
 		}
@@ -257,7 +257,7 @@ func TestTrashUsesCurrentOriginAndEvidencePermissions(t *testing.T) {
 	}
 }
 
-func TestRecordsAreImmutable(t *testing.T) {
+func TestNoUserEditsAndNewJudgmentsPreserveEarlierWork(t *testing.T) {
 	g := graphTest(t)
 	ctx := t.Context()
 	original := g.add("one", "first finding")
@@ -279,7 +279,7 @@ func TestRecordsAreImmutable(t *testing.T) {
 		t.Fatalf("unexpected correction %+v %v", page, err)
 	}
 	encoded, err := json.Marshal([]any{result, page})
-	if err != nil || strings.Contains(string(encoded), `"version"`) || strings.Contains(string(encoded), `"pinned_at"`) {
+	if err != nil || !strings.Contains(string(encoded), `"version":1`) || strings.Contains(string(encoded), `"pinned_at"`) {
 		t.Fatalf("unexpected tool fields %s %v", encoded, err)
 	}
 }
@@ -332,6 +332,114 @@ func TestOwnerGraphSelectionAndPaging(t *testing.T) {
 	}
 	if _, err = g.s.Owner(ctx, "bot", View{Query: domain.WorkQuery{Filter: "trash", Limit: 1}, Cursor: first.NextCursor}); err == nil {
 		t.Fatal("cursor crossed scope")
+	}
+}
+
+func TestOwnerMapCursorBatchUndoAndChanges(t *testing.T) {
+	g := graphTest(t)
+	ctx := t.Context()
+	const count = 503
+	var ids []string
+	err := g.store.Update(ctx, func(tx *persistence.Tx) error {
+		for i := range count {
+			n := domain.WorkNode{SessionID: "one", Title: fmt.Sprintf("topic %d", i), Note: "long note"}
+			if i > 0 {
+				n.Refs = []string{ids[i-1]}
+			}
+			rows, err := tx.WriteWork(ctx, "bot", domain.WorkWrite{Op: "add", Node: n})
+			if err != nil {
+				return err
+			}
+			ids = append(ids, rows[0].ID)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := View{Map: true, Query: domain.WorkQuery{Limit: 500}}
+	first, err := g.s.Owner(ctx, "bot", active)
+	if err != nil || len(first.Nodes) != 500 || first.NextCursor == "" || len(first.Sources) != 0 {
+		t.Fatal(len(first.Nodes), err)
+	}
+	if _, err := g.s.Owner(ctx, "bot", View{Query: active.Query, Cursor: first.NextCursor}); err == nil {
+		t.Fatal("map cursor accepted by full view")
+	}
+	if _, err := g.s.Owner(persistence.WithSessionScope(ctx, "bot", "one"), "bot", active); !domain.IsMissing(err) {
+		t.Fatal("map exposed to session", err)
+	}
+	for _, n := range first.Nodes {
+		if n.Note != "" || n.InputID != "" || n.Actor != "" || len(n.Refs) != 1 {
+			t.Fatal(n)
+		}
+	}
+	if checked, err := g.s.ValidateRefs(ctx, "bot", "two", ids); err != nil || !slices.Equal(checked, ids) {
+		t.Fatal("cannot cite full selection", err)
+	}
+	remove := WorkAction{Op: "clear", IfRevision: first.Revision, Key: "clear"}
+	removed, err := g.s.Manage(ctx, "bot", remove)
+	if err != nil || len(removed.AffectedIDs) != count || len(removed.Nodes) != 0 {
+		t.Fatal("incomplete clear receipt", err)
+	}
+	active.Cursor = first.NextCursor
+	second, err := g.s.Owner(ctx, "bot", active)
+	if err != nil || second.Revision != first.Revision || second.NextCursor != "" ||
+		len(second.Nodes) != 3 || second.Nodes[0].ID != ids[2] || second.Nodes[2].ID != ids[0] {
+		t.Fatal("missed original rows", second, err)
+	}
+	changes := View{Map: true, Query: domain.WorkQuery{Limit: 500, Since: first.Revision}}
+	deleted, err := g.s.Owner(ctx, "bot", changes)
+	if err != nil || len(deleted.Nodes) != 500 || deleted.NextCursor == "" {
+		t.Fatal(len(deleted.Nodes), err)
+	}
+	for _, n := range deleted.Nodes {
+		if n.DeletedAt == nil || n.Action != "clear" || n.DeleteBatch != first.Revision+1 {
+			t.Fatal("multiple batch IDs for one clear", n)
+		}
+	}
+	newID := g.add("one", "later")
+	retry, err := g.s.Manage(ctx, "bot", remove)
+	if err != nil || !slices.Equal(removed.AffectedIDs, retry.AffectedIDs) {
+		t.Fatal("lost original selection on retry", err)
+	}
+	if p, err := g.s.Manage(ctx, "bot", WorkAction{Op: "restore", IDs: retry.AffectedIDs, IDsOnly: true}); err != nil || len(p.AffectedIDs) != count || len(p.Nodes) != 0 {
+		t.Fatal("incomplete restore", err)
+	}
+	if refs, err := g.s.ValidateRefs(ctx, "bot", "two", append(ids, newID)); err != nil || len(refs) != count+1 {
+		t.Fatal("clear or undo changed later work", err)
+	}
+}
+
+func TestMapSelectionChecksPrivateAndRemovedEvidence(t *testing.T) {
+	g := graphTest(t)
+	ctx := t.Context()
+	open := g.add("one", "open")
+	hidden := g.add("private", "secret")
+	ids := []string{open, hidden}
+	if _, err := g.s.ValidateRefs(ctx, "bot", "two", ids); !domain.IsMissing(err) {
+		t.Fatal("private selection", err)
+	}
+	if _, err := g.s.Execute(ctx, "bot", "two", "delete", Args{Op: "delete", IDs: ids}); !domain.IsMissing(err) {
+		t.Fatal("private deletion", err)
+	}
+	session := domain.Session{}
+	if err := g.store.Get(ctx, "sessions", "private", &session); err != nil {
+		t.Fatal(err)
+	}
+	session.Deletion = &domain.SessionDeletion{RolloutID: "pending"}
+	if err := g.store.Save(ctx, "sessions", &session.Meta, &session); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []View{{Map: true}, {Map: true, Query: domain.WorkQuery{Since: 2}, Watch: ids}} {
+		if _, err := g.s.Owner(ctx, "bot", v); !domain.IsMissing(err) {
+			t.Fatalf("read removed source through %+v: %v", v, err)
+		}
+	}
+	if _, err := g.s.Manage(ctx, "bot", WorkAction{Op: "delete", IDs: ids}); !domain.IsMissing(err) {
+		t.Fatal("removed source", err)
+	}
+	if _, err := g.s.ValidateRefs(ctx, "bot", "two", []string{open}); err != nil {
+		t.Fatal("partial deletion", err)
 	}
 }
 
@@ -390,7 +498,7 @@ func TestOversizedDirectoryKeepsJoinsAndPaging(t *testing.T) {
 		g.add("one", fmt.Sprintf("parallel %d", i), second)
 	}
 	delta, _ := g.project("two", p, false)
-	if !strings.Contains(delta, join) || strings.Contains(delta, "parallel") || !strings.Contains(delta, "new)") {
+	if !strings.Contains(delta, join) || !strings.Contains(delta, "parallel 103") || !strings.Contains(delta, "new)") {
 		t.Fatal(delta)
 	}
 	for i := range 75 {
@@ -456,7 +564,7 @@ func TestOversizedTitleKeepsAddressAndReferencedParentVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	page, err := g.s.readTool(ctx, "bot", "two", Args{Op: "overview"})
-	if err != nil || len(page.Items) != 2 || !slices.Equal(page.Items[0].Refs, []string{second}) {
+	if err != nil || len(page.Items) != 2 || page.Items[1].ID != join || !slices.Equal(page.Items[1].Refs, []string{second}) {
 		t.Fatalf("deleted record in overview: %v", err)
 	}
 }
@@ -552,5 +660,36 @@ func TestWorkIDReplayAcrossNumberingChange(t *testing.T) {
 	err = g.s.RecordSource(ctx, "bot", domain.WorkSource{ID: "e_bad", Kind: "entry", SessionID: "one", ExecutionID: "another-call", WorkID: first})
 	if !domain.IsMissing(err) {
 		t.Fatalf("mismatched creation receipt was accepted: %v", err)
+	}
+}
+
+func TestGraphDeleteAndRestoreOnlyExplicitIDs(t *testing.T) {
+	g := graphTest(t)
+	ctx := t.Context()
+	parent := g.add("one", "project")
+	child := g.add("child", "result", parent)
+	title := "collected later"
+	group := g.apply("one", "collect", Args{Op: "add", Title: &title, Includes: []string{parent, child}})["id"].(string)
+	del := Args{Op: "delete", IDs: []string{group, parent}}
+	for range 2 {
+		changed := g.apply("one", "delete", del)["changed"].([]string)
+		if !slices.Equal(changed, []string{group, parent}) {
+			t.Fatalf("unexpected removal: %v", changed)
+		}
+	}
+	if _, err := g.s.ValidateRefs(ctx, "bot", "one", []string{child}); err != nil {
+		t.Fatalf("member or downstream work was removed: %v", err)
+	}
+	restored := g.apply("one", "restore", Args{Op: "restore", IDs: []string{parent}})["changed"].([]string)
+	if !slices.Equal(restored, []string{parent}) {
+		t.Fatalf("restored unrelated items: %v", restored)
+	}
+	visible, err := g.s.readTool(ctx, "bot", "one", Args{Op: "get", ID: child})
+	if err != nil || len(visible.Inputs) != 1 || visible.Inputs[0].ID != parent || len(visible.Topics) != 0 {
+		t.Fatalf("unexpected links after restore: %+v, %v", visible, err)
+	}
+	trash, err := g.s.Owner(ctx, "bot", View{Query: domain.WorkQuery{Filter: "trash"}})
+	if err != nil || len(trash.Nodes) != 1 || trash.Nodes[0].ID != group {
+		t.Fatalf("remaining trash: %+v, %v", trash, err)
 	}
 }

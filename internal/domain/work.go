@@ -10,6 +10,7 @@ type WorkNode struct {
 	Title          string     `json:"title"`
 	Note           string     `json:"note,omitempty"`
 	Refs           []string   `json:"refs,omitempty"`
+	Includes       []string   `json:"includes,omitempty"`
 	Dependencies   []string   `json:"-"`
 	ChildSessionID string     `json:"child_session_id,omitempty"`
 	InputID        string     `json:"input_id,omitempty"`
@@ -21,6 +22,7 @@ type WorkNode struct {
 	UpdatedAt      time.Time  `json:"updated_at"`
 	ObservedAt     time.Time  `json:"observed_at"`
 	DeletedAt      *time.Time `json:"deleted_at,omitempty"`
+	DeleteBatch    int64      `json:"delete_batch,omitempty"`
 	Actor          string     `json:"actor,omitempty"`
 	Action         string     `json:"action,omitempty"`
 	Status         string     `json:"status,omitempty"`
@@ -52,6 +54,8 @@ type WorkSource struct {
 // WorkQuery is internal. An unrestricted owner query has a nil Allowed set.
 // An explicitly empty set must never match any record.
 type WorkQuery struct {
+	MemberOf                                                                              string
+	MemberOfIDs                                                                           []string
 	EntryIDs, WorkIDs, Targets                                                            []string
 	Allowed, IDs                                                                          []string
 	SessionID, ChildSessionID, EntryID, ExecutionID, InputID, WorkID, Ref, Search, Filter string
@@ -59,11 +63,25 @@ type WorkQuery struct {
 	Since, At                                                                             int64
 	Offset, Limit                                                                         int
 	History                                                                               bool
+	// A lightweight map uses a revision seek rather than repeatedly
+	// skipping all earlier pages of a Bot's history.
+	Compact        bool  `json:",omitempty"`
+	BeforeRevision int64 `json:",omitempty"`
+}
+
+// WorkPatch changes a record, never its origin or creation order.
+type WorkPatch struct {
+	Title, Note                 *string
+	AddRefs, RemoveRefs         []string
+	AddIncludes, RemoveIncludes []string
+	IfVersion                   int64
 }
 
 type WorkWrite struct {
 	Op, Actor, Key, Digest string
 	Node                   WorkNode
+	Patch                  WorkPatch `json:",omitzero"`
 	IDs                    []string
+	IDsOnly                bool `json:"-"`
 	IfRevision             int64
 }

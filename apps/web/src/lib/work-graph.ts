@@ -11,6 +11,36 @@ export type WorkQuery = NonNullable<WorkGraphData['query']>
 export type WorkPage = WorkGraphResponse
 export type WorkEdit = ManageWorkGraphData['body']
 
+// Expand only on a double-click. Count work refs from the original rows:
+// a parent outside the page or search results still protects a shared join.
+export function selectDownstream(nodes: ReadonlyMap<string, WorkNode>, root: string) {
+  if (!nodes.has(root)) return []
+  const children = new Map<string, string[]>()
+  const remaining = new Map<string, number>()
+  for (const [id, node] of nodes) {
+    if (id === root) continue
+    let parents = 0
+    for (const ref of node.refs ?? []) {
+      if (!ref.startsWith('w_')) continue
+      parents++
+      if (!nodes.has(ref)) continue
+      const list = children.get(ref)
+      if (list) list.push(id)
+      else children.set(ref, [id])
+    }
+    if (parents) remaining.set(id, parents)
+  }
+  const ids = [root]
+  for (const parent of ids) {
+    for (const id of children.get(parent) ?? []) {
+      const left = remaining.get(id)! - 1
+      remaining.set(id, left)
+      if (!left) ids.push(id)
+    }
+  }
+  return ids
+}
+
 // Only format visible previews. A minute across midnight is still a minute.
 export function workAge(value: string, locale: string, zone: string, now = new Date()) {
   const date = new Date(value)
@@ -36,29 +66,20 @@ export function useWorkAPI(bot: string) {
   return { read, write }
 }
 
-export function applyWorkDelta(page: WorkPage, delta: WorkPage, options: WorkQuery) {
-  const rows = page.nodes || []
-  const updates = delta.nodes || []
-  const status = delta.statuses
-  if (page.revision === delta.revision && !updates.length) {
-    if (!status || !rows.some(row => Object.hasOwn(status, row.id) && status[row.id] !== (row.status || ''))) return page
-    return { ...page, nodes: rows.map(row => Object.hasOwn(status, row.id) ? { ...row, status: status[row.id] } : row) }
+export function mergeWorkMap(page: WorkPage, delta: WorkPage, trash: boolean): WorkPage {
+  const statuses = delta.statuses
+  if (page.revision === delta.revision && !delta.nodes.length) {
+    if (!statuses || !page.nodes.some(n => Object.hasOwn(statuses, n.id) && statuses[n.id] !== (n.status || ''))) return page
+    return { ...page, nodes: page.nodes.map(n => Object.hasOwn(statuses, n.id) ? { ...n, status: statuses[n.id] } : n) }
   }
-  // A new page boundary, revoked source or a filtered view must be
-  // re-evaluated by the server. Never infer permissions from a client filter.
-  if (options.child_session_id || options.entry_id || options.execution_id || options.anchor || options.q || options.ids
-    || options.filter === 'trash' || !updates.length || delta.next_cursor || page.next_cursor
-    || updates.some(row => row.deleted_at || !row.title)) return
-  const nodes = new Map(rows.map(node => [node.id, node]))
-  for (const node of updates) {
-    if (options.session_id && options.session_id !== node.session_id) nodes.delete(node.id)
+  const nodes = new Map(page.nodes.map(n => [n.id, n]))
+  if (statuses) for (const [id, status] of Object.entries(statuses)) {
+    const node = nodes.get(id)
+    if (node && status !== (node.status || '')) nodes.set(id, { ...node, status })
+  }
+  for (const node of delta.nodes) {
+    if (!node.title || node.action === 'purge' || !!node.deleted_at !== trash) nodes.delete(node.id)
     else nodes.set(node.id, node)
   }
-  if (nodes.size > 150) return
-  const sources = new Map([...(page.sources || []), ...(delta.sources || [])].map(item => [item.id, item]))
-  if (sources.size > 300) return
-  return {
-    ...page, revision: delta.revision, sources: [...sources.values()],
-    nodes: [...nodes.values()].sort((a, b) => b.revision - a.revision),
-  }
+  return { ...delta, nodes: [...nodes.values()].sort((a, b) => b.revision - a.revision) }
 }

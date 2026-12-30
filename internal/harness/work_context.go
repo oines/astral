@@ -39,7 +39,10 @@ func (r *runtime) appendWorkContext(ctx context.Context, b core.ContextBoundary,
 		if m.ContextKind == identityKind {
 			var identity identityMetadata
 			if json.Unmarshal(m.Metadata, &identity) == nil {
-				if identity.SessionID != r.id {
+				// A prior role without graph access is not a graph checkpoint.
+				// Re-enabling the Bot starts with an overview, never a backlog.
+				revision, _ := r.coordination(identity.ParentID)
+				if identity.SessionID != r.id || identity.Revision != revision {
 					break
 				}
 				localRequest = localRequest || seenAssistant
@@ -51,11 +54,16 @@ func (r *runtime) appendWorkContext(ctx context.Context, b core.ContextBoundary,
 		// Only inspect the latest native receipts. An older work ID does
 		// not imply that a later correction to the same record was seen.
 		if !seenAssistant && m.Role == core.RoleTool && !m.IsError && (m.Name == "work" || m.Name == "spawn_agent" || m.Name == "agent_control") && len(m.Content) > 0 {
-			var result struct {
-				ID     string `json:"id"`
-				WorkID string `json:"work_id"`
+			text := m.Content[0].Text
+			if len(text) == 0 || text[0] != '{' {
+				continue // Markdown reads and child lists carry no creation receipt.
 			}
-			if json.Unmarshal([]byte(m.Content[0].Text), &result) == nil {
+			var result struct {
+				ID      string `json:"id"`
+				Version int64  `json:"version"`
+				WorkID  string `json:"work_id"`
+			}
+			if json.Unmarshal([]byte(text), &result) == nil && result.Version <= 1 {
 				if result.WorkID != "" {
 					known = append(known, result.WorkID)
 				}

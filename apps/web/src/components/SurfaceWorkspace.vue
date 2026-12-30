@@ -198,12 +198,12 @@ function escape(event: KeyboardEvent) {
           name="actions"
         />
         <Button
-          v-if="app.data?.work_graph && app.activeAgentID && !tabs.some(tab => tab.kind === 'graph')"
+          v-if="app.workGraphEnabled && (!rootSession || rootSession.agent_id === app.activeAgentID) && !tabs.some(tab => tab.kind === 'graph')"
           size="icon"
           variant="ghost"
           :aria-label="t('work.name')"
           :title="t('work.name')"
-          @click="surface.graph(rootSession?.agent_id || app.activeAgentID)"
+          @click="surface.graph(app.activeAgentID)"
         >
           <GitBranch />
         </Button>
@@ -272,7 +272,7 @@ function escape(event: KeyboardEvent) {
         >
           <KeepAlive :max="6">
             <WorkGraph
-              v-if="active?.kind === 'graph' && app.data?.work_graph && active.id === app.activeAgentID"
+              v-if="active?.kind === 'graph' && app.workGraphEnabled && active.id === app.activeAgentID"
               :key="active.key"
               :bot="active.id"
               :session="rootID"
@@ -296,7 +296,9 @@ function escape(event: KeyboardEvent) {
               v-else-if="active?.kind === 'subagent'"
               :key="active.key"
               :session-i-d="active.id"
+              :assignment="active.assignment"
               :viewing="viewing"
+              @follow="active.assignment = $event"
             />
             <SubagentList
               v-else-if="active?.kind === 'subagents'"

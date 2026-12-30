@@ -42,6 +42,7 @@ const resource = computed(() => `agent:${selected.value?.id || ''}`)
 const selectedSearch = computed(() => saves.value(`${resource.value}/search`, selected.value?.search_provider_id || ''))
 const handoffScope = computed(() => `${resource.value}/handoff`)
 const intelligentUIScope = computed(() => `${resource.value}/intelligent-ui`)
+const workGraphScope = computed(() => `${resource.value}/work-graph`)
 const searchOptions = computed(() => {
   const options = [{ value: '', label: t('notEnabled') }, ...(searches?.data.value || []).map(p => ({ value: p.id, label: p.name }))]
   return selectedSearch.value && searches?.data.value && !options.some(option => option.value === selectedSearch.value)
@@ -87,6 +88,10 @@ async function update(id: string, field: string, patch: Partial<Agent> | ((agent
       return (matches ? matches(current) : applied && Object.entries(applied).every(([key, value]) => JSON.stringify(current[key as keyof Agent] ?? '') === JSON.stringify(value ?? ''))) ? 'applied' : 'not-applied'
     },
   }, intent)
+}
+function setWorkGraph(id: string, enabled: boolean) {
+  // The server omits false so that pre-existing Bots start enabled.
+  return update(id, 'work-graph', { work_graph_disabled: !enabled }, enabled, current => !current.work_graph_disabled === enabled)
 }
 function permission(id: string, computerID: string, enabled: boolean) {
   return update(id, `computer:${computerID}`, current => ({
@@ -274,6 +279,20 @@ function preventDeleteDismiss(event: Event) { if (action.busy.value) event.preve
             />
           </SettingsRow>
           <SettingsFeedback :scope="intelligentUIScope" />
+          <template v-if="app.data?.work_graph">
+            <SettingsRow
+              :label="t('work.name')"
+              :description="t('botWorkGraphHint')"
+            >
+              <Switch
+                :model-value="saves.value(workGraphScope, !selected.work_graph_disabled)"
+                :label="t('work.name')"
+                :disabled="saves.state(workGraphScope).status === 'uncertain'"
+                @update:model-value="setWorkGraph(selected!.id, $event)"
+              />
+            </SettingsRow>
+            <SettingsFeedback :scope="workGraphScope" />
+          </template>
           <SettingsRow
             :label="t('probeModel')"
             :description="t('probeModelHint')"

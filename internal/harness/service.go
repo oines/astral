@@ -103,6 +103,9 @@ type runtime struct {
 	service                  *Service
 	id                       string
 	agentID                  string
+	workPolicyRevision       int64 // guarded by Service.mu
+	workDisabled             atomic.Bool
+	registeredWithoutGraph   bool // tool registry, changed only while idle under runtime.mu
 	prefixRootID             string
 	ready                    chan struct{}
 	openErr                  error
@@ -269,7 +272,7 @@ func (s *Service) openMode(ctx context.Context, id string, execution bool) (*run
 		}
 		return found, err
 	}
-	r := &runtime{service: s, id: id, ready: make(chan struct{})}
+	r := &runtime{service: s, id: id, agentID: record.AgentID, ready: make(chan struct{})}
 	r.touch()
 	r.runtimeUsers.Add(1)
 	s.runtimes[id] = r
@@ -298,7 +301,6 @@ func (r *runtime) initialize(ctx context.Context) (err error) {
 	if record.Deletion != nil {
 		return domain.Missing("Session", r.id)
 	}
-	r.agentID = record.AgentID
 	prefix := record
 	seen := map[string]bool{record.ID: true}
 	for prefix.SubagentParentID != "" {
@@ -336,6 +338,10 @@ func (r *runtime) initialize(ctx context.Context) (err error) {
 	if agent.Deletion {
 		return domain.Missing("Bot", agent.ID)
 	}
+	s.mu.Lock()
+	r.setWorkPolicy(&agent)
+	s.mu.Unlock()
+	r.registeredWithoutGraph = r.workDisabled.Load()
 	if setup := r.creationSetup(ctx); setup != nil {
 		r.application, r.applicationTools = setup.config, setup.tools
 	} else if s.options.ConfigureSession != nil {
