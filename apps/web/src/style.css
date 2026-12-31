@@ -133,7 +133,6 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .running-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin: 4px; flex-shrink: 0; }
 .sidebar-settings { display: flex; align-items: center; gap: 10px; color: var(--ink); padding: 9px 12px; border-radius: 9px; font-size: 13px; }
 .sidebar-settings:hover { background: var(--hover); text-decoration: none; }
-.version { margin-left: auto; color: var(--subtle); font-size: 11px; }
 .sidebar-empty { padding: 15px 12px; }
 .sidebar-backdrop { display: none; }
 .chat-main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; background: var(--bg); border-radius: 12px; box-shadow: 0 0 0 1px #20201f04; overflow: hidden; container-type: inline-size; container-name: chat; }

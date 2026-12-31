@@ -7,6 +7,8 @@ description: "升级桌面版、Server 与远程 Daemon，备份和恢复数据�
 
 ## 升级
 
+有可直接安装的新版时，点击侧边栏底部“设置”右侧的圆形按钮即可更新。想稍后再更新，可以点 **×** 关闭这次提示，按钮会保留。下载期间可以继续使用 Astral，校验通过后会自动重启。
+
 - **桌面版**：在 **设置 → 关于与诊断** 检查更新并重启（macOS DMG、Windows EXE、Linux AppImage 支持应用内更新；Linux DEB 从[下载页](/zh-cn/docs/start/get-astral/)装新包覆盖）。
 - **Linux Server**：在 **设置 → 关于与诊断** 点**更新并重启**，或用原账号重跑[安装命令](/zh-cn/docs/hosting/server/#1-一键安装)（自定义 `--root` 时保留原路径）。
 - **远程电脑与容器**：到 **设置 → 电脑 → 目标电脑 → Daemon 维护** 点**更新 Daemon**；离线或失败时复制同区域的手动更新命令执行（更新容器里的 Daemon 不会清空容器文件）。

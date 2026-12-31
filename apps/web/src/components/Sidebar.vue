@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useAstralHost } from '../host'
 import { useAstralNavigation } from '../navigation'
-import { computed, nextTick, ref } from 'vue'
+import { computed, inject, nextTick, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Plus, Search, Settings2, Pin, Clock3, Lock, Check, ChevronDown } from '@astral/icons'
@@ -10,6 +10,8 @@ import { useAppStore } from '../stores/app'
 import { errorText } from '../lib/api'
 import type { Session } from '../lib/types'
 import ChannelIcon from './ChannelIcon.vue'
+import SidebarUpdateButton from './SidebarUpdateButton.vue'
+import { softwareUpdatesKey } from '../composables/useSoftwareUpdates'
 import SessionMenu from './SessionMenu.vue'
 import SessionAutomations from './SessionAutomations.vue'
 import { useSessionTitles } from '../composables/useSessionTitles'
@@ -18,6 +20,7 @@ import { activeSessionTreeIDs } from '../lib/session-tree-activity'
 const { features, settings } = useAstralHost()
 const nav = useAstralNavigation()
 const app = useAppStore()
+const updates = inject(softwareUpdatesKey, null)
 const { titles, typing } = useSessionTitles(() => app.data ? app.sessions : undefined)
 const route = useRoute()
 const router = useRouter()
@@ -231,13 +234,21 @@ async function presentation(session: Session, patch: { title?: string; pinned?: 
     >
       {{ actionError }}
     </p>
-    <RouterLink
+    <div
       v-if="settings[0]"
-      :to="nav.settings(settings[0])"
-      class="sidebar-settings"
+      class="sidebar-footer"
     >
-      <Settings2 />{{ t('settings') }}<span class="version">v{{ app.data?.version }}</span>
-    </RouterLink>
+      <RouterLink
+        :to="nav.settings(settings[0])"
+        class="sidebar-settings"
+      >
+        <Settings2 />{{ t('settings') }}
+      </RouterLink>
+      <SidebarUpdateButton
+        v-if="updates"
+        :updates="updates"
+      />
+    </div>
     <Modal
       v-model:open="rename"
       :title="t('rename')"
@@ -267,6 +278,8 @@ async function presentation(session: Session, patch: { title?: string; pinned?: 
   </aside>
 </template>
 <style>
+.sidebar-footer { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; flex-shrink: 0; padding-bottom: max(0px, env(safe-area-inset-bottom) - 10px); }
+.sidebar-footer .sidebar-settings { grid-area: 2 / 1; }
 .sidebar-agent-menu.popover { width: var(--reka-dropdown-menu-trigger-width); }
 .sidebar-agent-menu .menu-item[data-highlighted] { outline: none; background: var(--hover); }
 .sidebar-agent-menu .menu-item > svg { flex-shrink: 0; width: 16px; height: 16px; }
