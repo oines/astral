@@ -36,7 +36,7 @@ async function fixture(t, { runID = 501, runNumber = 1, runAttempt = 1, metadata
   const root = await mkdtemp(path.join(tmpdir(), 'astral-input-fixture-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const environment = { GITHUB_REPOSITORY: 'oines/astral', GH_TOKEN: 'fixture-only-not-a-credential', GITHUB_OUTPUT: path.join(root, 'outputs') }
-  const run = { id: runID, repository: { full_name: 'oines/astral' }, head_repository: { full_name: 'oines/astral' }, path: '.github/workflows/prepare-release.yml', head_branch: 'main', event: 'push', head_sha: 'a'.repeat(40), run_number: runNumber, run_attempt: runAttempt, status: 'completed', conclusion: 'success' }
+  const run = { id: runID, repository: { full_name: 'oines/astral' }, head_repository: { full_name: 'oines/astral' }, path: '.github/workflows/prepare-release.yml', head_branch: 'main', event: 'workflow_dispatch', head_sha: 'a'.repeat(40), run_number: runNumber, run_attempt: runAttempt, status: 'completed', conclusion: 'success' }
   const metadata = { schema_version: 1, repository: 'oines/astral', source_sha: run.head_sha, version: `0.1.${13 + runNumber}`, build_run_id: runID, build_run_attempt: metadataAttempt, build_run_number: runNumber, build_run_url: `https://github.com/oines/astral/actions/runs/${runID}`, workflow_path: '.github/workflows/prepare-release.yml' }
   const bytes = zip(entries || [{ name: 'release-build.json', value: JSON.stringify(metadata) }])
   const payloads = new Map([[101, bytes], [102, zip([{ name: 'astral-linux-amd64', value: 'Fixture binary' }])]])
@@ -111,6 +111,7 @@ test('untrusted or unsuccessful producer runs fail before artifact access', asyn
     run => { run.head_branch = 'feature' },
     run => { run.path = '.github/workflows/other.yml' },
     run => { run.event = 'pull_request' },
+    run => { run.event = 'push' },
     run => { run.status = 'in_progress' },
     run => { run.conclusion = 'failure' },
     run => { run.head_sha = 'not-a-sha' },
@@ -235,6 +236,16 @@ test('out-of-order success, cancelled and failed wake hints select the latest Pr
     assert.ok(!f.requests.some(item => item.url.includes('/actions/runs/501')))
     assert.match(await readFile(f.environment.GITHUB_OUTPUT, 'utf8'), /^eligible=true\nbuild_run_id=503\n/)
   }
+})
+
+test('a legacy push cannot publish or revive an older manual preparation', async t => {
+  const f = await fixture(t, { runID: 502, runNumber: 2 })
+  f.environment.ASTRAL_RELEASE_SELECT_LATEST = 'true'
+  f.recent.push({ ...f.run, id: 501, run_number: 1 })
+  f.run.event = 'push'
+  await assert.rejects(resolveInputs(f.options), /trusted main Prepare/)
+  assert.match(f.requests[1].url, /actions\/runs\/502$/)
+  assert.equal(f.requests.length, 2)
 })
 
 test('an unfinished or failed latest Prepare blocks publication instead of falling back to older success', async t => {

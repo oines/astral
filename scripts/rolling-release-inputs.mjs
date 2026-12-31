@@ -40,7 +40,7 @@ function sourceSHA(value) { requireValue(/^[a-f0-9]{40}$/.test(value || ''), 'A 
 function trustedRun(run, repository) {
   requireValue(run?.repository?.full_name === repository && run.head_repository?.full_name === repository &&
     run.path?.split('@')[0] === releaseWorkflowPath && run.head_branch === 'main' &&
-    ['push', 'workflow_dispatch'].includes(run.event), 'The producer is not this repository\'s trusted main Prepare workflow.')
+    run.event === 'workflow_dispatch', 'Expected a manual run of this repository\'s trusted main Prepare workflow.')
   sourceSHA(run.head_sha)
   for (const field of ['id', 'run_number', 'run_attempt']) positive(run[field], `Producer ${field}`)
 }
@@ -151,7 +151,8 @@ export async function resolveInputs({ runID, outputDirectory, environment = proc
   async function recentRequests() {
     const value = await ctx.api('/actions/workflows/prepare-release.yml/runs?branch=main&per_page=100')
     requireValue(Array.isArray(value.workflow_runs), 'Prepare request inventory is missing.')
-    return value.workflow_runs.filter(item => item.head_branch === 'main' && ['push', 'workflow_dispatch'].includes(item.event))
+    // Keep legacy pushes in the ordering so an older manual run cannot become current again.
+    return value.workflow_runs.filter(item => item.head_branch === 'main')
   }
   if (selectLatest) {
     // A completion event is only a wake-up. An older or cancelled event can

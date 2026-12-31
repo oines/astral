@@ -1,6 +1,6 @@
 # Apple signing and notarization
 
-Astral's automatic rolling release signs with Developer ID Application team `6N6W6Z6739`. Pull-request checks remain unsigned and receive no Apple credentials. Successful main preparation supplies a frozen source/version and immutable program artifact to the protected release stage; maintainers do not run a second candidate or sign a local version tag. See [the release pipeline](releasing.md).
+Astral signs releases with Developer ID Application team `6N6W6Z6739`. Pull request checks run without signing or Apple credentials. When a maintainer starts **Prepare Release** on `main`, the workflow freezes the source and version. The protected release stage automatically signs the resulting programs. See [the release pipeline](releasing.md).
 
 The signed Darwin programs are shared by all desktop packages. Their single Apple submission runs alongside desktop packaging. Intel and Apple silicon Apps are packaged, signed and tested on separate native Mac runners in parallel. New public releases require all three Apple submissions to be Accepted, both native Apps to pass acceptance and all final file hashes to match. Pending or unknown status blocks publication.
 

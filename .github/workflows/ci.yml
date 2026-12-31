@@ -114,7 +114,7 @@ jobs:
           version: v2.15.0
       - name: Verify pinned Core and exercise isolated workspaces
         env:
-          ASTRAL_TEST_POSTGRES: postgres://postgres:test@localhost:${{ job.services.postgres.ports[5432] }}/astral_test?sslmode=disable
+          ASTRAL_TEST_POSTGRES: postgres://postgres:test@localhost:${{ job.services.postgres.ports['5432'] }}/astral_test?sslmode=disable
         run: |
           git rev-parse HEAD
           go list -m -json github.com/oines/astral-core
