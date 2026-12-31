@@ -21,9 +21,11 @@ import { workspaceEn, workspaceZh } from './workspace'
 import { filesEn, filesZh } from './files'
 import { wakeEn, wakeZh } from './wake'
 import { usageEn, usageZh } from './usage'
+import { quotaEn, quotaZh } from './quota'
 const en = {
   work: workEn, toolActivity: toolActivityEn,
   ...usageEn,
+  ...quotaEn,
   ...wakeEn,
   ...workspaceEn, ...filesEn,
   ...toolDetailsEn,
@@ -78,6 +80,7 @@ const en = {
 const zh: typeof en = {
   work: workZh, toolActivity: toolActivityZh,
   ...usageZh,
+  ...quotaZh,
   ...wakeZh,
   ...workspaceZh, ...filesZh,
   ...toolDetailsZh,
