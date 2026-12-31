@@ -22,10 +22,30 @@ function selectionLabel(value: Reasoning, t: (key: string) => string) {
   return t('interfaceDefault')
 }
 
+function reasoningDefaults(profile?: Profile) {
+  return object(object(({ ...profile?.recommendations, ...profile?.overrides }).defaults).reasoning) as Reasoning
+}
+
+// The picker highlights the effective level without turning an inherited
+// value into a per-session override. Explicit API defaults have no level.
+export function modelReasoningLevels(profile?: Profile, reasoning?: Reasoning) {
+  const effective = reasoning ?? reasoningDefaults(profile)
+  const levels = (profile?.reasoning_controls?.options ?? []).filter(option =>
+    option.id.startsWith('effort:') && option.value.effort && !/^(auto|default)$/i.test(option.value.effort),
+  )
+  const selected = effective.enabled === false || effective.budget_tokens !== undefined ? undefined
+    : levels.find(option => option.value.effort === effective.effort)
+  return {
+    value: selected?.id ?? '',
+    label: selected?.value.effort ?? '',
+    options: levels.map(option => ({ value: option.id, label: option.id.slice(7) })),
+  }
+}
+
 export function modelReasoning(profile: Profile | undefined, reasoning: Reasoning | undefined, t: (key: string) => string, config: { inherit?: boolean; inheritLabel?: string } = {}) {
   const inherit = config.inherit !== false
   const controls = profile?.reasoning_controls
-  const defaults = object(object(({ ...profile?.recommendations, ...profile?.overrides }).defaults).reasoning) as Reasoning
+  const defaults = reasoningDefaults(profile)
   const defaultLabel = config.inheritLabel ?? selectionLabel(defaults, t)
   const hasDefaults = defaults.enabled !== undefined || !!defaults.effort || defaults.budget_tokens !== undefined
   const available = !!controls && (!inherit || controls.options.some(option => option.id !== 'interface-default') || !!controls.budget || reasoning !== undefined || hasDefaults)
