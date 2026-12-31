@@ -1,3 +1,5 @@
+.sidebar-footer { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; flex-shrink: 0; padding-bottom: max(0px, env(safe-area-inset-bottom) - 10px); }
+.sidebar-footer .sidebar-settings { grid-area: 2 / 1; }
 :root:not([data-desktop]) .sidebar-agent.select-trigger { padding-inline-start: 6px; }
 .sidebar .sidebar-agent.select-trigger > svg { width: 14px; height: 14px; }
 .sidebar-agent-menu.popover { width: max(184px, var(--reka-dropdown-menu-trigger-width)); }

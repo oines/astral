@@ -3561,6 +3561,46 @@
         ],
         "type": "object"
       },
+      "astral_internal_domain_ProviderQuota": {
+        "properties": {
+          "balances": {
+            "items": {
+              "$ref": "#/components/schemas/astral_internal_domain_QuotaBalance"
+            },
+            "type": "array"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "retry_after_seconds": {
+            "description": "Seconds until the upstream allows another check, including a manual refresh.",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "unsupported",
+              "unavailable",
+              "disabled",
+              "unlimited",
+              "forbidden"
+            ],
+            "type": "string"
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/astral_internal_domain_QuotaWindow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "checked_at"
+        ],
+        "type": "object"
+      },
       "astral_internal_domain_Provisioning": {
         "properties": {
           "computer_api_disabled": {
@@ -3621,6 +3661,63 @@
           "state",
           "phase",
           "log"
+        ],
+        "type": "object"
+      },
+      "astral_internal_domain_QuotaBalance": {
+        "properties": {
+          "amount": {
+            "type": "number"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "amount",
+          "currency"
+        ],
+        "type": "object"
+      },
+      "astral_internal_domain_QuotaWindow": {
+        "properties": {
+          "label": {
+            "description": "Window duration such as 5h, 1w or 1mo, or period for a provider-defined plan period.",
+            "type": "string"
+          },
+          "remaining": {
+            "type": "number"
+          },
+          "remaining_percent": {
+            "description": "Percentage still available, from 0 (empty) to 100 (full).",
+            "type": "number"
+          },
+          "reset_kind": {
+            "enum": [
+              "reset",
+              "recovery",
+              "expiry"
+            ],
+            "type": "string"
+          },
+          "resets_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "total": {
+            "type": "number"
+          },
+          "unit": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "remaining_percent"
         ],
         "type": "object"
       },
@@ -15615,6 +15712,66 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/astral_core_models_integration_Discovery"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "desktop": []
+          },
+          {
+            "webSessionHTTP": []
+          },
+          {
+            "webSessionHTTPS": []
+          }
+        ],
+        "tags": [
+          "Models"
+        ]
+      }
+    },
+    "/api/v1/providers/{id}/quota": {
+      "get": {
+        "operationId": "getProviderQuota",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Request fresh account data, respecting active rate limits.",
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_domain_ProviderQuota"
                 }
               }
             },

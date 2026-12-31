@@ -164,7 +164,11 @@ func (s credentialStore) Save(ctx context.Context, tokens auth.Tokens) error {
 	if err != nil {
 		return err
 	}
-	return s.bridge.Store.RotateSecret(ctx, s.id, string(data))
+	// The provider has already rotated this grant and may have revoked the
+	// previous refresh token. Finish this local write even if the caller left.
+	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	return s.bridge.Store.RotateSecret(commit, s.id, string(data))
 }
 func (b *Bridge) oauthCredentials(ctx context.Context, provider domain.Provider) (auth.Tokens, error) {
 	return b.oauthProtocol().Credentials(ctx, provider.PresetID, credentialStore{bridge: b, id: provider.CredentialID})

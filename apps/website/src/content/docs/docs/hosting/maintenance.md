@@ -7,6 +7,8 @@ Wait for important tasks to finish or stop them before upgrading. Accounts, sess
 
 ## Upgrading
 
+When an in-app update is available, use the round button to the right of **Settings** at the bottom of the sidebar. You can dismiss the notice with **×** and use the button later. Astral stays available during the download and restarts automatically after verification.
+
 - **Desktop:** Check for updates under **Settings → About & diagnostics** (in-app updates work on macOS DMG, Windows EXE, and Linux AppImage; for Linux DEB, install the newer package from [Download and install](/docs/start/get-astral/)).
 - **Linux Server:** Click **Update and restart** under **Settings → About & diagnostics**, or re-run the [install command](/docs/hosting/server/#1-install-with-one-command) as the same OS user (keep `--root` if customized).
 - **Remote computers and containers:** Open **Settings → Computers → target computer → Daemon maintenance** and click **Update Daemon**, or run the manual update command shown there (updating a container's Daemon preserves its files).

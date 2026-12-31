@@ -1,4 +1,5 @@
 export const providersEn = {
+  searchModelOrProvider: 'Search models or providers…', noSelectableModel: 'No models available to select.',
   providerPageTitle: 'Model providers', chooseProvider: 'Provider', customProvider: 'Custom provider', customEndpoint: 'Custom API address',
   region: 'Region', region_cn: 'China', region_sgp: 'Singapore', region_ams: 'Europe', region_global: 'International',
   getAPIKey: 'Get API key', autoImportModels: 'Import models after saving', saveConnection: 'Save', continueToSignIn: 'Continue to sign in',
@@ -22,6 +23,7 @@ export const providersEn = {
   deleteModelHint: 'Model priority lists keep this entry and skip it. Work needs another available model to continue. History is preserved. A later catalog refresh may add a new entry with the same name; select it explicitly to replace the old one.',
 }
 export const providersZh: typeof providersEn = {
+  searchModelOrProvider: '搜索模型或服务商…', noSelectableModel: '没有可选模型。',
   providerPageTitle: '模型服务商', chooseProvider: '服务商', customProvider: '自定义服务商', customEndpoint: '自定义 API 地址',
   region: '服务区域', region_cn: '中国', region_sgp: '新加坡', region_ams: '欧洲', region_global: '国际',
   getAPIKey: '获取 API Key', autoImportModels: '保存后自动导入模型', saveConnection: '保存', continueToSignIn: '继续登录',

@@ -1,6 +1,6 @@
 /* eslint-disable vue/one-component-per-file -- Shared menu primitives are isolated SSR test stubs. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createSSRApp, defineComponent, getCurrentInstance, h, reactive } from 'vue'
+import { computed, createSSRApp, defineComponent, getCurrentInstance, h, provide, reactive, toRef } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import Sidebar from './Sidebar.vue'
@@ -8,6 +8,8 @@ import SidebarGroupHeader from './SidebarGroupHeader.vue'
 import { connectionKey, createConnection } from '../connection'
 import type { Session } from '../lib/types'
 import type { SessionGroup } from '../lib/sidebar-groups'
+import { createSoftwareUpdates, softwareUpdatesKey } from '../composables/useSoftwareUpdates'
+import type { SoftwareUpdateState } from '../lib/software-updates'
 
 const fixture = vi.hoisted(() => ({
   app: undefined as unknown as { agents: Array<{ id: string; name: string }>; activeAgentID: string; sessionGroups: SessionGroup[]; chatTitles: Record<string, string>; sessions: Session[]; schedules: []; wakeEndpoints: []; statuses: Record<string, { status?: string }>; sidebar: boolean; data: { version: string } },
@@ -15,7 +17,10 @@ const fixture = vi.hoisted(() => ({
   selected: '',
   menu: undefined as undefined | { agentMenuOpen: boolean },
   manage: undefined as undefined | (() => void),
+  dismiss: undefined as undefined | (() => void),
+  dismissedVersion: '',
 }))
+vi.mock('@vueuse/core', async original => ({ ...await original<object>(), useLocalStorage: () => toRef(fixture, 'dismissedVersion') }))
 vi.mock('../stores/app', () => ({ useAppStore: () => fixture.app }))
 vi.mock('../composables/useSessionTitles', () => ({ useSessionTitles: () => ({ titles: {}, typing: {} }) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: { value: 'zh' } }) }))
@@ -24,6 +29,7 @@ vi.mock('@astral/ui', () => ({
   Collapse: defineComponent({ props: { open: Boolean }, setup(props, { slots }) { return () => props.open ? h('div', slots.default?.()) : null } }),
   MenuSub: defineComponent(() => () => null),
   MenuSeparator: 'hr',
+  useDelayedPending: (pending: () => boolean) => computed(pending),
   Menu: defineComponent({ setup: (_props, { slots }) => {
     if (getCurrentInstance()!.attrs.class === 'sidebar-agent-menu') fixture.menu = (getCurrentInstance()!.parent! as unknown as { setupState: { agentMenuOpen: boolean } }).setupState
     return () => h('div', [slots.trigger?.(), slots.default?.()])
@@ -44,13 +50,17 @@ vi.mock('@astral/ui', () => ({
   } }),
   MenuItemIndicator: defineComponent({ setup: (_props, { slots }) => () => h('span', slots.default?.()) }),
   Modal: defineComponent({ setup: () => () => null }),
-  Button: defineComponent({ setup: (_props, { slots }) => () => h('button', slots.default?.()) }),
+  Button: defineComponent({ setup(_props, { attrs, slots }) {
+    if (attrs['aria-label'] === 'desktopUpdateDismiss') fixture.dismiss = attrs.onClick as () => void
+    return () => h('button', slots.default?.())
+  } }),
 }))
 
 beforeEach(() => {
   fixture.app = reactive({ agents: [{ id: 'bot-a', name: 'Personal' }, { id: 'bot-b', name: 'Team' }], activeAgentID: 'bot-a', sessionGroups: [], chatTitles: {}, sessions: [], schedules: [], wakeEndpoints: [], statuses: {}, sidebar: true, data: { version: 'test' } })
   fixture.choose = undefined
   fixture.menu = undefined; fixture.manage = undefined
+  fixture.dismiss = undefined; fixture.dismissedVersion = ''
 })
 
 afterEach(() => vi.unstubAllGlobals())
@@ -227,4 +237,72 @@ describe('the sidebar Bot menu', () => {
     expect(fixture.app.activeAgentID).toBe('bot-a')
   })
 
+})
+
+describe('sidebar software updates', () => {
+  async function render(state: Omit<SoftwareUpdateState, 'currentVersion'>, waiting = false) {
+    vi.stubGlobal('window', {})
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { render: () => null } }] })
+    await router.push('/')
+    return renderToString(createSSRApp({
+      setup() {
+        const updates = createSoftwareUpdates()
+        updates.state.value = { ...state, currentVersion: '0.1.0' }
+        updates.waiting.value = waiting
+        provide(softwareUpdatesKey, updates)
+        return () => h(Sidebar)
+      },
+    }).use(router))
+  }
+
+  it('keeps update and restart separate from the settings link and hides the installed version', async () => {
+    const html = await render({ phase: 'available', version: '0.1.1' })
+    expect(html).toMatch(/sidebar-footer.*sidebar-settings.*<\/a>.*<button[^>]*sidebar-update/s)
+    expect(html).not.toContain('vtest')
+    expect(html).toContain('aria-label="desktopUpdateUpdate"')
+    expect(html).toContain('desktopUpdateHint')
+  })
+
+  it('dismisses just this version’s notice and keeps the action after reopening the sidebar', async () => {
+    const available = { phase: 'available', version: '0.1.1' } as const
+    await render(available)
+    fixture.dismiss!()
+    const again = await render(available)
+    expect(again).not.toContain('desktopUpdateHint')
+    expect(again).not.toContain('desktopUpdateDismiss')
+    expect(again).toContain('aria-label="desktopUpdateUpdate"')
+    expect(await render({ ...available, version: '0.1.2' })).toContain('desktopUpdateHint')
+  })
+
+  it('does not invite an update during a check, on manual installations or after a failed check', async () => {
+    for (const phase of ['idle', 'checking', 'current', 'unavailable', 'error'] as const) {
+      const html = await render({ phase, retry: 'check' })
+      expect(html).toContain('sidebar-settings')
+      expect(html).not.toContain('vtest')
+      expect(html).not.toContain('sidebar-update')
+    }
+  })
+
+  it('only shows a real download percentage and disables further updates through restart', async () => {
+    const html = await render({ phase: 'downloading', percent: 63.7 })
+    expect(html).toContain('role="progressbar"')
+    expect(html).toContain('aria-valuenow="63"')
+    expect(html).toContain('63%')
+    expect(html).not.toContain('desktopUpdateUpdate')
+    for (const status of [
+      await render({ phase: 'downloading' }),
+      await render({ phase: 'installing', percent: 100 }),
+      await render({ phase: 'downloading', percent: 63 }, true),
+    ]) {
+      expect(status).toContain('indeterminate')
+      expect(status).not.toContain('aria-valuenow')
+    }
+  })
+
+  it('keeps update failures visible with a retry action', async () => {
+    const html = await render({ phase: 'error', retry: 'update', error: 'Invalid signature' })
+    expect(html).toContain('role="alert"')
+    expect(html).toContain('Invalid signature')
+    expect(html).toContain('aria-label="desktopUpdateRetryUpdate"')
+  })
 })

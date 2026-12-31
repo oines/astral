@@ -1124,6 +1124,17 @@ export type AstralInternalDomainProvider = {
     updated_at: string;
 };
 
+export type AstralInternalDomainProviderQuota = {
+    balances?: Array<AstralInternalDomainQuotaBalance>;
+    checked_at: string;
+    /**
+     * Seconds until the upstream allows another check, including a manual refresh.
+     */
+    retry_after_seconds?: number;
+    status: 'ready' | 'unsupported' | 'unavailable' | 'disabled' | 'unlimited' | 'forbidden';
+    windows?: Array<AstralInternalDomainQuotaWindow>;
+};
+
 export type AstralInternalDomainProvisioning = {
     computer_api_disabled?: boolean;
     computer_id?: string;
@@ -1139,6 +1150,28 @@ export type AstralInternalDomainProvisioning = {
     revision: number;
     state: string;
     updated_at: string;
+};
+
+export type AstralInternalDomainQuotaBalance = {
+    amount: number;
+    currency: string;
+    label: string;
+};
+
+export type AstralInternalDomainQuotaWindow = {
+    /**
+     * Window duration such as 5h, 1w or 1mo, or period for a provider-defined plan period.
+     */
+    label: string;
+    remaining?: number;
+    /**
+     * Percentage still available, from 0 (empty) to 100 (full).
+     */
+    remaining_percent: number;
+    reset_kind?: 'reset' | 'recovery' | 'expiry';
+    resets_at?: string;
+    total?: number;
+    unit?: string;
 };
 
 export type AstralInternalDomainReaction = {
@@ -6169,6 +6202,38 @@ export type ModelRecommendationResponses = {
 };
 
 export type ModelRecommendationResponse = ModelRecommendationResponses[keyof ModelRecommendationResponses];
+
+export type GetProviderQuotaData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        /**
+         * Request fresh account data, respecting active rate limits.
+         */
+        refresh?: boolean;
+    };
+    url: '/api/v1/providers/{id}/quota';
+};
+
+export type GetProviderQuotaErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type GetProviderQuotaError = GetProviderQuotaErrors[keyof GetProviderQuotaErrors];
+
+export type GetProviderQuotaResponses = {
+    /**
+     * OK
+     */
+    200: AstralInternalDomainProviderQuota;
+};
+
+export type GetProviderQuotaResponse = GetProviderQuotaResponses[keyof GetProviderQuotaResponses];
 
 export type RefreshProviderModelsData = {
     body?: never;

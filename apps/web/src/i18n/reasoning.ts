@@ -1,6 +1,6 @@
 export const reasoningEn = {
   reasoningUnavailable: 'Unavailable', defaultReasoning: 'Default reasoning', capabilityAutomatic: 'Automatic',
-  interfaceDefault: 'API default', reasoningBudget: 'Token budget', useReasoningBudget: 'Use budget',
+  interfaceDefault: 'API default', reasoningBudget: 'Token budget',
   reasoningRequestFormat: 'Reasoning request format', reasoningParameterMapping: 'Reasoning parameter mapping',
   presetReasoningDefault: 'Preset compatibility rules', legacyReasoningDefault: 'Existing compatibility rules',
   reasoningMappingHint: 'Map on, off, and native efforts to fixed reasoning parameters.',
@@ -26,7 +26,7 @@ export const reasoningEn = {
 }
 export const reasoningZh: typeof reasoningEn = {
   reasoningUnavailable: '不可用', defaultReasoning: '默认推理', capabilityAutomatic: '自动',
-  interfaceDefault: '接口默认', reasoningBudget: 'Token 预算', useReasoningBudget: '使用预算',
+  interfaceDefault: '接口默认', reasoningBudget: 'Token 预算',
   reasoningRequestFormat: '推理请求格式', reasoningParameterMapping: '推理参数映射',
   presetReasoningDefault: '预置兼容规则', legacyReasoningDefault: '已有兼容规则',
   reasoningMappingHint: '将开启、关闭和原生档位映射到固定推理参数。',

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { modelReasoning, reasoningSelection } from './model-reasoning'
+import { modelReasoning, modelReasoningLevels, reasoningSelection } from './model-reasoning'
 import type { Profile } from './types'
 
 const profile = {
@@ -66,5 +66,30 @@ describe('model default reasoning', () => {
   })
   it('preserves unsupported saved defaults instead of changing them', () => {
     expect(modelReasoning(profile, { effort: 'removed' }, t, { inherit: false })).toMatchObject({ value: 'unavailable', label: 'removed · reasoningUnavailable' })
+  })
+})
+
+describe('model picker reasoning levels', () => {
+  it('selects the configured effort unless the conversation has an explicit choice', () => {
+    expect(modelReasoningLevels(profile)).toEqual({
+      value: 'effort:low', label: 'low',
+      options: [{ value: 'effort:low', label: 'low' }, { value: 'effort:vendor-max', label: 'vendor-max' }],
+    })
+    const higher = { ...profile, overrides: { defaults: { reasoning: { effort: 'vendor-max' } } } }
+    expect(modelReasoningLevels(higher).label).toBe('vendor-max')
+    expect(modelReasoningLevels(higher, { effort: 'low' }).label).toBe('low')
+    expect(modelReasoningLevels(higher, {}).value).toBe('')
+    expect(modelReasoningLevels(higher, { enabled: false }).value).toBe('')
+    expect(modelReasoningLevels(higher, { effort: 'removed' }).value).toBe('')
+    expect(modelReasoningLevels({ ...profile, recommendations: {} }).value).toBe('')
+  })
+
+  it('never creates tiers for toggles, automatic settings or numeric budgets', () => {
+    const reasoning_controls = {
+      format: 'qwen', budget: { min: 0, max: 4000 },
+      options: [{ id: 'interface-default', value: {} }, { id: 'on', value: { enabled: true } }, { id: 'effort:auto', value: { effort: 'auto' } }],
+    }
+    expect(modelReasoningLevels({ ...profile, reasoning_controls }, { budget_tokens: 2500 }).options).toEqual([])
+    expect(modelReasoningLevels(undefined).options).toEqual([])
   })
 })

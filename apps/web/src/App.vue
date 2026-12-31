@@ -7,6 +7,7 @@ import OnboardingPage from './pages/OnboardingPage.vue'
 import ChatPageSkeleton from './components/ChatPageSkeleton.vue'
 import ManualCopyDialog from './components/ManualCopyDialog.vue'
 import ImagePreviewHost from './components/ImagePreviewHost.vue'
+import SoftwareUpdateScope from './components/SoftwareUpdateScope.vue'
 import { useI18n } from 'vue-i18n'
 import { Button, useDelayedPending } from '@astral/ui'
 import { AstralLogo } from '@astral/icons'
@@ -74,13 +75,15 @@ watch(() => app.data?.preferences.language, language => {
     >
       <OnboardingPage v-if="!host.identity" />
     </slot>
-    <slot v-else>
-      <RouterView v-slot="{ Component }">
-        <KeepAlive>
-          <component :is="Component" />
-        </KeepAlive>
-      </RouterView>
-    </slot>
+    <SoftwareUpdateScope v-else>
+      <slot>
+        <RouterView v-slot="{ Component }">
+          <KeepAlive>
+            <component :is="Component" />
+          </KeepAlive>
+        </RouterView>
+      </slot>
+    </SoftwareUpdateScope>
   </template>
   <ChatPageSkeleton
     v-else-if="showInitialLoading && !inSettings && !app.initialError"

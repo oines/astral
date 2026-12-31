@@ -22,7 +22,13 @@ Go to **Settings → Models → Add** and choose a preset or **Custom provider**
 ### Images and reasoning
 
 - If a model is marked as not supporting images, Astral substitutes a text placeholder so text turns still work while keeping original images in history for vision-capable models.
-- Reasoning defaults to the model's setting and can be tuned per model, per row in a Bot's priority list, or per session.
+- Choose a reasoning level under the selected model. If the session has no override, Astral highlights the level in the model’s settings. When the level is unknown, nothing is highlighted.
+
+## Check remaining provider quota
+
+Open the model picker and click the highlighted connection to see reset times or a balance breakdown. To inspect another connection, select it first, then click it again. A full bar means the full allowance remains. If several limits apply, the bar shows the lowest remaining percentage. When Astral can’t read a quota, only the connection name appears.
+
+These figures come from the provider. Other apps using the same account or key can change them. After a top-up or a reset, you can refresh the details without switching models or sending a test message.
 
 ## Check model usage
 

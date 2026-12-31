@@ -720,6 +720,7 @@ func (a *API) RegisterBots(list, create, update, remove bool) {
 func (a *API) RegisterModels() {
 	h := a.Config.Harness
 
+	a.registerProviderQuota()
 	route[httpcontract.Empty, []domain.Provider](a, "GET", "/providers", "listProviders", "Models", func(r *http.Request, _ httpcontract.Empty) ([]domain.Provider, error) {
 		return readAll[domain.Provider](r.Context(), h.Store, "providers")
 	})

@@ -5,6 +5,7 @@ export interface UpdateTransport {
   state: () => Promise<SoftwareUpdateState>
   check: () => Promise<SoftwareUpdateState>
   apply: () => Promise<SoftwareUpdateState>
+  subscribe?: (change: (state: SoftwareUpdateState) => void) => () => void
 }
 interface Attempt { id?: string; previousId?: string; target?: string; from: string; started: number }
 interface Persistence { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void; removeItem: (key: string) => void }
@@ -36,6 +37,7 @@ export class SoftwareUpdates {
   onUpdated?: () => void
   private attempt?: Attempt
   private timer?: ReturnType<typeof setTimeout>
+  private unsubscribe?: () => void
   private stopped = false
   private generation = 0
   private stickyError = false
@@ -49,8 +51,23 @@ export class SoftwareUpdates {
     } catch { /* Browser storage is optional; the running page still tracks its operation. */ }
   }
 
-  async start() { this.stopped = false; await this.refresh() }
-  stop() { this.stopped = true; clearTimeout(this.timer); this.generation++ }
+  async start() {
+    this.stopped = false
+    this.unsubscribe = this.transport.subscribe?.(value => {
+      if (this.stopped) return
+      // A native progress event can arrive before an older HTTP response.
+      this.generation++
+      this.observe(value)
+      this.schedule()
+    })
+    await this.refresh()
+  }
+  stop() {
+    this.stopped = true
+    clearTimeout(this.timer)
+    this.unsubscribe?.()
+    this.generation++
+  }
   private notify() { this.onChange?.() }
   private unconfirmed(message: string, retry: 'check' | 'update' = 'check') {
     this.error = message
@@ -104,18 +121,27 @@ export class SoftwareUpdates {
     this.notify()
     if (reload) this.onUpdated?.()
   }
+  private observe(value: SoftwareUpdateState) {
+    if (!this.stickyError) this.error = ''
+    this.accept(value)
+    if (this.stickyError) { this.unconfirmed(this.error, this.stickyRetry); this.notify() }
+  }
   private schedule() {
     clearTimeout(this.timer)
-    if (!this.stopped) this.timer = setTimeout(() => { void this.refresh() }, this.attempt || active(this.state) ? 1000 : 15_000)
+    if (this.stopped) return
+    const tracking = this.attempt || active(this.state)
+    // Desktop pushes changes. Idle browser tabs only need to discover updates
+    // already checked by the server. Never start a release check from here.
+    const idlePush = this.unsubscribe && this.state && !this.error
+    if (!tracking && (idlePush || this.state?.phase === 'unavailable')) return
+    this.timer = setTimeout(() => { void this.refresh() }, tracking ? 1000 : 60_000)
   }
   async refresh() {
     const generation = ++this.generation
     try {
       const value = await this.transport.state()
       if (this.stopped || generation !== this.generation) return
-      if (!this.stickyError) this.error = ''
-      this.accept(value)
-      if (this.stickyError) { this.unconfirmed(this.error, this.stickyRetry); this.notify() }
+      this.observe(value)
     } catch (error) {
       if (this.stopped || generation !== this.generation) return
       if (this.attempt) {
@@ -135,7 +161,7 @@ export class SoftwareUpdates {
   async act(intent: 'check' | 'update') {
     if (this.busy) return
     clearTimeout(this.timer)
-    this.generation++
+    const generation = ++this.generation
     this.busy = true
     this.error = ''
     this.stickyError = false
@@ -144,8 +170,11 @@ export class SoftwareUpdates {
       this.persist()
     }
     this.notify()
-    try { this.accept(await (intent === 'update' ? this.transport.apply() : this.transport.check())) }
-    catch (error) {
+    try {
+      const value = await (intent === 'update' ? this.transport.apply() : this.transport.check())
+      if (generation === this.generation) this.accept(value)
+    } catch (error) {
+      if (generation !== this.generation) return
       if (intent === 'update' && error instanceof UpdateRequestError && error.status >= 400 && error.status < 500) {
         this.attempt = undefined
         this.waiting = false
@@ -157,9 +186,11 @@ export class SoftwareUpdates {
       }
       this.notify()
     } finally {
-      this.busy = Boolean(this.attempt) || active(this.state)
-      this.notify()
-      this.schedule()
+      if (generation === this.generation) {
+        this.busy = Boolean(this.attempt) || active(this.state)
+        this.notify()
+        this.schedule()
+      }
     }
   }
 }

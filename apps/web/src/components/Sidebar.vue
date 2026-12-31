@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useAstralHost } from '../host'
 import { useAstralNavigation } from '../navigation'
-import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Plus, Search, Settings2, Clock3, Check, ChevronDown, FolderOpen, Pin } from '@astral/icons'
@@ -20,12 +20,15 @@ import SidebarSessionRow from './SidebarSessionRow.vue'
 import type { Schedule } from '../lib/schedules'
 import { useSidebarLayout } from '../composables/useSidebarLayout'
 import { useSidebarDrag, type DropTransaction } from '../composables/useSidebarDrag'
+import SidebarUpdateButton from './SidebarUpdateButton.vue'
+import { softwareUpdatesKey } from '../composables/useSoftwareUpdates'
 import { useSessionTitles } from '../composables/useSessionTitles'
 import { groupKey, indexSessionAutomations, sidebarGroups, type SessionGroup, type SessionPatch, type SidebarItem, type SidebarSection } from '../lib/sidebar-groups'
 import { activeSessionTreeIDs } from '../lib/session-tree-activity'
 const { features, settings } = useAstralHost()
 const nav = useAstralNavigation()
 const app = useAppStore()
+const updates = inject(softwareUpdatesKey, null)
 const { titles, typing } = useSessionTitles(() => app.data ? app.sessions : undefined)
 const route = useRoute()
 const router = useRouter()
@@ -489,13 +492,21 @@ function backgroundMenu(event: MouseEvent) {
     >
       {{ actionError }}
     </p>
-    <RouterLink
+    <div
       v-if="settings[0]"
-      :to="nav.settings(settings[0])"
-      class="sidebar-settings"
+      class="sidebar-footer"
     >
-      <Settings2 />{{ t('settings') }}<span class="version">v{{ app.data?.version }}</span>
-    </RouterLink>
+      <RouterLink
+        :to="nav.settings(settings[0])"
+        class="sidebar-settings"
+      >
+        <Settings2 />{{ t('settings') }}
+      </RouterLink>
+      <SidebarUpdateButton
+        v-if="updates"
+        :updates="updates"
+      />
+    </div>
     <Modal
       v-model:open="rename"
       :title="t('rename')"
