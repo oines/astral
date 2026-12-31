@@ -610,28 +610,46 @@ func (f *feishu) enrichChat(ctx context.Context, event *Event) {
 	}
 }
 
-func (f *feishu) ResolveConversation(ctx context.Context, id, topic string) (domain.Conversation, error) {
+type feishuChatInfo struct {
+	Name   string `json:"name"`
+	Mode   string `json:"chat_mode"`
+	Avatar string `json:"avatar"`
+}
+
+func (chat feishuChatInfo) kind() string {
+	switch chat.Mode {
+	case "p2p":
+		return "private"
+	case "group", "topic":
+		return "group"
+	default:
+		return ""
+	}
+}
+
+func (f *feishu) chatInfo(ctx context.Context, id, topic string) (feishuChatInfo, error) {
 	if !feishuID(id) || topic != "" {
-		return domain.Conversation{}, domain.Invalid("Feishu requires a chat_id without a Topic ID")
+		return feishuChatInfo{}, domain.Invalid("Feishu requires a chat_id without a Topic ID")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var result struct {
-		Data struct {
-			Name string `json:"name"`
-			Mode string `json:"chat_mode"`
-		} `json:"data"`
+		Data feishuChatInfo `json:"data"`
 	}
-	if err := f.call(ctx, http.MethodGet, "/open-apis/im/v1/chats/"+url.PathEscape(id), nil, &result); err != nil {
+	err := f.call(ctx, http.MethodGet, "/open-apis/im/v1/chats/"+url.PathEscape(id), nil, &result)
+	return result.Data, err
+}
+
+func (f *feishu) ResolveConversation(ctx context.Context, id, topic string) (domain.Conversation, error) {
+	chat, err := f.chatInfo(ctx, id, topic)
+	if err != nil {
 		return domain.Conversation{}, err
 	}
-	kind := "group"
-	if result.Data.Mode == "p2p" {
-		kind = "private"
-	} else if result.Data.Mode != "group" && result.Data.Mode != "topic" {
+	kind := chat.kind()
+	if kind == "" {
 		return domain.Conversation{}, domain.Invalid("Feishu returned an unsupported chat mode")
 	}
-	conversation := domain.Conversation{ConnectionID: f.connection.ID, ExternalID: id, Kind: kind, Title: result.Data.Name}
+	conversation := domain.Conversation{ConnectionID: f.connection.ID, ExternalID: id, Kind: kind, Title: chat.Name}
 	conversation.ID = stableID("conversation", f.connection.ID, id, "")
 	if conversation.Title == "" {
 		conversation.Title = id

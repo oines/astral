@@ -1,6 +1,11 @@
 package persistence
 
-import "context"
+import (
+	"context"
+	"database/sql"
+
+	"github.com/oines/astral/internal/domain"
+)
 
 // BotSessionRecords loads only this Bot's non-private root sessions, or the
 // direct children of a parent already authorized by the caller.
@@ -12,8 +17,36 @@ func (s *Store) BotSessionRecords(ctx context.Context, botID, parentID string) (
 // before their children. The caller has already validated the root and holds
 // its tree lock. Private descendants have the same ownership as public ones.
 func (s *Store) SessionSubtreeIDs(ctx context.Context, botID, rootID string) ([]string, error) {
+	return s.sessionSubtreeIDs(ctx, nil, botID, rootID, false)
+}
+
+// SyncDescendantPrivacy applies a root's privacy setting inside the transaction
+// changing that root. Archived branches are readable history and must follow
+// as well. Ordinary forks are independent and never enter this projection.
+func (tx *Tx) SyncDescendantPrivacy(ctx context.Context, root domain.Session) error {
+	ids, err := tx.store.sessionSubtreeIDs(ctx, tx.tx, root.AgentID, root.ID, true)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		var child domain.Session
+		if err := tx.Get(ctx, "sessions", id, &child); err != nil {
+			return err
+		}
+		if child.Private == root.Private {
+			continue
+		}
+		child.Private = root.Private
+		if err := tx.Save(ctx, "sessions", &child.Meta, &child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) sessionSubtreeIDs(ctx context.Context, tx *sql.Tx, botID, rootID string, includeArchived bool) ([]string, error) {
 	var ids []string
-	err := s.each(ctx, nil, s.queries.subtreeIDs, []any{botID, rootID}, func(row scanner) error {
+	err := s.each(ctx, tx, s.queries.subtreeIDs, []any{botID, rootID, includeArchived}, func(row scanner) error {
 		var id string
 		if err := row.Scan(&id); err != nil {
 			return err

@@ -749,6 +749,12 @@ export type AstralInternalDomainAttachment = {
     sticker?: AstralInternalDomainStickerMetadata;
 };
 
+export type AstralInternalDomainChatRef = {
+    binding_id: string;
+    conversation_id: string;
+    platform: string;
+};
+
 export type AstralInternalDomainComputerMaintenance = {
     can_update: boolean;
     command?: string;
@@ -1233,17 +1239,24 @@ export type AstralInternalDomainSession = {
     archived: boolean;
     binding_id?: string;
     channel_platform?: string;
+    chat_bindings?: Array<AstralInternalDomainChatRef>;
+    chat_thread_id?: string;
     computer_id?: string;
     conversation_id?: string;
     created_at: string;
     cwd?: string;
     deletion?: AstralInternalDomainSessionDeletion;
     fork_entry_id?: string;
+    group_id?: string;
+    has_shared_chat_history?: boolean;
+    history_only?: boolean;
     id: string;
+    owner_activity_at?: string;
     parent_session_id?: string;
     pinned: boolean;
     private?: boolean;
     revision: number;
+    schedule_id?: string;
     source: string;
     subagent_parent_id?: string;
     title: string;
@@ -1254,6 +1267,16 @@ export type AstralInternalDomainSession = {
 export type AstralInternalDomainSessionDeletion = {
     rollout_id: string;
     tree_root_id?: string;
+};
+
+export type AstralInternalDomainSessionGroup = {
+    agent_id: string;
+    created_at: string;
+    id: string;
+    instructions?: string;
+    name: string;
+    revision: number;
+    updated_at: string;
 };
 
 export type AstralInternalDomainStickerMetadata = {
@@ -1579,6 +1602,14 @@ export type AstralInternalHarnessContextUsage = {
     model_ref?: string;
 };
 
+export type AstralInternalHarnessGroupInput = {
+    agent_id: string;
+    id?: string;
+    instructions?: string;
+    name: string;
+    revision?: number;
+};
+
 export type AstralInternalHarnessInputReceipt = {
     accepted_at: string;
     digest: string;
@@ -1661,6 +1692,8 @@ export type AstralInternalHarnessSessionSummary = {
     archived: boolean;
     binding_id?: string;
     channel_platform?: string;
+    chat_bindings?: Array<AstralInternalDomainChatRef>;
+    chat_thread_id?: string;
     computer_id?: string;
     conversation_id?: string;
     created_at: string;
@@ -1668,9 +1701,13 @@ export type AstralInternalHarnessSessionSummary = {
     deletion?: AstralInternalDomainSessionDeletion;
     error?: string;
     fork_entry_id?: string;
+    group_id?: string;
+    has_shared_chat_history?: boolean;
+    history_only?: boolean;
     id: string;
     model_available: boolean;
     model_unavailable_reason?: string;
+    owner_activity_at?: string;
     parent_session_id?: string;
     pinned: boolean;
     private?: boolean;
@@ -1678,6 +1715,7 @@ export type AstralInternalHarnessSessionSummary = {
     reasoning?: AstralCoreReasoningOptions;
     revision: number;
     run_id?: string;
+    schedule_id?: string;
     selection: AstralCoreModelSelection;
     source: string;
     status: string;
@@ -1700,6 +1738,8 @@ export type AstralInternalHarnessView = {
     binding_id?: string;
     can_continue: boolean;
     channel_platform?: string;
+    chat_bindings?: Array<AstralInternalDomainChatRef>;
+    chat_thread_id?: string;
     computer_id?: string;
     context_usage?: AstralInternalHarnessContextUsage;
     conversation_id?: string;
@@ -1709,12 +1749,16 @@ export type AstralInternalHarnessView = {
     error?: string;
     event_sequence: number;
     fork_entry_id?: string;
+    group_id?: string;
+    has_shared_chat_history?: boolean;
     head_id: string;
+    history_only?: boolean;
     id: string;
     last_run?: AstralCoreRunRecord;
     model_available: boolean;
     model_fallback_active: boolean;
     model_unavailable_reason?: string;
+    owner_activity_at?: string;
     parent_session_id?: string;
     pending: Array<AstralInternalHarnessPendingInput>;
     pinned: boolean;
@@ -1725,6 +1769,7 @@ export type AstralInternalHarnessView = {
     rollout_id: string;
     run_id?: string;
     run_progress?: AstralInternalHarnessRunProgress;
+    schedule_id?: string;
     selection: AstralCoreModelSelection;
     source: string;
     status: string;
@@ -1772,6 +1817,7 @@ export type AstralInternalHttpapiBootstrap = {
     preferences: AstralInternalHttpapiPreferences;
     public_url: string;
     schedules: Array<AstralInternalDomainSchedule>;
+    session_groups?: Array<AstralInternalDomainSessionGroup>;
     sessions: Array<AstralInternalDomainSession>;
     timezone: AstralInternalTimezoneView;
     version: string;
@@ -1812,8 +1858,17 @@ export type AstralInternalHttpapiBotSessionInput = {
     title: string;
 };
 
+export type AstralInternalHttpapiChatLinkInput = {
+    conversation_id: string;
+    previous_session_id?: string;
+};
+
 export type AstralInternalHttpapiChatRetentionRequest = {
     retention_days: number;
+};
+
+export type AstralInternalHttpapiChatSwitchInput = {
+    target_id?: string;
 };
 
 export type AstralInternalHttpapiClearInputs = {
@@ -2117,11 +2172,13 @@ export type AstralInternalHttpapiSelectModel = {
 
 export type AstralInternalHttpapiSessionInput = {
     agent_id: string;
+    group_id?: string;
     title: string;
 };
 
 export type AstralInternalHttpapiSessionPresentation = {
     archived?: boolean;
+    group_id?: string;
     pinned?: boolean;
     private?: boolean;
     title?: string;
@@ -3552,6 +3609,33 @@ export type UnbindConversationResponses = {
 };
 
 export type UnbindConversationResponse = UnbindConversationResponses[keyof UnbindConversationResponses];
+
+export type BindingAvatarData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/bindings/{id}/avatar';
+};
+
+export type BindingAvatarErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type BindingAvatarError = BindingAvatarErrors[keyof BindingAvatarErrors];
+
+export type BindingAvatarResponses = {
+    /**
+     * OK
+     */
+    200: Blob | File;
+};
+
+export type BindingAvatarResponse = BindingAvatarResponses[keyof BindingAvatarResponses];
 
 export type BootstrapData = {
     body?: never;
@@ -6529,6 +6613,60 @@ export type TestSearchProviderResponses = {
 
 export type TestSearchProviderResponse = TestSearchProviderResponses[keyof TestSearchProviderResponses];
 
+export type SaveSessionGroupData = {
+    body: AstralInternalHarnessGroupInput;
+    path?: never;
+    query?: never;
+    url: '/api/v1/session-groups';
+};
+
+export type SaveSessionGroupErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type SaveSessionGroupError = SaveSessionGroupErrors[keyof SaveSessionGroupErrors];
+
+export type SaveSessionGroupResponses = {
+    /**
+     * OK
+     */
+    200: AstralInternalDomainSessionGroup;
+};
+
+export type SaveSessionGroupResponse = SaveSessionGroupResponses[keyof SaveSessionGroupResponses];
+
+export type DeleteSessionGroupData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query: {
+        revision: number;
+    };
+    url: '/api/v1/session-groups/{id}';
+};
+
+export type DeleteSessionGroupErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type DeleteSessionGroupError = DeleteSessionGroupErrors[keyof DeleteSessionGroupErrors];
+
+export type DeleteSessionGroupResponses = {
+    /**
+     * OK
+     */
+    200: AstralInternalHttpcontractOk;
+};
+
+export type DeleteSessionGroupResponse = DeleteSessionGroupResponses[keyof DeleteSessionGroupResponses];
+
 export type ListSessionsData = {
     body?: never;
     path?: never;
@@ -6833,6 +6971,88 @@ export type SessionAttemptRequestResponses = {
 };
 
 export type SessionAttemptRequestResponse = SessionAttemptRequestResponses[keyof SessionAttemptRequestResponses];
+
+export type LinkSessionChatData = {
+    body: AstralInternalHttpapiChatLinkInput;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/sessions/{id}/chats';
+};
+
+export type LinkSessionChatErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type LinkSessionChatError = LinkSessionChatErrors[keyof LinkSessionChatErrors];
+
+export type LinkSessionChatResponses = {
+    /**
+     * OK
+     */
+    200: AstralInternalDomainSession;
+};
+
+export type LinkSessionChatResponse = LinkSessionChatResponses[keyof LinkSessionChatResponses];
+
+export type SwitchSessionChatsData = {
+    body: AstralInternalHttpapiChatSwitchInput;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/sessions/{id}/chats/switch';
+};
+
+export type SwitchSessionChatsErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type SwitchSessionChatsError = SwitchSessionChatsErrors[keyof SwitchSessionChatsErrors];
+
+export type SwitchSessionChatsResponses = {
+    /**
+     * OK
+     */
+    200: AstralInternalDomainSession;
+};
+
+export type SwitchSessionChatsResponse = SwitchSessionChatsResponses[keyof SwitchSessionChatsResponses];
+
+export type SplitSessionChatData = {
+    body?: never;
+    path: {
+        id: string;
+        chat: string;
+    };
+    query?: never;
+    url: '/api/v1/sessions/{id}/chats/{chat}/split';
+};
+
+export type SplitSessionChatErrors = {
+    /**
+     * Operation error
+     */
+    default: AstralInternalHttpcontractError;
+};
+
+export type SplitSessionChatError = SplitSessionChatErrors[keyof SplitSessionChatErrors];
+
+export type SplitSessionChatResponses = {
+    /**
+     * OK
+     */
+    200: AstralInternalDomainSession;
+};
+
+export type SplitSessionChatResponse = SplitSessionChatResponses[keyof SplitSessionChatResponses];
 
 export type CompactSessionData = {
     body: AstralInternalHttpapiCompact;

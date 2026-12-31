@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	core "github.com/oines/astral-core"
@@ -18,21 +19,30 @@ const imReplyReminderKind = "im.reply_reminder"
 var errIMReplyAdmissionBusy = errors.New("IM reply reconciliation is awaiting Host admission")
 
 type imReplyInput struct {
-	ID      string `json:"id"`
-	Version uint64 `json:"version"`
+	ID             string `json:"id"`
+	Version        uint64 `json:"version"`
+	ConversationID string `json:"conversation_id,omitempty"`
 }
 
 // One replaceable operation per root retains only unresolved direct input IDs.
 // Registering at admission deliberately excludes all pre-upgrade chat history.
 type imReplyWatch struct {
-	AgentID        string         `json:"agent_id"`
-	SessionID      string         `json:"session_id"`
-	BindingID      string         `json:"binding_id"`
-	ConversationID string         `json:"conversation_id"`
-	Inputs         []imReplyInput `json:"inputs,omitempty"`
-	CheckedVersion uint64         `json:"checked_version,omitempty"`
-	ReminderID     string         `json:"reminder_id,omitempty"`
-	RunID          string         `json:"run_id,omitempty"`
+	AgentID        string           `json:"agent_id"`
+	SessionID      string           `json:"session_id"`
+	BindingID      string           `json:"binding_id"`
+	ConversationID string           `json:"conversation_id"`
+	Members        []domain.ChatRef `json:"members,omitempty"`
+	Inputs         []imReplyInput   `json:"inputs,omitempty"`
+	Missed         []imReplyInput   `json:"missed,omitempty"`
+	CheckedVersion uint64           `json:"checked_version,omitempty"`
+	ReminderID     string           `json:"reminder_id,omitempty"`
+	RunID          string           `json:"run_id,omitempty"`
+}
+
+// Changing the routing set stops the current work. Reminders from that
+// configuration must never reactivate in the new one.
+func (watch *imReplyWatch) matches(record domain.Session) bool {
+	return watch.BindingID == record.BindingID && watch.ConversationID == record.ConversationID && slices.Equal(watch.Members, record.ChatBindings)
 }
 
 // Called only by IM delivery under the runtime admission lock, before accepting
@@ -49,10 +59,10 @@ func (r *runtime) watchIMReply(ctx context.Context, inputID string, observation 
 	if err := r.service.Store.Get(ctx, "sessions", r.id, &record); err != nil {
 		return err
 	}
-	if record.BindingID == "" || record.SubagentParentID != "" || record.ConversationID != observation.ConversationID {
+	if _, ok := record.ChatFor(observation.ConversationID); !ok || record.SubagentParentID != "" {
 		return nil
 	}
-	direct, err := r.service.Store.IsDirectObservation(ctx, observation.EventID, record.ConversationID)
+	direct, err := r.service.Store.IsDirectObservation(ctx, observation.EventID, observation.ConversationID)
 	if err != nil || !direct {
 		return err
 	}
@@ -60,15 +70,19 @@ func (r *runtime) watchIMReply(ctx context.Context, inputID string, observation 
 	if err := r.service.Store.Maintenance(ctx, imReplyWatchKind, r.id, &watch); err != nil && !domain.IsMissing(err) {
 		return err
 	}
-	if watch.BindingID != record.BindingID || watch.ConversationID != record.ConversationID {
-		watch = imReplyWatch{AgentID: r.agentID, SessionID: r.id, BindingID: record.BindingID, ConversationID: record.ConversationID}
+	if !watch.matches(record) {
+		watch = imReplyWatch{AgentID: r.agentID, SessionID: r.id, BindingID: record.BindingID, ConversationID: record.ConversationID, Members: record.ChatBindings}
 	}
 	for _, input := range watch.Inputs {
 		if input.ID == inputID {
 			return nil
 		}
 	}
-	watch.Inputs = append(watch.Inputs, imReplyInput{ID: inputID, Version: r.core.Load().State().Version})
+	input := imReplyInput{ID: inputID, Version: r.core.Load().State().Version}
+	if len(watch.Members) > 0 {
+		input.ConversationID = observation.ConversationID
+	}
+	watch.Inputs = append(watch.Inputs, input)
 	watch.CheckedVersion = 0
 	if err := r.service.Store.SaveMaintenance(ctx, imReplyWatchKind, r.id, "pending", watch); err != nil {
 		return err
@@ -109,6 +123,7 @@ func (s *Service) reconcileIMReply(ctx context.Context, record domain.Session) e
 		return err
 	}
 	// Admission may have replaced the watch while this worker was opening.
+	watch = imReplyWatch{}
 	if err = s.Store.Maintenance(ctx, imReplyWatchKind, record.ID, &watch); domain.IsMissing(err) {
 		return nil
 	} else if err != nil {
@@ -118,7 +133,7 @@ func (s *Service) reconcileIMReply(ctx context.Context, record domain.Session) e
 	if err = s.Store.Get(ctx, "sessions", record.ID, &current); err != nil {
 		return err
 	}
-	if current.Deletion != nil || current.BindingID != watch.BindingID || current.ConversationID != watch.ConversationID {
+	if current.Deletion != nil || !watch.matches(current) {
 		return clear()
 	}
 	snapshot, err := r.snapshot()
@@ -155,7 +170,7 @@ func (s *Service) reconcileIMReply(ctx context.Context, record domain.Session) e
 	if len(attempts.Attempts) == 0 || attempts.Attempts[0].RunID != state.LastRun.ID || attempts.Attempts[0].Outcome == nil || attempts.Attempts[0].Outcome.Status != "completed" {
 		return nil
 	}
-	consumed, boundary, err := s.consumedIMReplies(ctx, state, watch.Inputs, attempts.Attempts[0].Version)
+	consumed, err := s.consumedIMReplies(ctx, state, watch.Inputs, attempts.Attempts[0].Version)
 	if err != nil {
 		return err
 	}
@@ -163,24 +178,35 @@ func (s *Service) reconcileIMReply(ctx context.Context, record domain.Session) e
 	if len(consumed) == 0 {
 		return s.Store.SaveMaintenance(ctx, imReplyWatchKind, record.ID, "pending", watch)
 	}
-	sent := false
-	if boundary != 0 {
-		sent, err = s.imReplyToolStarted(ctx, state, boundary)
-		if err != nil {
+	// One bounded reverse scan accounts for all chats. A send to chat A
+	// after chat B's request cannot discharge the obligation to B.
+	lastSend := make(map[string]uint64)
+	earliest := ^uint64(0)
+	for _, input := range watch.Inputs {
+		if sequence := consumed[input.ID]; sequence != 0 {
+			lastSend[input.tool()] = 0
+			earliest = min(earliest, sequence)
+		}
+	}
+	if len(lastSend) > 0 {
+		if err = s.lastIMSendAttempts(ctx, state, earliest, lastSend); err != nil {
 			return err
 		}
 	}
 	remaining := watch.Inputs[:0]
 	for _, input := range watch.Inputs {
-		if !consumed[input.ID] {
+		sequence, ok := consumed[input.ID]
+		if !ok {
 			remaining = append(remaining, input)
+		} else if sequence > lastSend[input.tool()] {
+			watch.RunID = state.LastRun.ID
+			watch.ReminderID = "im_reply_reminder_" + watch.RunID
+			if len(watch.Members) > 0 {
+				watch.Missed = append(watch.Missed, input)
+			}
 		}
 	}
 	watch.Inputs = remaining
-	if boundary != 0 && !sent {
-		watch.RunID = state.LastRun.ID
-		watch.ReminderID = "im_reply_reminder_" + watch.RunID
-	}
 	if len(watch.Inputs) == 0 && watch.ReminderID == "" {
 		return clear()
 	}
@@ -193,25 +219,24 @@ func (s *Service) reconcileIMReply(ctx context.Context, record domain.Session) e
 	return nil
 }
 
-func (s *Service) consumedIMReplies(ctx context.Context, state core.RuntimeState, inputs []imReplyInput, generationVersion uint64) (map[string]bool, uint64, error) {
+func (s *Service) consumedIMReplies(ctx context.Context, state core.RuntimeState, inputs []imReplyInput, generationVersion uint64) (map[string]uint64, error) {
 	wanted := make(map[string]uint64, len(inputs))
 	before := state.Version
 	for _, input := range inputs {
 		wanted[input.ID] = input.Version
 		before = min(before, input.Version)
 	}
-	consumed := map[string]bool{}
-	var boundary uint64
+	consumed := map[string]uint64{}
 	var cursor string
 	for len(wanted) > 0 {
 		page, err := s.CoreStore.Scan(ctx, state.RolloutID, core.Query{SessionID: state.SessionID, Kind: core.EntryInputConsumed, Reverse: true, Cursor: cursor, Limit: 64, MaxBytes: 1 << 20})
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		for _, row := range page.Records {
 			entry := row.Entry
 			if entry.Version <= before {
-				return consumed, boundary, nil
+				return consumed, nil
 			}
 			if entry.Input == nil || entry.Version > generationVersion {
 				continue
@@ -223,9 +248,9 @@ func (s *Service) consumedIMReplies(ctx context.Context, state core.RuntimeState
 				id = strings.TrimSuffix(id, ":wakeup")
 			}
 			if registered, ok := wanted[id]; ok && entry.Version > registered {
-				consumed[id] = true
+				consumed[id] = 0
 				if entry.RunID == state.LastRun.ID {
-					boundary = max(boundary, entry.Sequence)
+					consumed[id] = entry.Sequence
 				}
 				// A different Run's old observation cannot turn a later Probe,
 				// Web input or subagent notification into a direct reply request.
@@ -237,30 +262,66 @@ func (s *Service) consumedIMReplies(ctx context.Context, state core.RuntimeState
 		}
 		cursor = page.Next
 	}
-	return consumed, boundary, nil
+	return consumed, nil
 }
 
-func (s *Service) imReplyToolStarted(ctx context.Context, state core.RuntimeState, after uint64) (bool, error) {
+func (input imReplyInput) tool() string {
+	if input.ConversationID == "" {
+		return "send_message"
+	}
+	return domain.MessageToolName(input.ConversationID)
+}
+
+// A started send already has its own reply and recovery semantics, even
+// when delivery failed or is uncertain. Do not issue a second automatic send.
+func (s *Service) lastIMSendAttempts(ctx context.Context, state core.RuntimeState, after uint64, lastSend map[string]uint64) error {
+	remaining := len(lastSend)
 	var cursor string
 	for {
 		page, err := s.CoreStore.Scan(ctx, state.RolloutID, core.Query{SessionID: state.SessionID, Kind: core.EntryToolStarted, Reverse: true, Cursor: cursor, Limit: 64, MaxBytes: 1 << 20})
 		if err != nil {
-			return false, err
+			return err
 		}
 		for _, row := range page.Records {
 			entry := row.Entry
 			if entry.Sequence <= after {
-				return false, nil
+				return nil
 			}
-			if entry.RunID == state.LastRun.ID && entry.Tool != nil && entry.Tool.Invocation.Call.Name == "send_message" {
-				return true, nil
+			if entry.RunID == state.LastRun.ID && entry.Tool != nil {
+				name := entry.Tool.Invocation.Call.Name
+				if sequence, ok := lastSend[name]; ok && sequence == 0 {
+					lastSend[name] = entry.Sequence
+					remaining--
+					if remaining == 0 {
+						return nil
+					}
+				}
 			}
 		}
 		if page.Next == "" {
-			return false, nil
+			return nil
 		}
 		cursor = page.Next
 	}
+}
+
+func (watch *imReplyWatch) reminder() core.Message {
+	metadata := messages.Metadata{Source: imReplyReminderKind, DeliveryID: watch.ReminderID, ConversationID: watch.ConversationID}
+	body := messages.IMMissedReplyReminder
+	if len(watch.Missed) > 0 {
+		var text strings.Builder
+		text.WriteString("Check each pending IM request independently. Only reply if needed, using its chat's tool. Keep Web replies on the Web unless explicitly requested.")
+		for _, input := range watch.Missed {
+			eventID := strings.TrimSuffix(input.ID, ":trigger")
+			text.WriteString("\n<im_reply_reminder conversation-id=\"" + messages.Escape(input.ConversationID) + "\" event-id=\"" + messages.Escape(eventID) + "\" tool=\"" + input.tool() + "\"/>")
+		}
+		body = text.String()
+		metadata.ConversationID = ""
+	}
+	message := core.User(body)
+	message.ContextKind = imReplyReminderKind
+	message.Metadata = encode(metadata)
+	return message
 }
 
 func (r *runtime) resumeIMReply(ctx context.Context, watch *imReplyWatch) error {
@@ -270,9 +331,7 @@ func (r *runtime) resumeIMReply(ctx context.Context, watch *imReplyWatch) error 
 		return err
 	}
 	if errors.Is(err, core.ErrNotFound) {
-		message := core.User(messages.IMMissedReplyReminder)
-		message.ContextKind = imReplyReminderKind
-		message.Metadata = encode(messages.Metadata{Source: imReplyReminderKind, DeliveryID: watch.ReminderID, ConversationID: watch.ConversationID})
+		message := watch.reminder()
 		receipt, err = r.core.Load().Steer(ctx, core.Input{ID: watch.ReminderID, Message: message})
 		if err != nil {
 			return err
@@ -299,6 +358,7 @@ func (r *runtime) resumeIMReply(ctx context.Context, watch *imReplyWatch) error 
 		}
 	}
 	watch.ReminderID, watch.RunID, watch.CheckedVersion = "", "", 0
+	watch.Missed = nil
 	if len(watch.Inputs) == 0 {
 		return s.Store.DeleteMaintenance(ctx, imReplyWatchKind, r.id)
 	}

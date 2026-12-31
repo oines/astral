@@ -108,6 +108,9 @@ func (s *Service) inbox(ctx context.Context, b domain.ConversationBinding) {
 			if err := s.Harness.ResumeContext(ctx, b.SessionID); err != nil && ctx.Err() == nil {
 				resumeContext = true
 				pauseErr := s.pauseInboxFailure(ctx, b, boundary, err)
+				if pauseErr == nil && errors.Is(err, core.ErrCompactionInputTooLarge) && s.rotateOverflow(ctx, b, 0) {
+					return
+				}
 				slog.WarnContext(ctx, "IM passive recovery failed", "session_id", b.SessionID, "error", errors.Join(err, pauseErr))
 				if !delay(ctx, time.Second) {
 					return
@@ -137,6 +140,9 @@ func (s *Service) inbox(ctx context.Context, b domain.ConversationBinding) {
 			}
 			err = s.deliver(ctx, b, event.Observation)
 			if err != nil {
+				if event.Observation.Trigger == "" && !event.Observation.Self && errors.Is(err, core.ErrCompactionInputTooLarge) && s.rotateOverflow(ctx, b, event.Sequence) {
+					return
+				}
 				break
 			}
 			position.Sequence = event.Sequence

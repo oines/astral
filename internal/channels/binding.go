@@ -14,10 +14,18 @@ func (s *Service) activeBinding(ctx context.Context, conversationID string) (dom
 // Bind selects an existing unbound Session or creates one for this account's
 // Agent. A manual binding starts at the current archive head, without replay.
 func (s *Service) Bind(ctx context.Context, conversationID, sessionID string) (domain.ConversationBinding, error) {
-	return s.changeBinding(ctx, conversationID, sessionID, nil, nil)
+	return s.setBinding(ctx, conversationID, sessionID, bindingChange{})
 }
 
-func (s *Service) changeBinding(ctx context.Context, conversationID, sessionID string, first *domain.Observation, reset *ResetStorageRequest) (domain.ConversationBinding, error) {
+type bindingChange struct {
+	first *domain.Observation
+	reset *ResetStorageRequest
+	// Non-nil for an explicit owner link (existing target) or split (new target).
+	from *string
+}
+
+func (s *Service) setBinding(ctx context.Context, conversationID, sessionID string, change bindingChange) (domain.ConversationBinding, error) {
+	first, reset := change.first, change.reset
 	var conversation domain.Conversation
 	if err := s.Store.Get(ctx, "conversations", conversationID, &conversation); err != nil {
 		return domain.ConversationBinding{}, err
@@ -43,6 +51,9 @@ func (s *Service) changeBinding(ctx context.Context, conversationID, sessionID s
 	if reset != nil && (old.ID == "" || old.SessionID != reset.SessionID || old.Revision != reset.Revision) {
 		return old, domain.Conflict("聊天绑定已改变，请刷新后重试。")
 	}
+	if change.from != nil && *change.from != old.SessionID {
+		return domain.ConversationBinding{}, domain.Conflict("聊天绑定已改变，请刷新后重试。")
+	}
 	if old.ID != "" && (first != nil || sessionID == old.SessionID) {
 		return old, nil
 	}
@@ -53,15 +64,26 @@ func (s *Service) changeBinding(ctx context.Context, conversationID, sessionID s
 	var record domain.Session
 	var stop []string
 	if old.ID != "" {
+		if reset != nil || change.from != nil && sessionID == "" {
+			var previous domain.Session
+			if err := s.Store.Get(ctx, "sessions", old.SessionID, &previous); err != nil {
+				return domain.ConversationBinding{}, err
+			}
+			if err := change.checkPrevious(previous, sessionID); err != nil {
+				return domain.ConversationBinding{}, err
+			}
+		}
 		stop = append(stop, old.SessionID)
 	}
 	if sessionID != "" {
-		if err = s.Store.Get(ctx, "sessions", sessionID, &record); err != nil {
+		var target domain.Session
+		if err = s.Store.Get(ctx, "sessions", sessionID, &target); err != nil {
 			return domain.ConversationBinding{}, err
 		}
-		if err := checkBindingSession(ctx, s.Store, agent.ID, record); err != nil {
+		if err := checkBindingSession(ctx, s.Store, agent.ID, target, change.from != nil); err != nil {
 			return domain.ConversationBinding{}, err
 		}
+		record.ID = sessionID
 		stop = append(stop, sessionID)
 	} else {
 		// A received trigger needs a durable inbox even when the model is
@@ -129,17 +151,21 @@ func (s *Service) changeBinding(ctx context.Context, conversationID, sessionID s
 				binding.StartSequence = head
 			}
 			if old.ID != "" {
-				old.Enabled = false
-				if err := tx.Save(ctx, "bindings", &old.Meta, &old); err != nil {
+				if err := endBinding(ctx, tx, &old); err != nil {
 					return err
 				}
 				var previous domain.Session
 				if err := tx.Get(ctx, "sessions", old.SessionID, &previous); err != nil {
 					return err
 				}
-				clearSessionBinding(&previous)
+				if err := change.checkPrevious(previous, sessionID); err != nil {
+					return err
+				}
+				if err := detachMember(ctx, tx, &previous, old); err != nil {
+					return err
+				}
+				record.Private = previous.Private
 				if reset != nil {
-					record.Private = previous.Private
 					previous.Archived = true
 				}
 				if err := tx.Save(ctx, "sessions", &previous.Meta, &previous); err != nil {
@@ -147,15 +173,38 @@ func (s *Service) changeBinding(ctx context.Context, conversationID, sessionID s
 				}
 			}
 			if sessionID != "" {
-				if err := tx.Get(ctx, "sessions", sessionID, &record); err != nil {
+				var latest domain.Session
+				if err := tx.Get(ctx, "sessions", sessionID, &latest); err != nil {
 					return err
 				}
-				if err := checkBindingSession(ctx, tx, agent.ID, record); err != nil {
+				if err := checkBindingSession(ctx, tx, agent.ID, latest, change.from != nil); err != nil {
 					return err
+				}
+				if record.Private && !latest.Private {
+					latest.Private = true
+					if err := tx.SyncDescendantPrivacy(ctx, latest); err != nil {
+						return err
+					}
+				}
+				record = latest
+			}
+			if record.ChatThreadID == "" {
+				record.ChatThreadID = record.ID
+			} else if record.BindingID == "" {
+				// A retired session may be reused independently while another
+				// session still owns the original thread and its history.
+				record.ChatThreadID = domain.ID("chat_thread")
+				record.HasSharedChatHistory = true
+			}
+			if record.BindingID == "" {
+				if record.TitleSource != domain.TitleManual && (change.from == nil || record.TitleSource == domain.TitleDefault || record.Title == "") {
+					record.Title, record.TitleSource = conversation.Title, "conversation"
+				} else if record.TitleSource != "conversation" {
+					record.TitleSource = domain.TitleManual
 				}
 			}
-			record.ConversationID, record.BindingID, record.ChannelPlatform = conversationID, binding.ID, connection.Platform
-			record.Title, record.TitleSource = conversation.Title, "conversation"
+			record.HistoryOnly = false
+			record.SetChats(append(record.Chats(), domain.ChatRef{ConversationID: conversationID, BindingID: binding.ID, Platform: connection.Platform}))
 			if err := tx.Save(ctx, "sessions", &record.Meta, &record); err != nil {
 				return err
 			}
@@ -170,14 +219,14 @@ func (s *Service) changeBinding(ctx context.Context, conversationID, sessionID s
 	return binding, err
 }
 
-func checkBindingSession(ctx context.Context, store persistence.SessionAccessReader, agentID string, session domain.Session) error {
+func checkBindingSession(ctx context.Context, store persistence.SessionAccessReader, agentID string, session domain.Session, allowLinked bool) error {
 	if session.AgentID != agentID {
 		return domain.Forbidden("Session belongs to a different Agent")
 	}
 	if session.SubagentParentID != "" {
 		return domain.Forbidden("Subagent Sessions cannot be bound to IM chats")
 	}
-	if session.BindingID != "" {
+	if session.BindingID != "" && !allowLinked {
 		return domain.Conflict("Session is already bound to another chat")
 	}
 	if session.Deletion != nil {
@@ -186,9 +235,51 @@ func checkBindingSession(ctx context.Context, store persistence.SessionAccessRea
 	return persistence.CheckSessionRunnable(ctx, session, store)
 }
 
-func clearSessionBinding(session *domain.Session) {
-	session.ConversationID, session.BindingID, session.ChannelPlatform = "", "", ""
-	session.TitleSource = domain.TitleManual
+func (c bindingChange) checkPrevious(previous domain.Session, target string) error {
+	if c.reset != nil && len(previous.ChatBindings) > 1 {
+		return domain.Conflict("该会话关联了多个聊天。请先拆分聊天，再重置会话。")
+	}
+	if c.from != nil && target == "" && len(previous.ChatBindings) < 2 {
+		return domain.Conflict("只能从关联了多个聊天的会话中拆分聊天。")
+	}
+	return nil
+}
+
+func endBinding(ctx context.Context, tx *persistence.Tx, b *domain.ConversationBinding) error {
+	b.Enabled = false
+	if err := tx.Save(ctx, "bindings", &b.Meta, b); err != nil {
+		return err
+	}
+	return tx.DeleteMaintenance(ctx, inboxPauseKind, b.ID)
+}
+
+// Keep the other inboxes and their cursors intact. A title derived from
+// the departing channel follows the first remaining member.
+func detachMember(ctx context.Context, tx *persistence.Tx, session *domain.Session, old domain.ConversationBinding) error {
+	removed, ok := session.ChatFor(old.ConversationID)
+	if !ok || removed.BindingID != old.ID || session.AgentID != old.AgentID || session.ID != old.SessionID {
+		return domain.Conflict("聊天绑定已改变，请刷新后重试。")
+	}
+	remaining := session.Chats()
+	for i, v := range remaining {
+		if v.BindingID == old.ID {
+			session.SetChats(append(remaining[:i], remaining[i+1:]...))
+			break
+		}
+	}
+	if session.BindingID == "" {
+		session.HistoryOnly = !session.Pinned && session.GroupID == ""
+		if session.TitleSource == "conversation" {
+			session.TitleSource = domain.TitleManual
+		}
+	} else if session.TitleSource == "conversation" {
+		var next domain.Conversation
+		if err := tx.Get(ctx, "conversations", session.ConversationID, &next); err != nil {
+			return err
+		}
+		session.Title = next.Title
+	}
+	return nil
 }
 
 func (s *Service) Unbind(ctx context.Context, id string, revision int64) error {
@@ -215,18 +306,16 @@ func (s *Service) Unbind(ctx context.Context, id string, revision int64) error {
 			return domain.Conflict("switch this account to specified chats before removing a chat")
 		}
 		return s.Store.Update(ctx, func(tx *persistence.Tx) error {
-			binding.Enabled = false
-			if err := tx.Save(ctx, "bindings", &binding.Meta, &binding); err != nil {
+			if err := endBinding(ctx, tx, &binding); err != nil {
 				return err
 			}
 			var session domain.Session
 			if err := tx.Get(ctx, "sessions", binding.SessionID, &session); err != nil {
 				return err
 			}
-			if session.BindingID != binding.ID {
-				return domain.Conflict("binding changed; reload before unbinding")
+			if err := detachMember(ctx, tx, &session, binding); err != nil {
+				return err
 			}
-			clearSessionBinding(&session)
 			return tx.Save(ctx, "sessions", &session.Meta, &session)
 		})
 	})
@@ -243,6 +332,9 @@ func (s *Service) target(ctx context.Context, agentID, sessionID, conversationID
 		}
 		if session.AgentID != agentID {
 			return binding, conversation, connection, domain.Forbidden("Session is outside the current Agent view")
+		}
+		if len(session.ChatBindings) > 1 {
+			return binding, conversation, connection, domain.Invalid("specify a conversation_id for a session with multiple chats")
 		}
 		conversationID = session.ConversationID
 		if conversationID == "" {
@@ -301,7 +393,7 @@ func (s *Service) VisibleConversations(ctx context.Context, agentID string) ([]d
 		if err != nil {
 			return err
 		}
-		bindings, err := list[domain.ConversationBinding](ctx, tx, "bindings")
+		bindings, err := tx.ActiveConversationBindings(ctx)
 		if err != nil {
 			return err
 		}
@@ -313,7 +405,7 @@ func (s *Service) VisibleConversations(ctx context.Context, agentID string) ([]d
 		}
 		bound := make(map[string]domain.ConversationBinding, len(bindings))
 		for _, binding := range bindings {
-			if binding.Enabled && !bound[binding.ConversationID].Enabled {
+			if !bound[binding.ConversationID].Enabled {
 				bound[binding.ConversationID] = binding
 			}
 		}

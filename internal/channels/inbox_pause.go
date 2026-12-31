@@ -169,19 +169,18 @@ func (s *Service) IMDeliveryError(ctx context.Context, id string) (string, error
 	if err := s.Store.Get(ctx, "sessions", id, &session); err != nil {
 		return "", err
 	}
-	if session.BindingID == "" {
-		return "", nil
+	for _, chat := range session.Chats() {
+		var pause inboxPause
+		if err := s.Store.Maintenance(ctx, inboxPauseKind, chat.BindingID, &pause); domain.IsMissing(err) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		if pause.SessionID == id && pause.Error != "" {
+			return pause.Error, nil
+		}
 	}
-	var pause inboxPause
-	if err := s.Store.Maintenance(ctx, inboxPauseKind, session.BindingID, &pause); domain.IsMissing(err) {
-		return "", nil
-	} else if err != nil {
-		return "", err
-	}
-	if pause.SessionID != id {
-		return "", nil
-	}
-	return pause.Error, nil
+	return "", nil
 }
 
 // ResumeIMSession is the optional Harness callback for a successful explicit
@@ -197,25 +196,31 @@ func (s *Service) ResumeIMSession(ctx context.Context, id string) error {
 		return nil
 	}
 	if err := s.Store.Update(ctx, func(tx *persistence.Tx) error {
-		var resume inboxResume
-		if err := tx.Maintenance(ctx, inboxResumeKind, session.BindingID, &resume); err != nil && !domain.IsMissing(err) {
-			return err
+		for _, chat := range session.Chats() {
+			var resume inboxResume
+			if err := tx.Maintenance(ctx, inboxResumeKind, chat.BindingID, &resume); err != nil && !domain.IsMissing(err) {
+				return err
+			}
+			resume.AgentID, resume.SessionID = session.AgentID, session.ID
+			resume.Version++
+			if err := tx.SaveMaintenance(ctx, inboxResumeKind, chat.BindingID, "complete", resume); err != nil {
+				return err
+			}
+			if err := tx.DeleteMaintenance(ctx, inboxPauseKind, chat.BindingID); err != nil {
+				return err
+			}
 		}
-		resume.AgentID, resume.SessionID = session.AgentID, session.ID
-		resume.Version++
-		if err := tx.SaveMaintenance(ctx, inboxResumeKind, session.BindingID, "complete", resume); err != nil {
-			return err
-		}
-		return tx.DeleteMaintenance(ctx, inboxPauseKind, session.BindingID)
+		return nil
 	}); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	wake := s.inboxWake[session.BindingID]
-	s.mu.Unlock()
-	select {
-	case wake <- struct{}{}:
-	default:
+	defer s.mu.Unlock()
+	for _, chat := range session.Chats() {
+		select {
+		case s.inboxWake[chat.BindingID] <- struct{}{}:
+		default:
+		}
 	}
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	core "github.com/oines/astral-core"
+	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/persistence"
 )
 
@@ -84,6 +85,37 @@ func (s *Service) WithStoppedSessions(ctx context.Context, ids []string, change 
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+}
+
+// WithIdleSession serializes automatic IM rotation with Owner and IM admission.
+// The uncompactable passive context can remain pending in the old Session.
+// Never cancel an active task, a model recovery or a queued instruction.
+func (s *Service) WithIdleSession(ctx context.Context, id string, change func(*core.Session) error) error {
+	r, err := s.openRunnableAcquired(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer r.releaseRuntime()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err = r.requireRunnable(ctx); err != nil {
+		return err
+	}
+	if r.maintenanceTrackedLocked() || r.activateAfterMaintenance.Load() {
+		return domain.Conflict("the Session has pending maintenance or queued work")
+	}
+	idle, err := s.IMCanProbe(ctx, id, r.core.Load())
+	if err != nil {
+		return err
+	}
+	if !idle {
+		return domain.Conflict("the Session has active or queued work")
+	}
+	if err = change(r.core.Load()); err != nil {
+		return err
+	}
+	s.notify(id)
+	return r.syncBusinessConfig(ctx)
 }
 
 // WithSession serializes a Host-side IM decision with Web/IM admission and

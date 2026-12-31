@@ -63,7 +63,7 @@ func TestProbeProjectionRetainsObservationsSummaryAndToolsOnly(t *testing.T) {
 	}
 	call := history[3].ToolCalls()[0]
 	history = append(history, core.Message{Role: core.RoleTool, ToolCallID: call.ID, Content: core.Text("inspection result")})
-	with := probeMessages(history, true)
+	with := probeMessages(history, true, "", false)
 	text := string(encoded(with))
 	for _, want := range []string{"earlier summary", "group context", "inspection result", "image/png"} {
 		if !strings.Contains(text, want) {
@@ -75,7 +75,7 @@ func TestProbeProjectionRetainsObservationsSummaryAndToolsOnly(t *testing.T) {
 			t.Errorf("leaked %s", hidden)
 		}
 	}
-	if strings.Contains(string(encoded(probeMessages(history, false))), "image/png") {
+	if strings.Contains(string(encoded(probeMessages(history, false, "", false))), "image/png") {
 		t.Fatal("text-only Probe received image")
 	}
 }

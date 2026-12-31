@@ -69,7 +69,10 @@ func (s *Service) deliverWake(ctx context.Context, batch wake.Batch) (wake.Deliv
 		if len(batch.Events) == 0 && !batch.Flood {
 			return wake.DeliveryResult{}, domain.Conflict("accepted external event payload is unavailable")
 		}
-		message := messages.ExternalEvents(batch, record.BindingID != "")
+		message := messages.ExternalEvents(batch, record.BindingID != "" && len(record.ChatBindings) == 0)
+		if len(record.ChatBindings) > 0 {
+			message.Content[0].Text += "\n" + messages.MultiIMReplyReminder
+		}
 		if _, err = r.injectPassiveLocked(ctx, core.Input{ID: batch.ID, Digest: batch.Digest, Contexts: []core.Message{message}}, true); err != nil {
 			return wake.DeliveryResult{}, err
 		}

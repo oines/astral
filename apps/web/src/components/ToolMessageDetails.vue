@@ -5,10 +5,10 @@ import type { Entry } from '../lib/types'
 import { object } from '../lib/api'
 import { sentMessageDetails } from '../lib/tool-presentation'
 
-const props = defineProps<{ entry: Entry }>()
+const props = defineProps<{ entry: Entry; destination?: string }>()
 const { t } = useI18n()
 const detail = computed(() => sentMessageDetails(props.entry))
-const targetName = computed(() => String(detail.value.target.title || detail.value.target.conversation_title || detail.value.target.conversation_id || t('toolMessageTargetUnavailable')))
+const targetName = computed(() => String(props.destination || detail.value.target.title || detail.value.target.conversation_title || detail.value.target.conversation_id || t('toolMessageTargetUnavailable')))
 const templateParams = computed(() => Array.isArray(detail.value.template.params) ? detail.value.template.params.map(object) : [])
 </script>
 <template>

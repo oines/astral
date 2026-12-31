@@ -5,17 +5,21 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { Button, ConfirmPopover, Select, SettingsRow, SettingsSection, Switch, useDelayedPending } from '@astral/ui'
-import { Clock3, Pencil, Plus, Trash2 } from '@astral/icons'
+import { Clock3, History, Pencil, Pin, PinOff, Plus, Trash2 } from '@astral/icons'
 import { useAppStore } from '../stores/app'
 import { errorText, object } from '../lib/api'
 import { repeatCron, repeatFields, scheduleInput, type RepeatKind, type Schedule, type ScheduleInput } from '../lib/schedules'
 import { formatDateTime, wallDateTime, wallTimeInstant } from '../lib/timezone'
+import ScheduleHistory from '../components/ScheduleHistory.vue'
+import { useSidebarLayout } from '../composables/useSidebarLayout'
 import WakeEndpointsPanel from '../components/WakeEndpointsPanel.vue'
 import { useAutomationEditorLink } from '../composables/useAutomationEditorLink'
 const { features, settings } = useAstralHost()
 const nav = useAstralNavigation()
 
 const app = useAppStore()
+const { pinTask, pinnedTasks } = useSidebarLayout(() => app.activeAgentID)
+const history = ref<Schedule>()
 const route = useRoute()
 watch([() => route.path, () => route.query.agent, () => app.agents], () => {
   if (route.path === nav.schedules && typeof route.query.agent === 'string' && app.agents.some(agent => agent.id === route.query.agent)) app.activeAgentID = route.query.agent
@@ -49,8 +53,9 @@ const repeatOptions = computed(() => [
   { value: 'weekly', label: t('scheduleWeekly') }, { value: 'cron', label: t('scheduleCustom') },
 ])
 const weekdayOptions = computed(() => Array.from({ length: 7 }, (_, day) => ({ value: String(day), label: t(`scheduleWeekdays.${day}`) })))
-function sessionName(id?: string) { return app.sessions.find(session => session.id === id)?.title || t('missing') }
-function hasLatestSession(task: Schedule) { return !!task.last_session_id && app.sessions.some(session => session.id === task.last_session_id && session.agent_id === task.agent_id) }
+const names = computed(() => new Map(sessions.value.map(session => [session.id, session.title])))
+function sessionName(id?: string) { return (id && names.value.get(id)) || t('missing') }
+function hasLatestSession(task: Schedule) { return !!task.last_session_id && names.value.has(task.last_session_id) }
 function setSessionMode(value: string) {
   draft.sessionMode = value === 'new' ? 'new' : 'existing'
   draft.sessionID = draft.sessionMode === 'new' ? '' : activeSessions.value[0]?.id || ''
@@ -153,6 +158,7 @@ async function remove(task: Schedule) {
   delete actionErrors.value[task.id]
   try {
     await app.deleteSchedule(task)
+    if (pinnedTasks.value.has(task.id)) pinTask(task.id)
     if (editor.value?.current?.id === task.id) close()
     deleting.value = ''
   } catch (error) { actionErrors.value[task.id] = errorText(error) }
@@ -419,6 +425,27 @@ async function remove(task: Schedule) {
               @update:model-value="toggle(task, $event)"
             />
             <Button
+              v-if="task.session_mode === 'new'"
+              size="icon"
+              variant="ghost"
+              :aria-label="t('sidebarPastIssues') + ' · ' + task.title"
+              :title="t('sidebarPastIssues')"
+              @click="history = task"
+            >
+              <History />
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              :aria-pressed="pinnedTasks.has(task.id)"
+              :aria-label="t(pinnedTasks.has(task.id) ? 'sidebarTaskUnpin' : 'sidebarTaskPin') + ' · ' + task.title"
+              :title="t(pinnedTasks.has(task.id) ? 'sidebarTaskUnpin' : 'sidebarTaskPin')"
+              @click="pinTask(task.id)"
+            >
+              <PinOff v-if="pinnedTasks.has(task.id)" />
+              <Pin v-else />
+            </Button>
+            <Button
               size="icon"
               variant="ghost"
               :aria-label="`${t('scheduleEdit')} · ${task.title}`"
@@ -454,6 +481,11 @@ async function remove(task: Schedule) {
           </div>
         </div>
       </SettingsSection>
+      <ScheduleHistory
+        v-if="history"
+        :task="history"
+        @close="history = undefined"
+      />
       <WakeEndpointsPanel v-if="features.wakeEndpoints" />
     </div>
   </div>

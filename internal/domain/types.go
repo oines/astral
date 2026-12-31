@@ -27,22 +27,29 @@ type Agent schema.Bot
 
 type Session struct {
 	Meta
-	AgentID          string           `json:"agent_id"`
-	Title            string           `json:"title"`
-	TitleSource      string           `json:"title_source,omitempty"`
-	Source           string           `json:"source"`
-	ComputerID       string           `json:"computer_id,omitempty"`
-	CWD              string           `json:"cwd,omitempty"`
-	ConversationID   string           `json:"conversation_id,omitempty"`
-	BindingID        string           `json:"binding_id,omitempty"`
-	ChannelPlatform  string           `json:"channel_platform,omitempty"`
-	ParentSessionID  string           `json:"parent_session_id,omitempty"`
-	ForkEntryID      string           `json:"fork_entry_id,omitempty"`
-	SubagentParentID string           `json:"subagent_parent_id,omitempty"`
-	Pinned           bool             `json:"pinned"`
-	Archived         bool             `json:"archived"`
-	Private          bool             `json:"private,omitempty"`
-	Deletion         *SessionDeletion `json:"deletion,omitempty"`
+	HasSharedChatHistory bool             `json:"has_shared_chat_history,omitempty"`
+	GroupID              string           `json:"group_id,omitempty"`
+	HistoryOnly          bool             `json:"history_only,omitempty"`
+	OwnerActivityAt      string           `json:"owner_activity_at,omitempty"`
+	ScheduleID           string           `json:"schedule_id,omitempty"`
+	ChatThreadID         string           `json:"chat_thread_id,omitempty"`
+	ChatBindings         []ChatRef        `json:"chat_bindings,omitempty"`
+	AgentID              string           `json:"agent_id"`
+	Title                string           `json:"title"`
+	TitleSource          string           `json:"title_source,omitempty"`
+	Source               string           `json:"source"`
+	ComputerID           string           `json:"computer_id,omitempty"`
+	CWD                  string           `json:"cwd,omitempty"`
+	ConversationID       string           `json:"conversation_id,omitempty"`
+	BindingID            string           `json:"binding_id,omitempty"`
+	ChannelPlatform      string           `json:"channel_platform,omitempty"`
+	ParentSessionID      string           `json:"parent_session_id,omitempty"`
+	ForkEntryID          string           `json:"fork_entry_id,omitempty"`
+	SubagentParentID     string           `json:"subagent_parent_id,omitempty"`
+	Pinned               bool             `json:"pinned"`
+	Archived             bool             `json:"archived"`
+	Private              bool             `json:"private,omitempty"`
+	Deletion             *SessionDeletion `json:"deletion,omitempty"`
 }
 
 // SessionDeletion is a durable maintenance intent, retained until every store

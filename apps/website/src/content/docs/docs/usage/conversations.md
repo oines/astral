@@ -42,15 +42,35 @@ For slow or parallel tasks (such as auditing frontend and backend separately), t
 - **Reuse and files:** Subagents keep their history across turns and inherit the root session's current computer and directory—assign separate folders if multiple subagents edit files concurrently.
 - **Model updates:** Changing the model or reasoning level in the root session's composer updates all existing subagents for that session (and new subagents inherit the updated choice). To override just one subagent, ask the Bot in the root session.
 
+## Find and organize sessions in the sidebar
+
+Search at the top of the sidebar by session title, group name, or linked chat name. For quick access, open a session’s **···** menu and choose **Pin session**. Unpin it to return it to its group.
+
+Hover over **Groups** in the sidebar and select **＋** to create a group. To start a session in that group, hover over its folder and select the pencil in a square. On a touchscreen, both buttons are always visible.
+
+Drag folders to reorder them. Drag the **Groups** heading to move all your folders together, for example below **Recent**. To add an existing session, drag it into the folder or choose **Move to group** from its menu.
+
+Drop a session on a collapsed group to add it there. To choose a position, pause over the group until it expands, then drop the session in the gap. Press Esc to cancel. On a touchscreen, drag from the space, photo, or icon to the left of the session title.
+
+Connected chats show the group or contact photo, or the platform icon if the photo is unavailable. Overlapping pictures mean several chats share a session. The number on the right shows how many. Hover over the session to see their names and platforms. Moving a session can change its group instructions and keeps its chat connections intact.
+
+**Group instructions** apply to every session in the group, including pinned sessions. Each session keeps its own conversation history. Moving a session out stops those instructions from applying. Deleting the group keeps its sessions.
+
+To continue a conversation across chat apps, [share a session across chats](/docs/chat/overview/#share-a-session-across-chats). These sessions appear under **Linked chats** by default. You can also pin them or move them into a group.
+
+While sessions are running, a count appears at the top of the sidebar. Select it to see active sessions across all Bots, then select a title to jump to that session.
+
+**Recent** follows your own activity. After switching a chat to a different session, search the sidebar for the previous session’s title. For a scheduled task that creates a new session each time, choose **Past sessions** on the scheduled tasks page to find earlier results. Pin the task to open its latest session directly from the sidebar.
+
 ## Archive, fork, and private sessions
 
 - **Archive:** Removes an ordinary session from the sidebar, stops the session and its subagents, and pauses schedules and wake endpoints targeting it. Archived sessions remain readable and forkable by link, and can be restored from the page or under **Settings → Data & storage** (resume tasks and re-enable schedules manually after restoring).
 - **Fork (Branch from here):** Copies history up to a chosen message into an independent session. Changes do not sync afterward, and schedules are not copied.
-- **Chat-bound sessions:** Take the chat name and cannot be renamed or archived. To start fresh for a chat, use **Switch session** in the chat account settings.
+- You can rename a **linked session** in Astral without changing the group’s name in the chat app. You can archive it once all chats have been unlinked. To start fresh and keep the same chats, choose **Switch session → Start a new session**.
 
 ### Private sessions
 
-If one Bot handles both personal work and shared group chats, mark personal sessions **Private** from the sidebar menu. Private sessions—along with their bound chat, subagents, forks, and associated schedules—cannot be discovered or read by other sessions under the same Bot. See [Permissions and privacy](/docs/start/safe-use/) for full boundaries.
+If one Bot handles both personal work and shared group chats, mark personal sessions **Private** from the sidebar menu. Private sessions—along with their linked chats, subagents, forks, and associated schedules—cannot be discovered or read by other sessions under the same Bot. See [Permissions and privacy](/docs/start/safe-use/) for full boundaries.
 
 ## Context compaction and timezone
 
@@ -66,4 +86,4 @@ Open **Settings → Data & storage** to search and sort sessions or chats by est
 
 - **Delete ordinary sessions:** Must be archived and unbound first. Permanently removes the session, subagents, history, and schedules, leaving computer files and forks untouched.
 - **Clear chat archive / retention:** Deletes processed local chat archives or limits retention to 30, 90, or 180 days without touching session history or messages on the chat platform.
-- **Reset chat session:** Stops active work, permanently deletes the chat's current session, subagents, and schedules, and creates a clean session inheriting the previous privacy setting.
+- **Reset chat session** stops active work, permanently deletes the current session, subagents, and schedules, and starts a new session with the same privacy setting. If several chats share the session, split off the chat you want to reset first.

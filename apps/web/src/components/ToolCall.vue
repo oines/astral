@@ -43,7 +43,12 @@ const toolName = computed(() => tool.value?.invocation.call.name)
 const presentation = computed(() => toolPresentation(props.entry, toolName.value === 'switch_computer' ? app.computers : undefined))
 const fileTarget = computed(() => fileToolTarget(props.entry))
 
-const headingTarget = computed(() => props.activity ? props.activity.target || presentation.value.command : presentation.value.target)
+const destination = computed(() => {
+  if (presentation.value.name !== 'send_message') return ''
+  const target = object(tool.value?.invocation.binding)
+  return app.chatTitles?.[String(target.conversation_id)] || ''
+})
+const headingTarget = computed(() => destination.value || (props.activity ? props.activity.target || presentation.value.command : presentation.value.target))
 const syncActive = computed(() => Boolean(props.live?.started && !props.live?.ended))
 const label = computed(() => {
   if (syncActive.value && toolName.value === 'exec_command') return t('waitingCommand')
@@ -164,7 +169,7 @@ const showFallbackText = computed(() => {
           v-if="headingTarget"
           ref="targetEl"
           class="tool-target"
-          :title="presentation.target || activity?.target"
+          :title="headingTarget"
         >{{ headingTarget }}</span>
         <slot name="progress" />
         <ChevronRight
@@ -187,6 +192,7 @@ const showFallbackText = computed(() => {
             />
             <ToolMessageDetails
               v-else-if="presentation.name === 'send_message'"
+              :destination="destination"
               :entry="entry"
             />
             <ToolSpawnAgentDetails

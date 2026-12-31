@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/MoeForge/moego/ojson"
 	core "github.com/oines/astral-core"
 	"github.com/oines/astral/internal/domain"
 	"github.com/oines/astral/internal/harness"
@@ -126,7 +127,7 @@ func (s *Service) resumeAcceptedProbeSessionStatus(ctx context.Context, b domain
 				if err = s.Store.Get(ctx, "sessions", b.SessionID, &current); err != nil {
 					return err
 				}
-				if current.BindingID != b.ID {
+				if !current.HasChatBinding(b.ID) {
 					return nil
 				}
 				pending = true
@@ -351,8 +352,9 @@ func (s *Service) shouldParticipate(ctx context.Context, b domain.ConversationBi
 	if err := s.Store.Get(ctx, "sessions", b.SessionID, &session); err != nil {
 		return false, err
 	}
+	chat, bound := session.ChatFor(b.ConversationID)
 	if !binding.Enabled || binding.SessionID != b.SessionID || binding.AgentID != b.AgentID || binding.ConversationID != b.ConversationID ||
-		session.BindingID != b.ID || session.AgentID != b.AgentID || session.ConversationID != b.ConversationID {
+		!bound || chat.BindingID != b.ID || session.AgentID != b.AgentID {
 		return false, domain.Conflict("Probe chat binding changed")
 	}
 	var conversation domain.Conversation
@@ -399,9 +401,20 @@ func (s *Service) shouldParticipate(ctx context.Context, b domain.ConversationBi
 	if strings.TrimSpace(agent.Persona) != "" {
 		prompt += "\n\nBot persona:\n" + agent.Persona
 	}
+	group, err := s.Harness.SessionGroup(ctx, session)
+	if err != nil {
+		return false, err
+	}
+	if instructions := messages.GroupInstructions(group); instructions != "" {
+		prompt += "\n\nAdditional instructions for the Bot being evaluated:\n" + instructions
+	}
 	prompt += "\n\n" + messages.ChatMetadataNotice + "\n" + messages.ChatContext(connection, conversation)
-	request := core.Request{ModelID: spec.ID, ModelRevision: spec.Revision, SystemPrompt: prompt,
-		Messages: probeMessages(view.Request.Messages, values.Images == "supported"), Tools: []core.ToolDefinition{decideTool}, Options: options, MaxOutputTokens: min(2048, spec.MaxOutputTokens)}
+	shared := session.HasSharedChatHistory || len(session.ChatBindings) > 1
+	request := core.Request{
+		ModelID: spec.ID, ModelRevision: spec.Revision, SystemPrompt: prompt,
+		Messages: probeMessages(view.Request.Messages, values.Images == "supported", b.ConversationID, shared),
+		Tools:    []core.ToolDefinition{decideTool}, Options: options, MaxOutputTokens: min(2048, spec.MaxOutputTokens),
+	}
 	location, err := s.Harness.Timezone.Location(ctx)
 	if err != nil {
 		return false, err
@@ -473,11 +486,23 @@ func probeDecision(message core.Message) (bool, error) {
 	return false, errors.New("probe returned no valid decide call")
 }
 
-func probeMessages(history []core.Message, images bool) []core.Message {
+// Only this chat can invite a reply. Exclude unscoped summaries and tools
+// from a shared session, as well as observations from former bindings.
+func probeMessages(history []core.Message, images bool, conversationID string, shared bool) []core.Message {
 	result := []core.Message{}
 	calls := map[string]core.ToolCall{}
 	for _, message := range history {
+		if shared && message.ContextKind != "im.observation" {
+			continue
+		}
 		if message.Role == core.RoleUser && (message.ContextKind == "im.observation" || message.ContextKind == "summary") {
+			if message.ContextKind == "im.observation" && (shared || len(message.Metadata) != 0) {
+				// Metadata may include full text and attachment descriptors.
+				// Read only the authoritative conversation field, without copying.
+				if ojson.GetBytesNoCopy(message.Metadata, "conversation_id").Str != conversationID {
+					continue
+				}
+			}
 			copy := core.Message{Role: core.RoleUser}
 			for _, part := range message.Content {
 				if part.Type == "text" || images && part.Type == "image" {
@@ -490,7 +515,7 @@ func probeMessages(history []core.Message, images bool) []core.Message {
 		}
 		if message.Role == core.RoleAssistant {
 			for _, call := range message.ToolCalls() {
-				if call.Name != "send_message" {
+				if !domain.IsMessageTool(call.Name) {
 					calls[call.ID] = call
 				}
 			}
@@ -612,7 +637,18 @@ func (s *Service) completeProbe(ctx context.Context, b domain.ConversationBindin
 			return nil
 		}
 		id := probeInputID(b.ID, result.through)
-		message := core.User("<im_wakeup conversation-id=\"" + messages.Escape(b.ConversationID) + "\" event-ids=\"" + messages.Escape(strings.Join(unseen, " ")) + "\"/>\nConsider the referenced chat observations in your context.\n" + messages.IMReplyReminder)
+		var root domain.Session
+		if err := s.Store.Get(ctx, "sessions", b.SessionID, &root); err != nil {
+			return err
+		}
+		if !root.HasChatBinding(b.ID) {
+			return nil
+		}
+		reminder := messages.IMReplyReminder
+		if len(root.ChatBindings) > 1 {
+			reminder = messages.IMReplyFor(b.ConversationID)
+		}
+		message := core.User("<im_wakeup conversation-id=\"" + messages.Escape(b.ConversationID) + "\" event-ids=\"" + messages.Escape(strings.Join(unseen, " ")) + "\"/>\nConsider the referenced chat observations in your context.\n" + reminder)
 		message.Metadata = encoded(messages.Metadata{Source: "im.wakeup", DeliveryID: id, ConversationID: b.ConversationID})
 		status, err := harness.AdmitIMWakeup(ctx, session, s.Harness.CoreStore, core.Input{ID: id, Message: message}, unseen, false)
 		if err != nil {

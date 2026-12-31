@@ -135,7 +135,7 @@ func assemble(h *harness.Service, c *channels.Service, contract *httpcontract.Co
 			meta.CreatedAt = meta.CreatedAt.In(loc)
 			meta.UpdatedAt = meta.UpdatedAt.In(loc)
 		}
-		if value.Session.BindingID != "" {
+		if value.Session.BindingID != "" && len(value.Session.ChatBindings) == 0 {
 			var bound domain.ConversationBinding
 			if h.Store.Get(r.Context(), "bindings", value.Session.BindingID, &bound) == nil && bound.Enabled {
 				value.DefaultConversationID = bound.ConversationID

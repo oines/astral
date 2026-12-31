@@ -27,7 +27,7 @@ func (s *Service) deliverSchedule(ctx context.Context, occurrence schedule.Occur
 		if occurrence.SessionID != occurrence.NewSessionID() {
 			return domain.Invalid("scheduled Session identity does not match its occurrence")
 		}
-		if _, err := s.createSession(ctx, occurrence.AgentID, occurrence.Title, occurrence.SessionID, "schedule", true, occurrence.Private, ""); err != nil {
+		if _, err := s.createSession(ctx, occurrence.AgentID, occurrence.Title, occurrence.SessionID, "schedule", true, occurrence.Private, "", "", occurrence.ScheduleID); err != nil {
 			return err
 		}
 	}
@@ -56,7 +56,10 @@ func (s *Service) deliverSchedule(ctx context.Context, occurrence schedule.Occur
 	if err != nil {
 		return err
 	}
-	message := messages.Scheduled(id, occurrence.Prompt, messages.ScheduleMetadata{ID: occurrence.ScheduleID, Title: occurrence.Title, ScheduledAt: occurrence.ScheduledAt.In(location)}, time.Now().In(location), record.BindingID != "")
+	message := messages.Scheduled(id, occurrence.Prompt, messages.ScheduleMetadata{ID: occurrence.ScheduleID, Title: occurrence.Title, ScheduledAt: occurrence.ScheduledAt.In(location)}, time.Now().In(location), record.BindingID != "" && len(record.ChatBindings) == 0)
+	if len(record.ChatBindings) > 0 {
+		message.Content[0].Text += "\n" + messages.MultiIMReplyReminder
+	}
 	_, err = r.accept(ctx, core.Input{ID: id, Digest: hash, Message: message}, core.InputSteer)
 	return err
 }

@@ -149,7 +149,7 @@ function joinPath(cwd: string, rel: string) {
 }
 
 export function fileToolTarget(entry: Entry) {
-  const name = entry.tool?.invocation.call.name ?? ''
+  const name = displayToolName(entry.tool?.invocation.call.name ?? '')
   if (!fileToolNames.has(name)) return undefined
   const args = object(entry.tool?.invocation.call.arguments)
   const rawPath = text(args.path) || text(args.file_path)
@@ -207,7 +207,7 @@ export function toolInteractionMode(
   entry: Entry,
   options: { active?: boolean; process?: ProcessStatus; liveText?: string; targetTruncated?: boolean } = {},
 ): ToolInteractionMode {
-  const name = entry.tool?.invocation.call.name ?? ''
+  const name = displayToolName(entry.tool?.invocation.call.name ?? '')
   const result = entry.tool?.result
   const details = object(result?.details)
   const { hasOutput, hasPatch } = toolHasOutputOrPatch(entry, options.liveText, options.process)
@@ -237,7 +237,7 @@ export function toolInteractionMode(
 }
 
 export function toolPresentation(entry: Entry, computers: Array<{ id: string; name: string }> = []) {
-  const name = entry.tool?.invocation.call.name ?? ''
+  const name = displayToolName(entry.tool?.invocation.call.name ?? '')
   const args = object(entry.tool?.invocation.call.arguments)
   const data = object(toolResultData(entry))
   const labels: Record<string, string> = {
@@ -270,4 +270,8 @@ export function toolPresentation(entry: Entry, computers: Array<{ id: string; na
     target = text(args.chars).replace(/\s+/g, ' ').trim()
   }
   return { name, label: labels[name], command, target }
+}
+
+export function displayToolName(name: string) {
+  return name.startsWith('send_message_to_') ? 'send_message' : name
 }

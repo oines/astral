@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/oines/astral/internal/domain"
+	"github.com/oines/astral/internal/harness"
 	"github.com/oines/astral/internal/testkit"
 )
 
@@ -155,7 +156,7 @@ func TestACPCloseCancelsOnlyItsPromptAndMount(t *testing.T) {
 			}
 		case 5:
 			if reply.Error != nil || !seen[4] {
-				t.Fatalf("close did not complete after the original prompt: %+v", reply)
+				t.Fatalf("close did not complete after the original prompt: %+v, rpc=%+v", reply, reply.Error)
 			}
 		case 6:
 			if reply.Error == nil || (reply.Error.Code != rpcConflict && reply.Error.Code != -32002) {
@@ -183,5 +184,49 @@ func TestACPCloseCancelsOnlyItsPromptAndMount(t *testing.T) {
 	peer.send(t, 5, "session/prompt", map[string]any{"sessionId": a, "prompt": []contentBlock{{Type: "text", Text: "still attached"}}})
 	if reply, _ := peer.response(t, 5); reply.Error != nil || reply.Result.StopReason != "end_turn" {
 		t.Fatalf("owner close detached the observer: reply=%+v rpc=%+v", reply, reply.Error)
+	}
+}
+
+// Hold the receipt until the close worker has observed a running model.
+// Publishing the wrong ID must still leave another attachment's run alone.
+func TestACPCloseWaitsForRunIdentity(t *testing.T) {
+	p := testkit.New(t, 0, func(ctx context.Context, _ int, request map[string]any) any {
+		if request["tools"] != nil {
+			<-ctx.Done()
+			return nil
+		}
+		return testkit.Text("title")
+	})
+	receipt, err := p.Harness.SubmitACP(p.Context, p.Session.ID, harness.InputRequest{ID: "close-race", Text: "Keep working"}, "Editor")
+	if err != nil || receipt.RunID == "" {
+		t.Fatalf("submit: %+v, %v", receipt, err)
+	}
+	defer p.Harness.StopACPRun(p.Context, p.Session.ID, receipt.RunID)
+	conn := &connection{service: New(p.Harness)}
+	for _, id := range []string{"other-attachment", receipt.RunID} {
+		pending := &pendingPrompt{done: make(chan struct{})}
+		loaded := &loadedSession{connection: conn, ctx: p.Context, id: p.Session.ID, pending: pending, closing: true}
+		result := make(chan error, 1)
+		go func() { result <- loaded.checkCloseActivity() }()
+		testkit.Await(t, p.Context, func() bool {
+			loaded.mu.Lock()
+			defer loaded.mu.Unlock()
+			return pending.runReady != nil || len(result) != 0
+		})
+		loaded.mu.Lock()
+		if pending.runReady == nil {
+			loaded.mu.Unlock()
+			t.Fatal("close decided ownership before the prompt receipt arrived")
+		}
+		pending.admit(id)
+		loaded.mu.Unlock()
+		select {
+		case err := <-result:
+			if id == receipt.RunID && err != nil || id != receipt.RunID && (err == nil || toRPCError(err).Code != rpcConflict) {
+				t.Fatalf("wrong close decision for run %q: %v", id, err)
+			}
+		case <-p.Context.Done():
+			t.Fatal(p.Context.Err())
+		}
 	}
 }

@@ -6,12 +6,13 @@ import { acceptHMRUpdate, defineStore } from 'pinia'
 import { useQuery, useQueryCache } from '@pinia/colada'
 import { useComputerDirectory, useSessionDirectory } from '../composables/useDirectory'
 import { bootstrapQuery, bootstrapQueryKey, listSessionsQueryKey } from '@astral/sdk/colada'
-import { getNetworkSettings, getPreferences, saveNetworkSettings, savePreferences, updateSession } from '@astral/sdk'
+import { useChatLinks } from './chat-links'
+import { saveSessionGroup as saveGroup, deleteSessionGroup as removeGroup, getNetworkSettings, getPreferences, saveNetworkSettings, savePreferences, updateSession } from '@astral/sdk'
 import { useIntervalFn, usePreferredDark } from '@vueuse/core'
 import { forgetSettings } from '../composables/useSettingsSave'
 import { useManualCopyText } from '../composables/useClipboard'
 import { errorText, request } from '../lib/api'
-import type { AstralInternalHarnessInputRequest } from '@astral/sdk'
+import type { AstralInternalHarnessInputRequest, AstralInternalHttpapiSessionPresentation } from '@astral/sdk'
 import { useAuthStore } from './auth'
 import { useImagePreviewStore } from './image-preview'
 import { useSurfaceStore } from './surface'
@@ -77,17 +78,22 @@ export const useAppStore = defineStore('app', () => {
   const theme = ref(localStorage.getItem(storageKeyFor('astral:theme')) || 'system')
   const dark = computed(() => theme.value === 'dark' || (theme.value === 'system' && prefersDark.value))
   const agents = computed(() => data.value?.agents ?? [])
+  const newSessionGroupID = ref('')
+  const sessionGroups = computed(() => data.value?.session_groups ?? [])
+  const chatLinks = useChatLinks()
+  const chatTitles = computed(() => chatLinks.titles)
   const activeAgentID = ref(localStorage.getItem(storageKeyFor('astral:agent')) || '')
   const graphBots = computed(() => new Set(data.value?.work_graph
     ? agents.value.filter(bot => !bot.work_graph_disabled).map(bot => bot.id) : []))
   const workGraphEnabled = computed(() => graphBots.value.has(activeAgentID.value))
+  watch(activeAgentID, () => { newSessionGroupID.value = ''; chatLinks.action = undefined }, { flush: 'sync' })
   watch(graphBots, (enabled, previous) => {
     for (const bot of previous) {
       if (enabled.has(bot)) continue
       surface.forgetGraph(bot)
       // A failed send keeps its original receipt for reconciliation. Only
       // remove the graph references from the editable draft.
-      for (const key of [`new:${bot}`, ...sessionCatalog.agent(bot)]) {
+      for (const key of [...Object.keys(drafts.value).filter(k => k === `new:${bot}` || k.startsWith(`new:${bot}:`)), ...sessionCatalog.agent(bot)]) {
         const draft = drafts.value[key]
         if (draft?.quoted) draft.quoted = undefined
       }
@@ -101,7 +107,18 @@ export const useAppStore = defineStore('app', () => {
   const models = computed(() => data.value?.models ?? [])
   const availableModels = computed(() => models.value.filter(model => model.available))
   const sessions = computed(() => (sessionQuery.data.value ?? data.value?.sessions ?? []).filter(session => !deletedSessions.value.has(session.id)).map(s => sessionWithMetadata(s, sessionViews.value[s.id])))
+  if (features.channels) watch(() => {
+    if (!authorized.value) return ''
+    const ids: string[] = []
+    for (const s of sessionQuery.data.value ?? data.value?.sessions ?? []) {
+      if (!s.binding_id) continue
+      if (s.chat_bindings?.length) for (const b of s.chat_bindings) ids.push(b.binding_id)
+      else ids.push(s.binding_id)
+    }
+    return ids.join(',')
+  }, ids => { if (ids) void chatLinks.load(true) }, { immediate: true })
   watch(identity, (current, previous) => {
+    if (previous) { chatLinks.reset(); newSessionGroupID.value = '' }
     sessionCatalog.clear()
     surface.clear()
     images.close()
@@ -276,11 +293,26 @@ export const useAppStore = defineStore('app', () => {
   async function networkSettings(patch: { public_urls?: string[]; allow_remote_management?: boolean; restrict_hostnames?: boolean; allowed_hostnames?: string[] }) {
     return confirmNetwork(await request(saveNetworkSettings({ ...sdk, body: patch })))
   }
-  async function presentation(id: string, patch: { title?: string; pinned?: boolean; archived?: boolean; private?: boolean }) {
+  async function saveSessionGroup(input: { id?: string; name: string; instructions?: string; agent_id: string; revision?: number }) {
+    const saved = await request(saveGroup({ ...sdk, body: input }))
+    if (data.value) {
+      const groups = sessionGroups.value
+      const next = groups.some(g => g.id === saved.id) ? groups.map(g => g.id === saved.id ? saved : g) : [...groups, saved]
+      cache.setQueryData(bootstrapQueryKey(sdk), { ...data.value, session_groups: next })
+    }
+    return saved
+  }
+  async function deleteSessionGroup(id: string, revision: number) {
+    await request(removeGroup({ ...sdk, path: { id }, query: { revision } }))
+    if (newSessionGroupID.value === id) newSessionGroupID.value = ''
+    if (data.value) cache.setQueryData(bootstrapQueryKey(sdk), { ...data.value, session_groups: sessionGroups.value.filter(g => g.id !== id) })
+    await refreshSessions()
+  }
+  async function presentation(id: string, patch: AstralInternalHttpapiSessionPresentation) {
     await request(updateSession({ ...sdk, path: { id }, body: patch }))
     if (sessionViews.value[id]) Object.assign(sessionViews.value[id], patch)
     cache.setQueryData(listSessionsQueryKey(sdk), (sessionQuery.data.value ?? data.value?.sessions ?? []).map(session => session.id === id ? { ...session, ...patch } : session))
-    await refresh().catch(() => undefined)
+    await refreshSessions().catch(() => undefined)
   }
   function forgetSession(id: string) {
     if (deletedSessions.value.has(id)) return
@@ -313,12 +345,12 @@ export const useAppStore = defineStore('app', () => {
     const owned = [...sessions.value, ...Object.values(sessionViews.value), ...Object.values(drafts.value).flatMap(draft => draft.session ? [draft.session] : [])]
     const ids = new Set([...owned.filter(session => session.agent_id === id).map(session => session.id), ...sessionCatalog.agent(id)])
     for (const sessionID of ids) if (!deletedSessions.value.has(sessionID)) forgetSession(sessionID)
-    delete drafts.value[`new:${id}`]
+    for (const key of Object.keys(drafts.value)) if (key === `new:${id}` || key.startsWith(`new:${id}:`)) delete drafts.value[key]
     if (data.value) cache.setQueryData(bootstrapQueryKey(sdk), { ...data.value, agents: data.value.agents.filter(agent => agent.id !== id) })
   }
   async function refreshSessions() { await sessionQuery.refetch() }
   const statuses = computed(() => Object.fromEntries((sessionQuery.data.value ?? []).filter(session => !deletedSessions.value.has(session.id)).map(s => [s.id, sessionWithMetadata(s, sessionViews.value[s.id])])))
-  return { authorized, initialPending, initialError, readPreferences, lastChatPath, drafts, selectingModelIDs, data, timezone, timezoneCompatible, displayTimezone, agents, activeAgentID, workGraphEnabled, computers, models, availableModels, sessions, sessionViews, deletedSessions, statuses, sidebar, dark, query, refresh, refreshSessions, preferences, refreshNetwork, networkSettings, presentation, forgetSession, forgetAgent, schedules, schedulesReady, schedulesError, refreshSchedules, saveSchedule, deleteSchedule, wakeEndpoints }
+  return { sessionGroups, saveSessionGroup, deleteSessionGroup, newSessionGroupID, chatTitles, authorized, initialPending, initialError, readPreferences, lastChatPath, drafts, selectingModelIDs, data, timezone, timezoneCompatible, displayTimezone, agents, activeAgentID, workGraphEnabled, computers, models, availableModels, sessions, sessionViews, deletedSessions, statuses, sidebar, dark, query, refresh, refreshSessions, preferences, refreshNetwork, networkSettings, presentation, forgetSession, forgetAgent, schedules, schedulesReady, schedulesError, refreshSchedules, saveSchedule, deleteSchedule, wakeEndpoints }
 })
 
 if (import.meta.hot) import.meta.hot.accept(acceptHMRUpdate(useAppStore, import.meta.hot))

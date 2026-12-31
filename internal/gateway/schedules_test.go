@@ -316,12 +316,17 @@ func TestGatewaySessionPresentationRespectsOwnershipAndIMBinding(t *testing.T) {
 	if err := p.Store.Save(p.Context, "sessions", &target.Meta, &target); err != nil {
 		t.Fatal(err)
 	}
-	for _, input := range []any{map[string]any{"title": "forbidden rename"}, map[string]any{"archived": true}, map[string]any{"archived": false}} {
+	f.call(t, false, "PATCH", path, map[string]any{"title": "forbidden rename"}, nil, http.StatusConflict)
+	for _, input := range []any{map[string]any{"archived": true}, map[string]any{"archived": false}} {
 		f.call(t, false, "PATCH", path, input, nil, http.StatusConflict)
 		f.call(t, true, "PATCH", "/api/v1/sessions/"+target.ID, input, nil, http.StatusConflict)
 	}
 	if err := p.Store.Get(p.Context, "sessions", target.ID, &target); err != nil || target.Title != "Agent manual title" || target.Archived {
 		t.Fatalf("rejected IM-bound edits changed the Session: %+v %v", target, err)
+	}
+	f.call(t, true, "PATCH", "/api/v1/sessions/"+target.ID, map[string]any{"title": "Owner title"}, nil, http.StatusOK)
+	if err := p.Store.Get(p.Context, "sessions", target.ID, &target); err != nil || target.Title != "Owner title" || target.TitleSource != domain.TitleManual {
+		t.Fatalf("owner could not name the linked session: %+v %v", target, err)
 	}
 	if p.Requests.Load() != 0 {
 		t.Fatal("presentation changes invoked a model")

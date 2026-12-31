@@ -10,7 +10,9 @@ import SessionMenu from './SessionMenu.vue'
 
 const fixture = vi.hoisted(() => ({ actions: undefined as undefined | { navigateResource: (event: MouseEvent) => void; closeAutoFocus: (event: Event) => void } }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, values?: { count: number }) => values ? `${key} ${values.count}` : key }) }))
+vi.mock('./SessionChatMenu.vue', () => ({ default: defineComponent(() => () => null) }))
 vi.mock('@astral/ui', () => ({
+  MenuSub: defineComponent(() => () => null),
   Menu: defineComponent({ setup(_props, { slots }) { fixture.actions = (getCurrentInstance()!.parent! as unknown as { setupState: NonNullable<typeof fixture.actions> }).setupState; return () => h('div', slots.default?.()) } }),
   MenuItem: defineComponent({ setup(_props, { slots }) { return () => h('div', slots.default?.()) } }),
   MenuSeparator: defineComponent({ setup(_props, { attrs }) { return () => h('hr', attrs) } }),
@@ -42,9 +44,9 @@ describe('bound IM conversation actions', () => {
     expect(html.indexOf('session-automation-separator')).toBeLessThan(html.indexOf('rename'))
     expect(html).not.toContain('schedule daily-5')
   })
-  it('hides rename and archive while preserving ordinary conversation actions', async () => {
+  it('allows rename and pinning while preserving the bound chat archive restriction', async () => {
     const html = await renderToString(createSSRApp(SessionMenu, { session: { ...session, binding_id: 'binding' }, busy: false }))
-    expect(html).not.toContain('rename')
+    expect(html).toContain('rename')
     expect(html).not.toContain('archive')
     expect(html).toContain('pin')
     expect(html).toContain('export')
@@ -56,6 +58,14 @@ describe('bound IM conversation actions', () => {
     const html = await renderToString(app)
     expect(html).not.toContain('/rollout')
     expect(html).toContain('archive')
+  })
+  it('offers a move to Recent only for sessions found outside the normal sidebar sections', async () => {
+    const recent = await renderToString(createSSRApp(SessionMenu, { session, section: 'recent', busy: false }))
+    expect(recent).not.toContain('sidebarHide')
+    expect(recent).not.toContain('sidebarRestore')
+    expect(recent).toContain('archive')
+    const match = await renderToString(createSSRApp(SessionMenu, { session: { ...session, history_only: true }, section: 'sidebarHistory', busy: false }))
+    expect(match).toContain('sidebarRestore')
   })
   it('offers rename and archive after an IM conversation is unbound', async () => {
     const html = await renderToString(createSSRApp(SessionMenu, { session: { ...session, source: 'im' }, busy: false }))

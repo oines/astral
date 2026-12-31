@@ -1,3 +1,5 @@
+import { sidebarEn, sidebarZh } from './sidebar'
+import { chatLinksEn, chatLinksZh } from './chat-links'
 import { workEn, workZh } from './work'
 import { toolActivityEn, toolActivityZh } from './activity'
 import { authEn, authZh } from './auth'
@@ -23,6 +25,7 @@ import { wakeEn, wakeZh } from './wake'
 import { usageEn, usageZh } from './usage'
 import { quotaEn, quotaZh } from './quota'
 const en = {
+  ...sidebarEn, chatLinks: chatLinksEn,
   work: workEn, toolActivity: toolActivityEn,
   ...usageEn,
   ...quotaEn,
@@ -78,6 +81,7 @@ const en = {
   disconnect: 'Sign out', loading: 'Loading…', empty: 'Nothing here yet.', inspect: 'Inspect', result: 'Result', source: 'Source', terminal: 'Terminal output',
 }
 const zh: typeof en = {
+  ...sidebarZh, chatLinks: chatLinksZh,
   work: workZh, toolActivity: toolActivityZh,
   ...usageZh,
   ...quotaZh,

@@ -9,6 +9,7 @@ import ChatPage from './ChatPage.vue'
 
 const fixture = vi.hoisted(() => ({ agents: [] as Agent[], availableModels: [] as Profile[], views: [] as SessionView[], current: undefined as SessionView | undefined, restore: undefined as undefined | (() => Promise<void>), presentation: vi.fn() }))
 const compactSession = vi.hoisted(() => vi.fn(async () => ({ data: { ok: true } })))
+vi.mock('../stores/chat-links', () => ({ useChatLinks: () => ({}) }))
 vi.mock('@astral/sdk', async importOriginal => ({ ...await importOriginal<object>(), compactSession }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('../stores/app', () => ({ useAppStore: () => reactive({ agents: fixture.agents, availableModels: fixture.availableModels, activeAgentID: 'bot', sessions: [], sidebar: false, presentation: fixture.presentation }) }))

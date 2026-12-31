@@ -207,7 +207,7 @@ func (s *Store) get(ctx context.Context, tx *sql.Tx, kind, id string, revision i
 func (s *Store) Get(ctx context.Context, kind, id string, target any) error {
 	if s.postgres != nil {
 		switch kind {
-		case "agents", "sessions", "models", "providers", "preferences", "computers":
+		case "agents", "sessions", "session_groups", "models", "providers", "preferences", "computers":
 			return s.hotDocument(ctx, documentKey{ChangeKey: ChangeKey{Kind: kind, ID: id}}, target)
 		}
 	}

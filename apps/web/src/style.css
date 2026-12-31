@@ -65,9 +65,9 @@
 .chat-layout { position: relative; display: flex; height: 100dvh; overflow: hidden; padding: 8px 8px 8px 0; background: var(--canvas); }
 .chat-workspace { display: flex; flex: 1; min-width: 0; position: relative; }
 .sidebar { width: 256px; flex-shrink: 0; display: flex; flex-direction: column; padding: 9px 10px 10px; gap: 5px; }
-.sidebar-heading { min-height: 40px; padding-left: 52px; flex-shrink: 0; margin-bottom: 6px; }
+.sidebar-heading { display: flex; align-items: center; gap: 2px; min-height: 40px; padding-left: 40px; flex-shrink: 0; margin-bottom: 6px; }
 .sidebar-heading, .sidebar :is(.session-link, .sidebar-settings, .new-session) { user-select: none; }
-.sidebar-toggle { position: absolute; left: 20px; top: 20px; z-index: 6; color: var(--muted); }
+.sidebar-toggle { position: absolute; left: 14px; top: 20px; z-index: 6; color: var(--muted); }
 :is(.sidebar-toggle, .workspace-reopen) > svg { width: 16px; height: 16px; }
 .new-session { justify-content: flex-start; width: 100%; padding-left: 12px; font-size: 13px; min-height: 36px; }
 .new-session.selected { background: var(--selected); }
@@ -78,7 +78,7 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .search-input input { min-width: 0; border: none !important; box-shadow: none !important; padding: 0 !important; background: transparent !important; font-size: 13px; }
 .search-input input:focus-visible { outline: 0; }
 .search-input svg { width: 16px; height: 16px; }
-.sidebar-agent.select-trigger { width: 100%; min-height: 40px; min-width: 0; padding: 8px 12px; background: transparent; font-size: 14px; font-weight: 550; color: var(--ink); border: 0; box-shadow: none; }
+.sidebar-agent.select-trigger { flex: 1; justify-content: flex-start; gap: 6px; min-height: 40px; min-width: 0; padding: 8px 12px; background: transparent; font-size: 16px; font-weight: 600; color: var(--ink); border: 0; box-shadow: none; }
 .sidebar-agent.select-trigger:hover { background: var(--hover); }
 .sidebar-agent.select-trigger[data-state='open'] { background: var(--selected); }
 .sidebar-agent.select-trigger:focus-visible { background: var(--hover); outline: 1px solid var(--focus-ring); outline-offset: -1px; }
@@ -88,12 +88,7 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
   @media (hover: hover) and (pointer: fine) {
     .session-list { margin-right: -10px; scrollbar-gutter: stable; }
   }
-  @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
-    .session-list:not(:hover):not(:focus-within)::-webkit-scrollbar-thumb { background-color: transparent; }
-  }
 }
-.session-list section { margin-bottom: 20px; }
-.sidebar-section { font-size: 12px; font-weight: 500; color: var(--muted); margin: 0 12px 8px; }
 .session-link { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 8px 12px; color: var(--ink); border-radius: 8px; font-size: 13px; line-height: 20px; margin: 2px 0; }
 .session-link > svg { color: var(--muted); width: 13px; height: 13px; }
 .session-link:hover { background: var(--hover); text-decoration: none; }
@@ -109,7 +104,7 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .archived-session-notice p { margin: 0; font-size: 13px; }
 .session-row:hover .session-link { background: var(--hover); }
 .session-row.selected .session-link { background: var(--selected); }
-.session-menu-trigger { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 26px; height: 26px; min-height: 26px; padding: 5px; border-radius: 6px; color: var(--muted); }
+.session-menu-trigger { position: absolute; inset-inline-end: var(--sidebar-action-inset); top: 50%; transform: translateY(-50%); width: var(--sidebar-action-size); height: var(--sidebar-action-size); min-height: var(--sidebar-action-size); padding: 5px; border-radius: 6px; color: var(--muted); }
 .session-menu-trigger svg { width: 16px; height: 16px; }
 /* A touch must follow the link, not reveal a previously hidden control. */
 @media (hover: hover) and (pointer: fine) {
@@ -118,7 +113,7 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 }
 /* Keep touch access on devices that also have a mouse or trackpad. */
 @media (any-pointer: coarse) {
-  .session-menu-trigger { width: 32px; height: 32px; min-height: 32px; padding: 8px; opacity: 1; pointer-events: auto; }
+  .session-menu-trigger { padding: 8px; opacity: 1; pointer-events: auto; }
   .session-row .session-link { padding-right: 40px; }
   .session-row.has-automations .session-link { padding-right: calc(46px + var(--session-automation-width)); }
   .session-automations { right: 40px; }
@@ -186,7 +181,6 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .chat-skeleton-title { width: min(320px, 65%); height: 28px; border-radius: 6px; }
 .chat-loading-welcome .composer-area { margin: 0 auto; padding-bottom: 0; }
 .chat-skeleton-toggle { width: 34px; height: 34px; border-radius: 8px; }
-.chat-skeleton-sidebar .sidebar-heading { display: flex; align-items: center; }
 .chat-skeleton-bot { width: 104px; height: 16px; margin-left: 12px; }
 .chat-skeleton-nav, .chat-skeleton-search, .chat-skeleton-settings { width: calc(100% - 24px); margin: 12px; height: 12px; }
 .chat-skeleton-group { width: 40px; height: 10px; margin: 6px 12px 20px; }

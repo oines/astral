@@ -23,6 +23,30 @@ func napcatAvatarID(id string) bool {
 	return err == nil && len(id) <= 20 && napcatID.MatchString(id)
 }
 
+func napcatAvatarTarget(chat domain.Conversation) (kind, id string, ok bool) {
+	kind, id, err := qqTarget(chat.ExternalID)
+	return kind, id, err == nil && kind == chat.Kind && chat.TopicID == "" && napcatAvatarID(id)
+}
+
+func (n *napcat) chatAvatar(ctx context.Context, chat domain.Conversation) (Download, error) {
+	kind, id, ok := napcatAvatarTarget(chat)
+	if !ok {
+		return Download{}, domain.Missing("Avatar", chat.ID)
+	}
+	return n.downloadAvatar(ctx, kind, id)
+}
+
+// Called only for a selected chat or a member already verified by NapCat.
+func (n *napcat) downloadAvatar(ctx context.Context, kind, id string) (Download, error) {
+	url, name := "https://p.qlogo.cn/gh/"+id+"/"+id+"/0/", "qq-group-"+id+"-avatar"
+	if kind == "private" {
+		url, name = "https://q1.qlogo.cn/g?b=qq&nk="+id+"&s=100", "qq-user-"+id+"-avatar"
+	}
+	client := *n.client
+	client.Jar = nil // Avatar requests never carry cookies from the account client.
+	return qqDownloadURL(ctx, &client, url, domain.Attachment{Name: name})
+}
+
 func (s *Service) authorizeNapCatAvatar(ctx context.Context, b domain.ExecutionBinding, chat domain.Conversation, account domain.Connection) error {
 	_, current, owner, err := s.target(ctx, b.AgentID, b.SessionID, chat.ID)
 	if err != nil {
@@ -46,8 +70,8 @@ func (s *Service) NapCatAvatarContent(ctx context.Context, b domain.ExecutionBin
 	if err != nil {
 		return Download{}, err
 	}
-	kind, id, err := qqTarget(chat.ExternalID)
-	if err != nil || !napcatAvatarID(id) || account.Adapter != "qq.napcat" || chat.TopicID != "" {
+	kind, id, ok := napcatAvatarTarget(chat)
+	if !ok || account.Adapter != "qq.napcat" {
 		return Download{}, domain.Invalid("avatar resources require an authorized NapCat private chat or group")
 	}
 	adapter, err := s.adapter(ctx, account)
@@ -62,24 +86,16 @@ func (s *Service) NapCatAvatarContent(ctx context.Context, b domain.ExecutionBin
 		if userID != "" && userID != id {
 			return Download{}, domain.Forbidden("user_id must identify the selected private chat's peer")
 		}
-		userID = id
 	} else if userID != "" {
 		if err := napcatGroupMemberScope(ctx, n, id, userID); err != nil {
 			return Download{}, err
 		}
+		kind, id = "private", userID
 	}
 	if err := s.authorizeNapCatAvatar(ctx, b, chat, account); err != nil {
 		return Download{}, err
 	}
-	// These are the same public QQ image services used by NapCat's own UI.
-	// The caller can select an authorized identity, never supply a remote URL.
-	url, name := "https://p.qlogo.cn/gh/"+id+"/"+id+"/0/", "qq-group-"+id+"-avatar"
-	if userID != "" {
-		url, name = "https://q1.qlogo.cn/g?b=qq&nk="+userID+"&s=100", "qq-user-"+userID+"-avatar"
-	}
-	client := *n.client
-	client.Jar = nil // Avatar requests never carry cookies from the account client.
-	download, err := qqDownloadURL(ctx, &client, url, domain.Attachment{Name: name})
+	download, err := n.downloadAvatar(ctx, kind, id)
 	if err != nil {
 		return Download{}, err
 	}
@@ -108,5 +124,5 @@ func (s *Service) NapCatAvatarContent(ctx context.Context, b domain.ExecutionBin
 	if err := s.authorizeNapCatAvatar(ctx, b, chat, account); err != nil {
 		return Download{}, err
 	}
-	return Download{Body: io.NopCloser(bytes.NewReader(data)), Size: int64(len(data)), Name: name + extension, MediaType: mediaType}, nil
+	return Download{Body: io.NopCloser(bytes.NewReader(data)), Size: int64(len(data)), Name: download.Name + extension, MediaType: mediaType}, nil
 }

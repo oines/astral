@@ -14,3 +14,7 @@ export { default as ModelPicker } from './ModelPicker.vue'
 export { default as Switch } from './Switch.vue'
 export { default as SettingsSection } from './SettingsSection.vue'
 export { default as SettingsRow } from './SettingsRow.vue'
+export {
+  DropdownMenuSub as MenuSub, DropdownMenuSubTrigger as MenuSubTrigger,
+  DropdownMenuSubContent as MenuSubContent, DropdownMenuPortal as MenuPortal,
+} from 'reka-ui'

@@ -3,7 +3,6 @@ package harness
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -408,6 +407,9 @@ func (s *Service) Continue(ctx context.Context, id string) error {
 	defer r.releaseRuntime()
 	r.mu.Lock()
 	err = r.continueLocked(ctx)
+	if err == nil {
+		s.recordOwnerActivity(ctx, id, nil)
+	}
 	r.mu.Unlock()
 	if err == nil {
 		err = s.resumeIMSession(ctx, id)
@@ -599,7 +601,10 @@ func (s *Service) Fork(ctx context.Context, id, head, title, newID string) (doma
 		return record, found
 	}
 	record.Meta = domain.Meta{ID: newID}
-	record.Source, record.ConversationID, record.BindingID, record.ChannelPlatform = "web", "", "", ""
+	record.Source = "web"
+	record.SetChats(nil)
+	record.ChatThreadID, record.ScheduleID, record.OwnerActivityAt = "", "", ""
+	record.HistoryOnly = false
 	record.Pinned, record.Archived = false, false
 	record.ParentSessionID, record.ForkEntryID = id, head
 	if record.ComputerID != "" {
@@ -625,6 +630,7 @@ func (s *Service) Fork(ctx context.Context, id, head, title, newID string) (doma
 		if err := availableAgent(ctx, tx, record.AgentID); err != nil {
 			return err
 		}
+		s.recentOwner.Store(nil)
 		return tx.Save(ctx, "sessions", &record.Meta, &record)
 	}); err != nil {
 		return record, err
@@ -691,8 +697,8 @@ func (s *Service) saveSessionPresentation(ctx context.Context, agentID, id strin
 		return err
 	}
 	if title != nil {
-		if record.BindingID != "" {
-			return domain.Conflict("a bound Session uses the chat's title")
+		if _, scoped := persistence.CurrentSessionScope(ctx); record.BindingID != "" && (scoped || agentID != "") {
+			return domain.Conflict("Only the Owner can rename a bound session")
 		}
 		if strings.TrimSpace(*title) == "" {
 			return domain.Invalid("title cannot be empty")
@@ -713,44 +719,7 @@ func (s *Service) saveSessionPresentation(ctx context.Context, agentID, id strin
 		if private == nil {
 			return nil
 		}
-		rows, err := tx.List(ctx, "sessions")
-		if err != nil {
-			return err
-		}
-		owned := map[string]bool{id: true}
-		remaining := make([]domain.Session, 0, len(rows))
-		for _, row := range rows {
-			var child domain.Session
-			if err = json.Unmarshal(row.Data, &child); err != nil {
-				return err
-			}
-			if child.AgentID == record.AgentID && child.Deletion == nil && child.SubagentParentID != "" {
-				remaining = append(remaining, child)
-			}
-		}
-		for len(remaining) > 0 {
-			next := remaining[:0]
-			changed := false
-			for _, child := range remaining {
-				if !owned[child.SubagentParentID] {
-					next = append(next, child)
-					continue
-				}
-				owned[child.ID] = true
-				changed = true
-				if child.Private != record.Private {
-					child.Private = record.Private
-					if err := tx.Save(ctx, "sessions", &child.Meta, &child); err != nil {
-						return err
-					}
-				}
-			}
-			if !changed {
-				break
-			}
-			remaining = next
-		}
-		return nil
+		return tx.SyncDescendantPrivacy(ctx, record)
 	})
 	s.notify(id)
 	return err
