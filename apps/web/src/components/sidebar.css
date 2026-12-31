@@ -87,8 +87,8 @@
   .sidebar-group-toggle { min-height: var(--control-height); }
 }
 @media (max-height: 490px) {
-  .sidebar#chat-sidebar { overflow-y: auto; }
-  .sidebar#chat-sidebar .session-list { flex: 0 0 auto; mask-image: none; padding-block-end: 0; }
+  .sidebar#chat-sidebar { overflow-y: auto; scrollbar-gutter: stable; }
+  .sidebar#chat-sidebar .session-list { flex: 0 0 auto; overflow: visible; scrollbar-gutter: auto; mask-image: none; padding-block-end: 0; }
 }
 
 .sidebar-touch-drag { display: none; }

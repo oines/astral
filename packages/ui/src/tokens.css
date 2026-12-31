@@ -51,6 +51,7 @@
   --success: #2d7b53;
   --success-soft: #edf7f1;
   --danger: #c0473e;
+  --danger-solid: #c84438;
   --danger-soft: #fff0ee;
   --shadow: 0 12px 40px #00000012, 0 2px 8px #00000008;
   --popover-shadow: 0 2px 6px #20201f0a, 0 10px 28px #20201f16;
@@ -145,6 +146,8 @@ textarea { resize: vertical; min-height: 100px; }
 .button-secondary:hover:not(:disabled):not([data-disabled]), .button-ghost:hover:not(:disabled):not([data-disabled]) { background: var(--hover); }
 .button-ghost { background: transparent; color: var(--ink); }
 .button-danger { background: var(--danger-soft); color: var(--danger); }
+.button-danger-solid { background: var(--danger-solid); color: #fff; }
+.button-danger-solid:hover:not(:disabled):not([data-disabled]) { background: color-mix(in srgb, var(--danger-solid) 90%, black); }
 .button-small { padding: 5px 10px; min-height: var(--control-small-height); font-size: 13px; }
 .button-icon { width: var(--control-icon-size); height: var(--control-icon-size); min-height: var(--control-icon-size); padding: 7px; }
 .button:active:not(:disabled) { transform: scale(.98); }

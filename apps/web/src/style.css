@@ -83,10 +83,10 @@ kbd { color: var(--subtle); font-family: inherit; font-size: 11px; margin-left: 
 .sidebar-agent.select-trigger[data-state='open'] { background: var(--selected); }
 .sidebar-agent.select-trigger:focus-visible { background: var(--hover); outline: 1px solid var(--focus-ring); outline-offset: -1px; }
 .sidebar-agent.select-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-list { flex: 1; overflow-y: auto; overflow-x: hidden; margin: 14px -2px 0; padding: 0 2px; }
+.session-list { flex: 1; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; margin: 14px -2px 0; padding: 0 2px; }
 @supports selector(::-webkit-scrollbar) {
   @media (hover: hover) and (pointer: fine) {
-    .session-list { margin-right: -10px; scrollbar-gutter: stable; }
+    .session-list { margin-right: -10px; }
   }
 }
 .session-link { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 8px 12px; color: var(--ink); border-radius: 8px; font-size: 13px; line-height: 20px; margin: 2px 0; }

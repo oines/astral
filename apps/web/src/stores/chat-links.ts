@@ -7,7 +7,6 @@ import { request, errorText } from '../lib/api'
 export type ChatAction = {
   kind: 'add' | 'manage' | 'switch' | 'history' | 'move' | 'link' | 'split' | 'start' | 'settings'
   sessionID: string
-  accountID?: string
   chatID?: string
   targetID?: string
   previousID?: string
@@ -20,15 +19,6 @@ export const useChatLinks = defineStore('chatLinks', () => {
   const chats = shallowRef<Chat[]>([])
   const titles = computed(() => Object.fromEntries(chats.value.map(c => [c.id, c.title])))
   const byID = computed(() => new Map(chats.value.map(c => [c.id, c])))
-  const byAccount = computed(() => {
-    const result = new Map<string, Chat[]>()
-    for (const chat of chats.value) {
-      const rows = result.get(chat.connection_id)
-      if (rows) rows.push(chat)
-      else result.set(chat.connection_id, [chat])
-    }
-    return result
-  })
   const busy = ref(false)
   const error = ref('')
   let generation = 0
@@ -72,5 +62,5 @@ export const useChatLinks = defineStore('chatLinks', () => {
     if (index < 0) chats.value = [...chats.value, chat]
     else chats.value = chats.value.map(c => c.id === chat.id ? chat : c)
   }
-  return { accounts, chats, titles, byAccount, byID, action, error, busy, reset, load, update }
+  return { accounts, chats, titles, byID, action, error, busy, reset, load, update }
 })

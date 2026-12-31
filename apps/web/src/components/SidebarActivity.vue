@@ -6,7 +6,7 @@ import { Activity } from '@astral/icons'
 import type { Session } from '../lib/types'
 import { useAstralNavigation } from '../navigation'
 
-const props = defineProps<{ active: Set<string>; sessions: Session[]; agents: { id: string; name: string }[] }>()
+const props = defineProps<{ currentAgent: string; active: Set<string>; sessions: Session[]; agents: { id: string; name: string }[] }>()
 defineEmits<{ open: [id: string] }>()
 const { t } = useI18n()
 const nav = useAstralNavigation()
@@ -14,7 +14,7 @@ const activity = computed(() => {
   const byAgent = new Map(props.agents.map(agent => [agent.id, { agent, sessions: [] as Session[] }]))
   let count = 0
   for (const s of props.sessions) {
-    if (s.subagent_parent_id || !props.active.has(s.id)) continue
+    if (s.agent_id === props.currentAgent || s.subagent_parent_id || !props.active.has(s.id)) continue
     const group = byAgent.get(s.agent_id)
     if (!group) continue
     group.sessions.push(s)

@@ -4,17 +4,17 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ArrowLeft, ArrowRightLeft, ChevronRight, ExternalLink, Plus, Search, Split, Settings2 } from '@astral/icons'
 import { Button, Modal, Select, SettingsRow, SettingsSection, Switch, useDelayedPending } from '@astral/ui'
-import { linkSessionChat, resolveConversation, setConversationObservationContext, setConversationProactive, splitSessionChat, switchSessionChats } from '@astral/sdk'
+import { linkSessionChat, setConversationObservationContext, setConversationProactive, splitSessionChat, switchSessionChats } from '@astral/sdk'
 import type { AstralInternalDomainConversation as Chat } from '@astral/sdk'
 import { useAppStore } from '../stores/app'
 import { useChatLinks, type ChatAction } from '../stores/chat-links'
 import { useAstralConnection } from '../connection'
 import { useAstralNavigation } from '../navigation'
 import { useAstralHost } from '../host'
-import { linkedIDs, linkedSessionIndex, sessionCandidates } from '../lib/chat-links'
+import { linkedChatDirectory, linkedIDs, linkedSessionIndex, sessionCandidates } from '../lib/chat-links'
 import { activeSessionTreeIDs } from '../lib/session-tree-activity'
 import { errorText, request } from '../lib/api'
-import { chatIDHint, platformLabel } from '../lib/im-platforms'
+import { platformLabel } from '../lib/im-platforms'
 import { formatDateTime } from '../lib/timezone'
 import ChannelIcon from './ChannelIcon.vue'
 import ChatAvatar from './ChatAvatar.vue'
@@ -43,13 +43,11 @@ function bindingID(chatID: string) {
     ?? (session?.conversation_id === chatID ? session.binding_id : undefined)
 }
 const chat = computed(() => links.byID.get(page.value.chatID || ''))
-const account = computed(() => accounts.value.find(a => a.id === (chat.value?.connection_id || page.value.accountID)))
+const account = computed(() => accounts.value.find(a => a.id === chat.value?.connection_id))
 const target = computed(() => app.sessions.find(s => s.id === page.value.targetID))
 const previous = computed(() => app.sessions.find(s => s.id === page.value.previousID))
 const limit = ref(50)
 const search = ref('')
-const chatCode = ref('')
-const topic = ref('')
 const error = ref('')
 const busy = ref(false)
 const showSpinner = useDelayedPending(() => links.busy && !links.accounts.length)
@@ -69,13 +67,17 @@ const candidates = computed(() => {
 })
 const directory = computed(() => {
   if (kind.value !== 'manage' && kind.value !== 'add') return []
-  const own = new Set(memberIDs.value)
-  return accounts.value.filter(a => !page.value.accountID || a.id === page.value.accountID).map(a => {
-    const rows = links.byAccount.get(a.id) || []
-    const items = rows.filter(c => kind.value === 'manage' ? own.has(c.id) : !own.has(c.id) && matches([a.name, a.username, c.title, c.external_id, c.topic_id].join(' ')))
-    return { account: a, items }
-  }).filter(g => g.items.length || (kind.value === 'add' && !page.value.accountID && !search.value))
+  return linkedChatDirectory(accounts.value, links.byID, owners.value, start.sessionID, kind.value)
 })
+const visibleChats = computed(() => {
+  if (!search.value.trim()) return directory.value
+  return directory.value.map(({ account, items }) => ({
+    account,
+    items: items.filter(c => matches([account.name, account.username, c.title, c.external_id, c.topic_id].join(' '))),
+  })).filter(group => group.items.length)
+})
+const staleLink = computed(() => !busy.value && kind.value === 'link' && (!page.value.previousID ||
+  page.value.previousID === start.sessionID || owners.value.get(page.value.chatID || '')?.id !== page.value.previousID))
 const destination = computed(() => kind.value === 'move' ? target.value : source.value)
 function matches(title: string) {
   return title.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())
@@ -86,7 +88,7 @@ function go(to: ChatAction['kind'], data: Partial<ChatAction> = {}) {
   if (busy.value) return
   stack.value.push(page.value)
   page.value = { kind: to, sessionID: start.sessionID, ...data }
-  search.value = chatCode.value = topic.value = error.value = ''
+  search.value = error.value = ''
 }
 function back() {
   if (busy.value) return
@@ -105,24 +107,9 @@ function openSession(id: string) {
   void router.push(nav.session(id))
 }
 function openSettings() {
-  const a = account.value
+  const a = account.value ?? (accounts.value.length === 1 ? accounts.value[0] : undefined)
   close()
-  void router.push({ path: nav.settings('agents'), query: { agent, platform: a?.platform || 'telegram', account: a?.id, tab: 'channels' } })
-}
-async function findChat() {
-  const a = account.value
-  if (!a || busy.value || !chatCode.value.trim()) return
-  busy.value = true
-  error.value = ''
-  try {
-    const resolved = await request(resolveConversation({ ...sdk, path: { id: a.id }, body: { external_id: chatCode.value.trim(), topic_id: topic.value.trim() } }))
-    if (!current()) return
-    links.update(resolved)
-    busy.value = false
-    if (memberIDs.value.includes(resolved.id)) go('settings', { chatID: resolved.id })
-    else pick(resolved)
-  } catch (e) { error.value = errorText(e) }
-  finally { busy.value = false }
+  void router.push({ path: nav.settings('agents'), query: { agent, platform: a?.platform, account: a?.id } })
 }
 async function preference(setting: 'context' | 'reply', enabled: boolean) {
   const c = chat.value
@@ -155,7 +142,7 @@ async function apply() {
     } else if (chatID && destination.value) {
       const to = destination.value.id
       const from = kind.value === 'move' ? id : previousID
-      if (owners.value.get(chatID)?.id !== from) throw new Error(t('chatLinks.stale'))
+      if (!from || from === to || owners.value.get(chatID)?.id !== from) throw new Error(t('chatLinks.stale'))
       await request(linkSessionChat({ ...sdk, path: { id: to }, body: { conversation_id: chatID, previous_session_id: from } }))
       selected = to
     } else throw new Error(t('chatLinks.stale'))
@@ -209,7 +196,7 @@ onMounted(() => {
       </Button>
     </div>
     <p
-      v-if="!source || source.agent_id !== agent"
+      v-if="!source || source.agent_id !== agent || staleLink"
       role="alert"
     >
       {{ t('chatLinks.stale') }}
@@ -317,7 +304,7 @@ onMounted(() => {
     </template>
     <template v-else-if="kind === 'manage' || kind === 'add'">
       <label
-        v-if="kind === 'add'"
+        v-if="kind === 'add' && directory.length"
         class="search-input"
       >
         <Search /><input
@@ -331,7 +318,7 @@ onMounted(() => {
         class="spinner"
       />
       <template
-        v-for="g in directory"
+        v-for="g in visibleChats"
         :key="g.account.id"
       >
         <div class="link-account">
@@ -361,59 +348,24 @@ onMounted(() => {
           >
             {{ t('sidebarMore') }}
           </button>
-          <button
-            v-if="kind === 'add' && !page.accountID"
-            @click="go('add', { accountID: g.account.id })"
-          >
-            {{ t('chatLinks.lookup') }}<Plus />
-          </button>
         </div>
       </template>
-      <form
-        v-if="kind === 'add' && account && page.accountID"
-        class="stack"
-        @submit.prevent="findChat"
-      >
-        <label class="label">{{ t('chatLinks.code') }}
-          <input
-            v-model="chatCode"
-            :placeholder="chatIDHint(account.adapter)"
-            required
-          >
-        </label>
-        <label
-          v-if="account.capabilities.conversation_kinds?.includes('topic')"
-          class="label"
+      <template v-if="kind === 'add' && !links.busy && !links.error && !visibleChats.length">
+        <p class="muted">
+          {{ t(directory.length ? 'chatLinks.noMatch' : 'chatLinks.noAvailable') }}
+        </p>
+        <Button
+          v-if="!directory.length && settings.includes('agents')"
+          @click="openSettings"
         >
-          {{ t('chatLinks.topic') }}<input v-model="topic">
-        </label>
-        <div class="link-actions">
-          <Button
-            type="submit"
-            :busy="busy"
-            :disabled="!chatCode.trim()"
-          >
-            {{ t('chatLinks.verify') }}
-          </Button>
-        </div>
-      </form>
-      <p
-        v-else-if="!links.busy && accounts.length && !directory.length"
-        class="muted"
-      >
-        {{ t('chatLinks.noMatch') }}
-      </p>
+          {{ t(accounts.length === 1 ? 'chatLinks.openSettings' : 'chatLinks.botSettings') }}
+        </Button>
+      </template>
       <Button
         v-if="kind === 'manage'"
         @click="go('add')"
       >
         <Plus />{{ t('chatLinks.add') }}
-      </Button>
-      <Button
-        v-if="!links.busy && !accounts.length && settings.includes('agents')"
-        @click="openSettings"
-      >
-        {{ t('chatLinks.connect') }}
       </Button>
     </template>
     <template v-else>

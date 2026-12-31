@@ -278,7 +278,8 @@ function backgroundMenu(event: MouseEvent) {
         </MenuItem>
       </Menu>
       <SidebarActivity
-        v-if="activeTrees.size"
+        v-if="activeTrees.size && app.agents.length > 1"
+        :current-agent="app.activeAgentID"
         :sessions="app.sessions"
         :agents="app.agents"
         :active="activeTrees"

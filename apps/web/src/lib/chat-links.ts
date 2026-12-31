@@ -1,7 +1,10 @@
+import type { AstralInternalDomainConversation as Chat, AstralInternalHttpapiConnectionView as Account } from '@astral/sdk'
 import type { Session } from './types'
 
 export function linkedIDs(s: Session) {
-  return s.chat_bindings?.length ? s.chat_bindings.map(b => b.conversation_id) : s.conversation_id && s.binding_id ? [s.conversation_id] : []
+  if (!s.binding_id) return []
+  if (s.chat_bindings?.length) return s.chat_bindings.filter(b => b.binding_id && b.conversation_id).map(b => b.conversation_id)
+  return s.conversation_id ? [s.conversation_id] : []
 }
 
 export function linkedSessionIndex(sessions: Session[], bot: string) {
@@ -11,6 +14,24 @@ export function linkedSessionIndex(sessions: Session[], bot: string) {
     for (const id of linkedIDs(s)) index.set(id, s)
   }
   return index
+}
+
+// Only a live session binding makes a discovered chat eligible, in either
+// account mode. Chat metadata may stay cached after the owner unlinks it.
+export function linkedChatDirectory(accounts: Account[], chats: ReadonlyMap<string, Chat>, owners: ReadonlyMap<string, Session>, sessionID: string, mode: 'add' | 'manage') {
+  const byAccount = new Map<string, Chat[]>()
+  for (const [id, owner] of owners) {
+    if ((owner.id === sessionID) !== (mode === 'manage')) continue
+    const chat = chats.get(id)
+    if (!chat) continue
+    const rows = byAccount.get(chat.connection_id)
+    if (rows) rows.push(chat)
+    else byAccount.set(chat.connection_id, [chat])
+  }
+  return accounts.flatMap(account => {
+    const items = byAccount.get(account.id)
+    return items ? [{ account, items }] : []
+  })
 }
 
 export function sessionCandidates(sessions: Session[], source: Session, mode: 'history' | 'switch' | 'move') {

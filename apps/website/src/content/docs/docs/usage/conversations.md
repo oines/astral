@@ -58,7 +58,7 @@ Connected chats show the group or contact photo, or the platform icon if the pho
 
 To continue a conversation across chat apps, [share a session across chats](/docs/chat/overview/#share-a-session-across-chats). These sessions appear under **Linked chats** by default. You can also pin them or move them into a group.
 
-While sessions are running, a count appears at the top of the sidebar. Select it to see active sessions across all Bots, then select a title to jump to that session.
+A dot marks active sessions for the current Bot. The count at the top of the sidebar covers only other Bots. Select the count, then a session title to switch to it.
 
 **Recent** follows your own activity. After switching a chat to a different session, search the sidebar for the previous session’s title. For a scheduled task that creates a new session each time, choose **Past sessions** on the scheduled tasks page to find earlier results. Pin the task to open its latest session directly from the sidebar.
 
