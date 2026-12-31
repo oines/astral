@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { SoftwareUpdates, UpdateRequestError, updateResponse, type SoftwareUpdateState } from './software-updates'
+import { SoftwareUpdates, UpdateRequestError, updateResponse, type SoftwareUpdateState, type UpdateTransport } from './software-updates'
 const available: SoftwareUpdateState = { phase: 'available', currentVersion: '0.1.2', version: '0.1.3', manager: 'desktop' }
 const running: SoftwareUpdateState = { ...available, phase: 'installing', operationId: 'operation-a', operationVersion: '0.1.3', operationState: 'running' }
 const complete: SoftwareUpdateState = { ...running, phase: 'current', currentVersion: '0.1.3', operationState: 'complete' }
-function fixture() {
-  const transport = { state: vi.fn(async () => available), check: vi.fn(async () => available), apply: vi.fn(async () => running) }
+function fixture(subscribe?: UpdateTransport['subscribe']) {
+  const transport = { state: vi.fn(async () => available), check: vi.fn(async () => available), apply: vi.fn(async () => running), subscribe }
   const data = new Map<string, string>()
   const storage = { getItem: (key: string) => data.get(key) || null, setItem: (key: string, value: string) => { data.set(key, value) }, removeItem: (key: string) => { data.delete(key) } }
   const monitor = new SoftwareUpdates(transport, storage)
@@ -12,7 +12,64 @@ function fixture() {
   return { transport, monitor, storage, data }
 }
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers() })
+describe('Desktop update notifications', () => {
+  it('keeps pushed availability and download progress ahead of stale HTTP responses without idle polling', async () => {
+    vi.useFakeTimers()
+    let push!: (state: SoftwareUpdateState) => void
+    const unsubscribe = vi.fn()
+    const { transport, monitor } = fixture(change => { push = change; return unsubscribe })
+    transport.state.mockResolvedValueOnce({ phase: 'idle', currentVersion: available.currentVersion })
+    const initial = monitor.start()
+    push(available)
+    await initial
+    expect(monitor.state).toEqual(available)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(transport.state).toHaveBeenCalledOnce()
+
+    transport.apply.mockResolvedValueOnce({ ...running, phase: 'checking' })
+    const applying = monitor.act('update')
+    push({ ...running, phase: 'downloading', percent: 42.7 })
+    await applying
+    expect(monitor.state).toMatchObject({ phase: 'downloading', percent: 42.7 })
+    expect(monitor.busy).toBe(true)
+    monitor.onChange = vi.fn()
+    monitor.stop()
+    expect(unsubscribe).toHaveBeenCalledOnce()
+    push(complete)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(monitor.onChange).not.toHaveBeenCalled()
+    expect(monitor.onUpdated).not.toHaveBeenCalled()
+    expect(transport.state).toHaveBeenCalledOnce()
+  })
+  it('does not notify a stopped monitor when an outstanding action returns', async () => {
+    vi.useFakeTimers()
+    const { monitor } = fixture()
+    await monitor.start()
+    const applying = monitor.act('update')
+    monitor.onChange = vi.fn()
+    monitor.stop()
+    await applying
+    expect(monitor.onChange).not.toHaveBeenCalled()
+  })
+})
 describe('browser Server update tracking', () => {
+  it('reads idle state once a minute and tracks a running operation every second without starting a check', async () => {
+    vi.useFakeTimers()
+    const { transport, monitor } = fixture()
+    transport.state.mockResolvedValueOnce(available).mockResolvedValueOnce(running).mockResolvedValueOnce(complete)
+    await monitor.start()
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(transport.state).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(monitor.state).toEqual(running)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(transport.state).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(monitor.state).toEqual(complete)
+    expect(transport.check).not.toHaveBeenCalled()
+    expect(transport.apply).not.toHaveBeenCalled()
+    monitor.stop()
+  })
   it('checks metadata without calling apply and retains an explicit check failure', async () => {
     vi.useFakeTimers()
     const f = fixture()
