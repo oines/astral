@@ -5,7 +5,7 @@ import { ChevronRight, MessageCircle, Plus, Settings2, RefreshCw, History, Check
 import { MenuItem, MenuPortal, MenuSub, MenuSubContent, MenuSubTrigger, MenuSeparator } from '@astral/ui'
 import { useAppStore } from '../stores/app'
 import { useChatLinks, type ChatAction } from '../stores/chat-links'
-import { linkedIDs, linkedSessionIndex, sessionCandidates } from '../lib/chat-links'
+import { linkedChatDirectory, linkedIDs, linkedSessionIndex, sessionCandidates } from '../lib/chat-links'
 import { platformLabel } from '../lib/im-platforms'
 import type { Session } from '../lib/types'
 import ChannelIcon from './ChannelIcon.vue'
@@ -16,8 +16,10 @@ const links = useChatLinks()
 const { t, locale } = useI18n()
 const ids = computed(() => linkedIDs(props.session))
 const owners = computed(() => linkedSessionIndex(app.sessions, props.session.agent_id))
-const platforms = computed(() => [...new Set(accounts.value.map(a => a.platform))])
-const accounts = computed(() => links.accounts.filter(a => a.agent_id === props.session.agent_id))
+const directory = computed(() => linkedChatDirectory(
+  links.accounts.filter(a => a.agent_id === props.session.agent_id), links.byID, owners.value, props.session.id, 'add',
+))
+const platforms = computed(() => [...new Set(directory.value.map(g => g.account.platform))])
 const previous = computed(() => sessionCandidates(app.sessions, props.session, 'history').slice(0, 3))
 const compact = window.matchMedia('(max-width: 760px), (pointer: coarse)').matches
 function choose(kind: ChatAction['kind'], details: Partial<ChatAction> = {}) {
@@ -68,7 +70,7 @@ onMounted(() => { void links.load() })
               :side-offset="4"
             >
               <MenuSub
-                v-for="account in accounts.filter(a => a.platform === platform)"
+                v-for="{ account, items } in directory.filter(g => g.account.platform === platform)"
                 :key="account.id"
               >
                 <MenuSubTrigger class="menu-item sidebar-sub-trigger">
@@ -81,24 +83,12 @@ onMounted(() => { void links.load() })
                     :side-offset="4"
                   >
                     <MenuItem
-                      v-for="chat in links.byAccount.get(account.id)?.slice(0, 16)"
+                      v-for="chat in items.slice(0, 16)"
                       :key="chat.id"
                       class="menu-item"
-                      :disabled="ids.includes(chat.id)"
                       @select="choose('link', { chatID: chat.id, previousID: owners.get(chat.id)?.id })"
                     >
-                      <Check v-if="ids.includes(chat.id)" />
                       <span>{{ chat.title || chat.external_id }}</span>
-                    </MenuItem>
-                    <MenuSeparator
-                      v-if="links.byAccount.get(account.id)?.length"
-                      class="separator"
-                    />
-                    <MenuItem
-                      class="menu-item"
-                      @select="choose('add', { accountID: account.id })"
-                    >
-                      <Plus />{{ t('chatLinks.lookup') }}
                     </MenuItem>
                   </MenuSubContent>
                 </MenuPortal>

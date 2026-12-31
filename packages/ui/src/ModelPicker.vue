@@ -476,6 +476,7 @@ function navigate(event: KeyboardEvent) {
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
   padding: 6px;
   scroll-padding: 6px;
@@ -588,6 +589,7 @@ function navigate(event: KeyboardEvent) {
     flex: none;
     scroll-snap-type: x mandatory;
     overflow-y: hidden;
+    scrollbar-gutter: auto;
     border-right: none;
     border-bottom: var(--hairline) solid var(--panel-line);
     scrollbar-width: thin;
@@ -611,7 +613,7 @@ function navigate(event: KeyboardEvent) {
   .provider-name[aria-current='true']::before { top: 9px; }
   .provider-row + .provider-row { margin-block-start: 0; }
   .strip-details { flex-shrink: 0; max-height: 48%; }
-  .strip-details :deep(.collapse-inner) { overflow-y: auto; }
+  .strip-details :deep(.collapse-inner) { overflow-y: auto; scrollbar-gutter: stable; }
   .provider-details { padding: 0 16px 8px; border-bottom: var(--hairline) solid var(--panel-line); }
   .strip-caption { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 500; }
   .strip-caption .provider-refresh { position: static; flex: 0 0 40px; height: 40px; margin-inline-end: -12px; }

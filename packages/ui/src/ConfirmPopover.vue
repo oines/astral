@@ -10,7 +10,7 @@ const props = withDefaults(defineProps<{
   busy?: boolean
   disabled?: boolean
   error?: string
-  variant?: 'danger' | 'primary'
+  variant?: 'danger' | 'danger-solid' | 'primary'
   align?: 'start' | 'center' | 'end'
   side?: 'top' | 'right' | 'bottom' | 'left'
   anchor?: HTMLElement

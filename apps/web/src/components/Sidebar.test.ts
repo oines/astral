@@ -84,7 +84,7 @@ describe('the sidebar Bot menu', () => {
     const html = await renderToString(createSSRApp(Sidebar).use(router))
     expect(html).toContain('data-sidebar-section="recent"')
     expect(html).not.toContain('data-sidebar-section="now"')
-    expect(html).toContain('sidebarActivity')
+    expect(html).not.toContain('sidebarActivity')
     expect(html).not.toContain('sidebarHistory')
     expect(html).toContain('Root work')
     expect(html).toContain('running-dot')
@@ -111,6 +111,25 @@ describe('the sidebar Bot menu', () => {
     fixture.app.statuses = { child: { status: 'idle' }, sibling: { status: 'idle' } }
     expect(await render()).not.toContain('sidebarActivity')
     fixture.app.statuses.orphan = { status: 'running' }
+    expect(await render()).not.toContain('sidebarActivity')
+  })
+  it('counts only other Bots and recomputes the list when the current Bot changes', async () => {
+    const local: Session = { id: 'mine', agent_id: 'bot-a', title: 'Local', source: 'web', archived: false, pinned: false, revision: 1, created_at: '', updated_at: '' }
+    fixture.app.sessions = [local, { ...local, id: 'remote', agent_id: 'bot-b', title: 'Remote' }, { ...local, id: 'remote2', agent_id: 'bot-b', title: 'Second' }]
+    fixture.app.statuses = { mine: { status: 'running' }, remote: { status: 'stopping' }, remote2: { status: 'compacting' } }
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { render: () => null } }] })
+    await router.push('/')
+    const render = () => renderToString(createSSRApp(Sidebar).use(router))
+    const first = await render()
+    expect(first).toContain('aria-label="sidebarActivity 2"')
+    expect(first).toContain('class="popover-label">Team')
+    expect(first).not.toContain('class="popover-label">Personal')
+    fixture.app.activeAgentID = 'bot-b'
+    const second = await render()
+    expect(second).toContain('aria-label="sidebarActivity 1"')
+    expect(second).toContain('class="popover-label">Personal')
+    expect(second).not.toContain('class="popover-label">Team')
+    fixture.app.statuses.mine = { status: 'idle' }
     expect(await render()).not.toContain('sidebarActivity')
   })
   it('shows each chat row’s platform and prefers a distinct second platform for linked chats', async () => {

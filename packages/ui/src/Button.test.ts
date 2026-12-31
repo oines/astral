@@ -19,6 +19,14 @@ function renderIconButton() {
   }))
 }
 
+it('keeps solid danger styling opt-in for high-risk confirmations', async () => {
+  const html = await renderToString(createSSRApp({
+    render: () => h('div', [h(Button, { variant: 'danger' }), h(Button, { variant: 'danger-solid' })]),
+  }))
+  expect(html.match(/class="button button-danger"/g)).toHaveLength(1)
+  expect(html.match(/class="button button-danger-solid"/g)).toHaveLength(1)
+})
+
 describe('Button pending feedback', () => {
   it('keeps the original icon before delayed feedback becomes visible', async () => {
     const html = await renderIconButton()

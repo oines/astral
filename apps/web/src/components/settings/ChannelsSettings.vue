@@ -710,7 +710,7 @@ async function removeConnection() {
       :cancel-label="t('cancel')"
       :anchor="expandingAnchor"
       :busy="!!expanding && saves.state(`connection:${expanding.id}/access`).status === 'saving'"
-      variant="primary"
+      variant="danger-solid"
       @update:open="value => { if (!value) expanding = undefined }"
       @confirm="expandAccess"
     >

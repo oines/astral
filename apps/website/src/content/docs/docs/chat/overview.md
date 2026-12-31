@@ -23,12 +23,14 @@ Read [Isolate public group chats](/docs/start/safe-use/#isolate-public-group-cha
 ## Setup flow and how replies work
 
 1. **Connect the account:** Enter credentials or scan the QR code per the platform guide.
-2. **Add chats:** New accounts default to **Only specified chats** (empty list). Let Astral discover a chat or look it up by Chat ID, add it under **Connected chats**, and bind it to a new or existing session. Switch to **All chats the bot can reach** only if you want automatic response to every new DM or first group mention/reply.
+2. **Add chats:** New accounts default to **Only specified chats** (empty list). Let Astral discover a chat or look it up by Chat ID, add it under **Connected chats**, and bind it to a new or existing session. With **All chats the account can access**, anyone who can message the Bot privately or mention or reply to it in a group can give it tasks.
 3. **Send a new message to test:** After adding a chat, send a fresh message in the chat app (in groups, use a real `@` mention or reply to the Bot; earlier discovery messages do not auto-run).
 
 ## Share a session across chats
 
 To let the Bot draw on a QQ discussion when answering questions on Telegram, open **··· → Add chat** on the QQ session and select the group under your Telegram account. To start from a regular session, choose **··· → Link chat**.
+
+The sidebar only offers chats listed under **Connected chats** for this Bot’s accounts. If a group is missing, open the platform account in the Bot’s settings and check that the group is connected.
 
 A chat can belong to one session at a time. New messages go to the session you choose. Earlier messages stay in the original session. The Bot can use the destination session’s existing context, so check for private information before linking.
 

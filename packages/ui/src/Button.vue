@@ -2,7 +2,7 @@
 import { cva } from 'class-variance-authority'
 import { useDelayedPending } from './useDelayedPending'
 const props = withDefaults(defineProps<{
-  variant?: 'primary' | 'secondary' | 'ghost' | 'danger'
+  variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'danger-solid'
   size?: 'normal' | 'small' | 'icon'
   busy?: boolean
   disabled?: boolean
@@ -11,7 +11,7 @@ const props = withDefaults(defineProps<{
 const waiting = useDelayedPending(() => props.busy)
 const styles = cva('button', {
   variants: {
-    variant: { primary: 'button-primary', secondary: 'button-secondary', ghost: 'button-ghost', danger: 'button-danger' },
+    variant: { primary: 'button-primary', secondary: 'button-secondary', ghost: 'button-ghost', danger: 'button-danger', 'danger-solid': 'button-danger-solid' },
     size: { normal: '', small: 'button-small', icon: 'button-icon' },
   },
 })
