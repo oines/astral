@@ -31,10 +31,26 @@ type loadedSession struct {
 type pendingPrompt struct {
 	id        string
 	runID     string
+	runReady  chan struct{} // allocated only when close races admission
 	cancelled bool
 	result    chan core.Event
 	done      chan struct{}
 	early     []core.Event
+}
+
+// Called with the attachment lock held.
+func (pending *pendingPrompt) admit(runID string) {
+	pending.runID = runID
+	if pending.runReady != nil {
+		close(pending.runReady)
+	}
+	for _, event := range pending.early {
+		if event.RunID == pending.runID {
+			pending.result <- event
+			break
+		}
+	}
+	pending.early = nil
 }
 
 func (c *connection) allowedSession(ctx context.Context, id string) (domain.Session, error) {
@@ -340,14 +356,7 @@ func (loaded *loadedSession) prompt(pending *pendingPrompt, input *promptInput) 
 		return "", &rpcError{Code: -32603, Message: "The Astral run did not start."}
 	}
 	loaded.mu.Lock()
-	pending.runID = receipt.RunID
-	for _, event := range pending.early {
-		if event.RunID == pending.runID {
-			pending.result <- event
-			break
-		}
-	}
-	pending.early = nil
+	pending.admit(receipt.RunID)
 	cancelled = pending.cancelled
 	loaded.mu.Unlock()
 	if cancelled {
@@ -421,19 +430,43 @@ func (c *connection) prepareClose(request rpcRequest) (func() *rpcError, *rpcErr
 	}, nil
 }
 
-func (loaded *loadedSession) stopForClose() error {
-	c := loaded.connection
-	h := c.service.harness
-	snapshot, err := h.Snapshot(loaded.ctx, loaded.id)
-	if err != nil {
-		return err
+// A run may start before SubmitACP returns its ID. A close during that
+// window must wait for the receipt, then recheck the current run. The
+// connection has already marked this attachment closing, so no new prompt
+// or second close can enter while the mutex is released.
+func (loaded *loadedSession) checkCloseActivity() error {
+	for {
+		snapshot, err := loaded.connection.service.harness.Snapshot(loaded.ctx, loaded.id)
+		if err != nil {
+			return err
+		}
+		loaded.mu.Lock()
+		pending := loaded.pending
+		if snapshot.Running && !snapshot.Maintenance && pending != nil && pending.runID == "" {
+			ready := make(chan struct{})
+			pending.runReady = ready
+			loaded.mu.Unlock()
+			select {
+			case <-ready:
+			case <-pending.done: // admission failed without a run ID
+			case <-loaded.ctx.Done():
+				return loaded.ctx.Err()
+			}
+			continue
+		}
+		otherRun := snapshot.Running && (pending == nil || pending.runID != snapshot.RunID)
+		loaded.mu.Unlock()
+		if snapshot.Maintenance || otherRun {
+			return domain.Conflict("Wait for activity from outside this attachment to finish before closing the Session.")
+		}
+		return nil
 	}
-	loaded.mu.Lock()
-	pending := loaded.pending
-	otherRun := snapshot.Running && (pending == nil || pending.runID != snapshot.RunID)
-	loaded.mu.Unlock()
-	if snapshot.Maintenance || otherRun {
-		return domain.Conflict("Wait for activity from outside this attachment to finish before closing the Session.")
+}
+
+func (loaded *loadedSession) stopForClose() error {
+	h := loaded.connection.service.harness
+	if err := loaded.checkCloseActivity(); err != nil {
+		return err
 	}
 	if active, err := h.ACPHasActiveSubagents(loaded.ctx, loaded.id); err != nil {
 		return err
@@ -441,7 +474,7 @@ func (loaded *loadedSession) stopForClose() error {
 		return domain.Conflict("Wait for this Session's subagents to finish before closing the Session.")
 	}
 	loaded.mu.Lock()
-	pending = loaded.pending
+	pending := loaded.pending
 	var runID string
 	if pending != nil {
 		pending.cancelled = true
