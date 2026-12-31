@@ -72,6 +72,7 @@ type Service struct {
 	changes                 chan string
 	sessionChanges          sessionChangeSignal
 	directoryRevision       atomic.Uint64
+	recentOwner             atomic.Pointer[ownerPosition]
 	workers                 sync.WaitGroup
 	reaperDone              chan struct{}
 	treeLocks               keylock.Locks
@@ -125,7 +126,7 @@ type runtime struct {
 	processMu                sync.Mutex
 	processObservers         map[string]*processObserver
 	usageHead                string
-	messageTool              core.ToolDefinition
+	messageTools             imTools
 	compactionPrompt         string
 	contextUsage             *ContextUsage
 	runProgress              atomic.Pointer[RunProgress]
@@ -327,7 +328,7 @@ func (r *runtime) initialize(ctx context.Context) (err error) {
 		r.subagent = &settings
 	}
 	r.compactionPrompt = r.compactionPromptFor(record)
-	r.messageTool, err = r.messageToolFor(ctx, prefix)
+	r.messageTools, err = r.messageToolsFor(ctx, prefix)
 	if err != nil {
 		return err
 	}
@@ -524,17 +525,21 @@ func (s *Service) Core(ctx context.Context, id string) (*core.Session, func(), e
 	return session, sync.OnceFunc(r.releaseRuntime), nil
 }
 func (s *Service) CreateSession(ctx context.Context, agentID, title string) (domain.Session, error) {
-	return s.createSession(ctx, agentID, title, domain.ID("session"), "web", false, false, "")
+	return s.CreateGroupedSession(ctx, agentID, title, "")
+}
+
+func (s *Service) CreateGroupedSession(ctx context.Context, agentID, title, groupID string) (domain.Session, error) {
+	return s.createSession(ctx, agentID, title, domain.ID("session"), "web", false, false, "", groupID, "")
 }
 
 func (s *Service) CreateACPSession(ctx context.Context, agentID, cwd string) (domain.Session, error) {
-	return s.createSession(ctx, agentID, "", domain.ID("session"), "acp", false, false, cwd)
+	return s.createSession(ctx, agentID, "", domain.ID("session"), "acp", false, false, cwd, "", "")
 }
 
 // createSession also serves scheduled new conversations. Their deterministic
 // occurrence ID permits reopening an already created Host record without
 // creating a second conversation or copying another Session's history.
-func (s *Service) createSession(ctx context.Context, agentID, title, id, source string, reuse, private bool, cwd string) (domain.Session, error) {
+func (s *Service) createSession(ctx context.Context, agentID, title, id, source string, reuse, private bool, cwd, groupID, scheduleID string) (domain.Session, error) {
 	release, err := s.LockAgent(ctx, agentID)
 	if err != nil {
 		return domain.Session{}, err
@@ -560,7 +565,7 @@ func (s *Service) createSession(ctx context.Context, agentID, title, id, source 
 		return domain.Session{}, err
 	}
 	record := domain.Session{Meta: domain.Meta{ID: id}, AgentID: agentID, Title: strings.TrimSpace(title), TitleSource: domain.TitleManual, Source: source,
-		ComputerID: agent.DefaultComputerID, Private: private}
+		ComputerID: agent.DefaultComputerID, Private: private, GroupID: groupID, ScheduleID: scheduleID}
 	if s.Hub == nil {
 		record.ComputerID = ""
 	}
@@ -592,6 +597,11 @@ func (s *Service) createSession(ctx context.Context, agentID, title, id, source 
 		if err := availableAgent(ctx, tx, agentID); err != nil {
 			return err
 		}
+		if groupID != "" {
+			if _, err := readSessionGroup(ctx, tx, agentID, groupID); err != nil {
+				return err
+			}
+		}
 		if reuse {
 			var existing domain.Session
 			if err := tx.Get(ctx, "sessions", id, &existing); err == nil {
@@ -603,6 +613,9 @@ func (s *Service) createSession(ctx context.Context, agentID, title, id, source 
 			} else if !domain.IsMissing(err) {
 				return err
 			}
+		}
+		if source != "schedule" {
+			s.recentOwner.Store(nil)
 		}
 		return tx.Save(ctx, "sessions", &record.Meta, &record)
 	}); err != nil {

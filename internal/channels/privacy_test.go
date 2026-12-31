@@ -128,3 +128,66 @@ func TestTelegramParentChatCannotOperateOnPrivateTopicMessages(t *testing.T) {
 		t.Fatal("private Topic operation reached Telegram")
 	}
 }
+
+func TestPrivateChatRebindingProtectsExistingDelegates(t *testing.T) {
+	for _, action := range []string{"bind", "link", "switch"} {
+		t.Run(action, func(t *testing.T) {
+			p := testkit.New(t, 0, func(context.Context, int, map[string]any) any { return testkit.Text("unused") })
+			s := New(p.Store, p.Harness)
+			ctx := p.Context
+			account := newBot(t).connection(t, s, p.Agent.ID)
+			source := createBinding(t, p, s, account, "-301", "")
+			private := true
+			if err := p.Harness.SaveSessionPresentation(ctx, source.SessionID, nil, nil, nil, &private); err != nil {
+				t.Fatal(err)
+			}
+			target := p.Session.ID
+			if action == "link" {
+				target = createBinding(t, p, s, account, "-302", "").SessionID
+			}
+			for _, row := range []domain.Session{
+				{Meta: domain.Meta{ID: "child"}, AgentID: p.Agent.ID, SubagentParentID: target},
+				{Meta: domain.Meta{ID: "grandchild"}, AgentID: p.Agent.ID, SubagentParentID: "child"},
+				{Meta: domain.Meta{ID: "archived"}, AgentID: p.Agent.ID, SubagentParentID: target, Archived: true},
+				{Meta: domain.Meta{ID: "fork"}, AgentID: p.Agent.ID, ParentSessionID: target},
+			} {
+				if err := p.Store.Save(ctx, "sessions", &row.Meta, &row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var err error
+			switch action {
+			case "bind":
+				_, err = s.Bind(ctx, source.ConversationID, target)
+			case "link":
+				_, err = s.LinkChat(ctx, target, source.ConversationID, source.SessionID)
+			case "switch":
+				_, err = s.SwitchChats(ctx, source.SessionID, target)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			other := persistence.WithSessionScope(ctx, p.Agent.ID, "fork")
+			own := persistence.WithSessionScope(ctx, p.Agent.ID, target)
+			for _, id := range []string{target, "child", "grandchild", "archived"} {
+				row := linkedSession(t, p, id)
+				if !row.Private || !domain.IsMissing(persistence.CheckSessionAccess(other, row, p.Store)) {
+					t.Fatalf("unrelated session sees %s after %s", id, action)
+				}
+				if err := persistence.CheckSessionAccess(own, row, p.Store); err != nil {
+					t.Fatalf("ancestor lost access to %s: %v", id, err)
+				}
+			}
+			if linkedSession(t, p, "fork").Private {
+				t.Fatal("ordinary fork should remain independent")
+			}
+			private = false
+			if err := p.Harness.SaveSessionPresentation(ctx, target, nil, nil, nil, &private); err != nil {
+				t.Fatal(err)
+			}
+			if linkedSession(t, p, "grandchild").Private || linkedSession(t, p, "archived").Private {
+				t.Fatal("making the root public did not restore its subtree")
+			}
+		})
+	}
+}

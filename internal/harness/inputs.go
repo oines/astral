@@ -83,8 +83,11 @@ func (s *Service) UpdatePending(ctx context.Context, id, inputID string, edit Pe
 		updated := messages.OwnerMessage(metadata, receipt.AcceptedAt, receipt.Message.Content[1:])
 		if metadata.Source == "web" {
 			// Preserve the original delivery hint even if a different client edits the queue.
-			if strings.HasSuffix(receipt.Message.Content[0].Text, "\n"+messages.WebReplyReminder) {
-				updated.Content[0].Text += "\n" + messages.WebReplyReminder
+			for _, reminder := range []string{messages.WebReplyReminder, messages.MultiWebReplyReminder} {
+				if strings.HasSuffix(receipt.Message.Content[0].Text, "\n"+reminder) {
+					updated.Content[0].Text += "\n" + reminder
+					break
+				}
 			}
 		}
 		message = &updated
@@ -296,6 +299,9 @@ func (s *Service) submit(ctx context.Context, id string, input InputRequest, acp
 	_, scoped := persistence.CurrentSessionScope(ctx)
 	receipt, err = r.acceptInput(ctx, core.Input{ID: input.ID, Digest: hash, Message: message}, core.InputKind(input.Mode), acp == nil && !scoped)
 	if err == nil {
+		if acp != nil {
+			s.recordOwnerActivity(ctx, id, nil)
+		}
 		r.maybeGenerateSessionTitle(input.Text)
 		resume = true
 	}
@@ -425,7 +431,8 @@ func (s *Service) Deliver(ctx context.Context, id string, observation core.Messa
 			if err := s.Store.Get(ctx, "sessions", id, &session); err != nil {
 				return InputReceipt{}, false, err
 			}
-			if session.BindingID != bindingID[0] {
+			chat, ok := session.ChatFor(metadata.ConversationID)
+			if !ok || chat.BindingID != bindingID[0] {
 				return InputReceipt{}, false, domain.Conflict("the inbound binding is no longer active")
 			}
 		}
@@ -457,10 +464,16 @@ func (s *Service) Deliver(ctx context.Context, id string, observation core.Messa
 	}
 	input := core.Input{ID: inputID, Digest: hash}
 	if !skipObservation {
+		if metadata.Self && len(r.messageTools.multi) > 0 {
+			frozen = messages.SelfEcho(frozen)
+		}
 		input.Contexts = []core.Message{frozen}
 	}
 	if kind == core.InputSteer {
 		input.Message = *trigger
+		if len(r.messageTools.multi) > 0 {
+			input.Message = messages.AddressTrigger(input.Message, metadata.ConversationID)
+		}
 	}
 	if err := r.watchIMReply(ctx, inputID, metadata, trigger); err != nil {
 		return InputReceipt{}, err
@@ -489,7 +502,7 @@ func (s *Service) Deliver(ctx context.Context, id string, observation core.Messa
 			if err = s.Store.Get(ctx, "sessions", id, &current); err != nil {
 				return receipt, err
 			}
-			if current.BindingID != bindingID[0] {
+			if !current.HasChatBinding(bindingID[0]) {
 				return receipt, domain.Conflict("the inbound binding is no longer active")
 			}
 		}
@@ -572,7 +585,7 @@ func (s *Service) WakeObservations(ctx context.Context, id string, inputs []IMWa
 	if err := persistence.CheckSessionRunnable(ctx, record, s.Store); err != nil {
 		return nil, err
 	}
-	if record.BindingID != bindingID {
+	if !record.HasChatBinding(bindingID) {
 		return nil, domain.Conflict("the inbound binding is no longer active")
 	}
 	inspector := r.imInspector
@@ -582,6 +595,16 @@ func (s *Service) WakeObservations(ctx context.Context, id string, inputs []IMWa
 		if inspector == nil || inspector.session != r.core.Load() {
 			inspector = NewIMInspector(r.core.Load(), s.CoreStore)
 			r.imInspector = inspector
+		}
+		if len(record.ChatBindings) > 0 {
+			var metadata messages.Metadata
+			if err := json.Unmarshal(input.Message.Metadata, &metadata); err != nil {
+				return nil, err
+			}
+			if chat, ok := record.ChatFor(metadata.ConversationID); !ok || chat.BindingID != bindingID {
+				return nil, domain.Conflict("the trigger belongs to a different binding")
+			}
+			input.Message = messages.AddressTrigger(input.Message, metadata.ConversationID)
 		}
 		status, err := r.wakeObservation(ctx, input.InputID, input.Message, inspector)
 		if err != nil {
@@ -665,16 +688,26 @@ func (r *runtime) enqueueInputLocked(ctx context.Context, input core.Input, kind
 	}
 	// Use the binding at acceptance, after any unlocked attachment preparation.
 	if fromWeb && record.BindingID != "" {
-		input.Message.Content[0].Text += "\n" + messages.WebReplyReminder
+		reminder := messages.WebReplyReminder
+		if len(record.ChatBindings) > 0 {
+			reminder = messages.MultiWebReplyReminder
+		}
+		input.Message.Content[0].Text += "\n" + reminder
 	}
 	session, err := r.readableCore()
 	if err != nil {
 		return core.InputReceipt{}, err
 	}
+	var receipt core.InputReceipt
 	if kind == core.InputSteer {
-		return session.Steer(ctx, input)
+		receipt, err = session.Steer(ctx, input)
+	} else {
+		receipt, err = session.FollowUp(ctx, input)
 	}
-	return session.FollowUp(ctx, input)
+	if err == nil && fromWeb {
+		r.service.recordOwnerActivity(ctx, r.id, &record)
+	}
+	return receipt, err
 }
 
 func (r *runtime) activateLocked(ctx context.Context, accepted bool) (*core.Run, error) {

@@ -41,7 +41,12 @@ func (r *runtime) hostTools() []core.Tool {
 		tools = append(tools, workTool{runtime: r})
 	}
 	if r.service.options.Services.Channels {
-		tools = append(tools, sendMessageTool{runtime: r})
+		if len(r.messageTools.multi) == 0 {
+			tools = append(tools, sendMessageTool{runtime: r})
+		}
+		for i := range r.messageTools.multi {
+			tools = append(tools, sendMessageTool{runtime: r, channel: &r.messageTools.multi[i]})
+		}
 	}
 	if r.tools != nil {
 		tools = append(tools, core.ToolFunc{Spec: core.ToolDefinition{Name: "switch_computer", Version: "astral-1", Description: "Switch Computers or change the session working directory. Call alone. Existing processes and file references stay on their original Computer.", Exclusive: true,
@@ -225,7 +230,7 @@ func (r *runtime) snapshotAfterInterruptedTools(ctx context.Context) (core.Sessi
 			result.Content = append(core.Text("The tool response was interrupted; its effects are unconfirmed."), result.Content...)
 			result.Outcome, result.IsError = core.OutcomeFailed, true
 		}
-		if r.service.options.Services.Channels && record.Invocation.Call.Name == "send_message" {
+		if r.service.options.Services.Channels && domain.IsMessageTool(record.Invocation.Call.Name) {
 			result.Content = core.Text(`{"sent":null,"error":"message send attempt was interrupted"}`)
 		}
 		if err := session.ResolveTool(ctx, record.Invocation.ExecutionID, core.ToolExecution{Result: &result}); err != nil {

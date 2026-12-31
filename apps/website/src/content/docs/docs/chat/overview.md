@@ -5,7 +5,7 @@ description: "Connect Telegram, QQ, WeChat, or Feishu to a Bot and configure gro
 
 Connecting a chat platform lets you send tasks from your phone or desktop messenger, have Astral run them on your authorized computers, and send results or attachments back to the same chat.
 
-**Each connected chat gets its own Astral Session**, and you can open it in the web UI anytime to watch tool execution. The Astral host must stay running while chats are active—see [Run a Server](/docs/hosting/server/) for 24/7 operation.
+Each chat starts with a separate Astral session by default. You can link several chats on the same Bot to one session and join the conversation from Astral Web. The Astral host must stay running while chats are active—see [Run a Server](/docs/hosting/server/) for 24/7 operation.
 
 ## Supported platforms
 
@@ -26,14 +26,20 @@ Read [Isolate public group chats](/docs/start/safe-use/#isolate-public-group-cha
 2. **Add chats:** New accounts default to **Only specified chats** (empty list). Let Astral discover a chat or look it up by Chat ID, add it under **Connected chats**, and bind it to a new or existing session. Switch to **All chats the bot can reach** only if you want automatic response to every new DM or first group mention/reply.
 3. **Send a new message to test:** After adding a chat, send a fresh message in the chat app (in groups, use a real `@` mention or reply to the Bot; earlier discovery messages do not auto-run).
 
-Two things worth knowing:
+## Share a session across chats
 
-- **Internal work stays in the web UI:** Tool output and thinking text are not forwarded to chat—only explicit send calls (`send_message`) post back to the chat. If you want a document or summary delivered there, say so.
-- **Model outage recovery:** If a model runs out of quota or credentials fail, Astral pauses execution while continuing to archive incoming messages. Once you fix or switch the model, waiting messages resume automatically.
+To let the Bot draw on a QQ discussion when answering questions on Telegram, open **··· → Add chat** on the QQ session and select the group under your Telegram account. To start from a regular session, choose **··· → Link chat**.
+
+A chat can belong to one session at a time. New messages go to the session you choose. Earlier messages stay in the original session. The Bot can use the destination session’s existing context, so check for private information before linking.
+
+Astral doesn’t forward messages between groups automatically. Web replies and tool activity stay in Astral. To share something, tell the Bot what to send and which group should receive it.
+
+- To move just one chat, choose **Manage chats**, select the chat, then choose **Start a separate session**. It stays connected and starts with an empty session. Choose **Move to an existing session** to continue an existing conversation.
+- To switch all linked chats together, open the sidebar session menu and choose **Switch session → Start a new session** or **Choose another session**. Switching stops active work in the source and destination sessions. Use **View all history** to read earlier sessions without changing where new messages go.
 
 ## Group chat settings
 
-Telegram, QQ, and Feishu support groups. Each group—and each Telegram forum topic—has its own session; Feishu threads share their parent chat session.
+Telegram, QQ, and Feishu support groups. Groups and Telegram forum topics keep their own reply settings even when they share a session. Feishu threads follow their parent chat.
 
 Under the account's **Connected chats**, each group has two controls:
 
@@ -48,4 +54,9 @@ The Bot only sees messages the platform delivers; earlier chat history before se
 
 - **Remove a single chat:** Switch back to **Only specified chats** (existing entries and settings stay intact) and remove that chat.
 - **Pause an account:** Toggle **Enable account** off to stop receiving new messages while preserving history (stop running computer tasks in the session).
-- **Start a fresh context:** Use **Switch session**; both the old and target sessions stop active runs and keep their histories.
+
+## If the Bot loses track of an earlier conversation
+
+Sometimes ordinary group messages build up until even the text needed to summarize the history exceeds the model’s context window. When the session is idle, Astral can automatically start a fresh session for all linked chats. Find earlier conversations under **Switch session → View all history**.
+
+If the model runs out of quota or its credentials expire, Astral pauses processing and keeps archiving incoming messages. Fix the credentials or choose an available model, then continue the task from the session.

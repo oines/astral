@@ -105,10 +105,11 @@ ORDER BY id`,
 	subtreeIDs: `
 WITH RECURSIVE bot_children(id, parent) AS MATERIALIZED (
   SELECT id, json_extract(data, '$.subagent_parent_id') FROM documents
-  WHERE kind = 'sessions' AND json_extract(data, '$.agent_id') = ?
-	AND json_extract(data, '$.deletion') IS NULL AND COALESCE(json_extract(data, '$.archived'), 0) = 0
+  WHERE kind = 'sessions' AND json_extract(data, '$.agent_id') = ?1
+    AND json_extract(data, '$.subagent_parent_id') IS NOT NULL AND json_extract(data, '$.deletion') IS NULL
+    AND (?3 OR COALESCE(json_extract(data, '$.archived'), 0) = 0)
 ), subtree(id, depth) AS (
-  SELECT ?, 0
+  SELECT ?2, 0
   UNION ALL
   SELECT child.id, parent.depth + 1 FROM subtree parent JOIN bot_children child ON child.parent = parent.id
 )

@@ -19,6 +19,8 @@ import { randomID } from '../lib/browser'
 import { sessionWithMetadata } from '../lib/session-presentation'
 import { workChat, type WorkScope } from '../lib/work-refs'
 import { quoteTarget } from '../lib/file-quote'
+import { useChatLinks } from '../stores/chat-links'
+import SessionChatPanel from '../components/SessionChatPanel.vue'
 import Sidebar from '../components/Sidebar.vue'
 import Composer from '../components/Composer.vue'
 import Transcript from '../components/Transcript.vue'
@@ -36,6 +38,8 @@ const { features, settings } = useAstralHost()
 const showSchedules = computed(() => (features.schedules || features.wakeEndpoints) && route.path === nav.schedules)
 const router = useRouter()
 const app = useAppStore()
+const chatLinks = useChatLinks()
+const selectedGroup = computed(() => app.sessionGroups?.find(g => g.id === app.newSessionGroupID && g.agent_id === app.activeAgentID))
 const surface = useSurfaceStore()
 const { t } = useI18n()
 const props = defineProps<{ sessionId?: string }>()
@@ -132,7 +136,7 @@ function sidebarOpened(element: Element) {
 }
 const initialView = computed<SessionView>(() => {
   const selection = initialModel.value || { id: '' }
-  return { ...newMeta(), agent_id: app.activeAgentID, title: t('newSession'), archived: false, pinned: false, source: 'web', selection, head_id: '', rollout_id: '', event_sequence: 0, status: 'idle', can_continue: false, model_available: readyToStart.value, model_fallback_active: false, approvals: [], pending: [], unresolved: [], profile_id: selection.id, reasoning: selection.reasoning, computer_id: activeAgent.value?.default_computer_id || '' }
+  return { ...newMeta(), group_id: selectedGroup.value?.id, agent_id: app.activeAgentID, title: t('newSession'), archived: false, pinned: false, source: 'web', selection, head_id: '', rollout_id: '', event_sequence: 0, status: 'idle', can_continue: false, model_available: readyToStart.value, model_fallback_active: false, approvals: [], pending: [], unresolved: [], profile_id: selection.id, reasoning: selection.reasoning, computer_id: activeAgent.value?.default_computer_id || '' }
 })
 async function started(sessionID: string) {
   surface.startSession(sessionID)
@@ -176,13 +180,16 @@ watch(archived, value => { if (value) compact.value = false })
 watch(showSchedules, visible => { if (visible) surface.close() })
 function shortcut(e: KeyboardEvent) {
   if (nav.inSettings(route.path) || e.defaultPrevented) return
+  // A portalled editor or menu owns Escape, even while its leave animation runs.
+  if (e.key === 'Escape' && (e.target as Element | null)?.closest?.('[role="dialog"], [role="menu"], [role="listbox"]')) return
   if (e.key === 'Escape' && reading.value && !surface.current) { e.preventDefault(); returnToChat(); return }
   if (e.key === 'Escape' && app.sidebar && window.innerWidth < 760) { e.preventDefault(); app.sidebar = false }
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); void router.push(nav.home) }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); app.newSessionGroupID = ''; void router.push(nav.home) }
 }
 window.addEventListener('keydown', shortcut)
 onBeforeUnmount(() => { window.removeEventListener('keydown', shortcut); surface.setSession('') })
 watch(id, value => {
+  if (value) app.newSessionGroupID = ''
   surface.setSession(value)
   compact.value = false
   instructions.value = ''
@@ -194,6 +201,10 @@ watch(id, value => {
     class="chat-layout"
     :class="{ 'sidebar-hidden': !app.sidebar, 'work-graph-full': surface.graphFull }"
   >
+    <SessionChatPanel
+      v-if="features.channels && chatLinks.action"
+      :action="chatLinks.action"
+    />
     <Button
       ref="sidebarToggle"
       class="sidebar-toggle"
@@ -281,9 +292,9 @@ watch(id, value => {
           <div class="welcome">
             <AstralLogo class="welcome-logo" />
             <template v-if="readyToStart">
-              <h1>{{ t('welcome') }}</h1>
+              <h1>{{ selectedGroup?.name || t('welcome') }}</h1>
               <Composer
-                :key="app.activeAgentID"
+                :key="app.activeAgentID + (selectedGroup?.id || '')"
                 ref="composer"
                 :view="initialView"
                 :live="true"

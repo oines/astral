@@ -5,7 +5,7 @@ import { useAppStore } from './app'
 import { useSurfaceStore } from './surface'
 import type { SessionView, Snapshot } from '../lib/types'
 import { useSession } from '../composables/useSession'
-import { indexSessionAutomations, sidebarGroups, visibleSidebarSessions } from '../lib/sidebar-groups'
+import { sidebarGroups, visibleSidebarSessions } from '../lib/sidebar-groups'
 
 type Query = { data: Ref<unknown>; refetch: () => Promise<void> }
 const mocks = vi.hoisted(() => ({ queries: {} as Record<string, Query>, writes: vi.fn(), auth: undefined as unknown as { authenticated: boolean; status: { desktop: boolean; username: string }; refresh: () => void } }))
@@ -133,7 +133,7 @@ describe('sidebar ownership across the real session stream', () => {
   })
   function sidebarIDs(search = '', _selected = 'child') {
     const visible = visibleSidebarSessions(app!.sessions).filter(row => row.title.includes(search))
-    return sidebarGroups(visible, indexSessionAutomations(app!.schedules, app!.wakeEndpoints), row => app!.statuses[row.id]?.status === 'running').flatMap(group => group.items.map(row => row.id))
+    return sidebarGroups(visible).flatMap(group => group.items.map(row => row.id))
   }
 
   it('merges a refreshed directory summary without replacing complete active execution details', async () => {

@@ -268,6 +268,12 @@ func (s *Service) summary(ctx context.Context, record domain.Session, modelAvail
 	if !working && view.Error == "" && record.BindingID != "" {
 		if pauses != nil {
 			view.Error = pauses[[2]string{id, record.BindingID}]
+			for _, chat := range record.ChatBindings {
+				if view.Error != "" {
+					break
+				}
+				view.Error = pauses[[2]string{id, chat.BindingID}]
+			}
 		} else if view.Error, err = s.imDeliveryError(ctx, id); err != nil {
 			return view, err
 		}

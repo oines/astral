@@ -64,6 +64,9 @@ func projectTimelineEntry(entry core.Entry, isAnchor bool) (core.Entry, string) 
 			}
 			if directIM {
 				visibleMetadata["im_trigger"] = json.RawMessage("true")
+				if id, ok := metadata["conversation_id"]; ok {
+					visibleMetadata["conversation_id"] = id
+				}
 				visibleMetadata["display_text"] = imTimelineDisplayText(metadata, message.Content)
 			}
 			message.Metadata = nil
@@ -127,8 +130,7 @@ func imTimelineDisplayText(metadata map[string]json.RawMessage, content []core.C
 // Send destinations freeze their target chat; file tools freeze their execution
 // Computer and CWD so clicking a path opens the right file in the workspace.
 func timelineToolTarget(inv core.Invocation) json.RawMessage {
-	switch inv.Call.Name {
-	case "send_message":
+	if domain.IsMessageTool(inv.Call.Name) {
 		var target struct {
 			BindingID      string `json:"binding_id,omitempty"`
 			ConversationID string `json:"conversation_id"`
@@ -138,6 +140,8 @@ func timelineToolTarget(inv core.Invocation) json.RawMessage {
 		}
 		visible, _ := json.Marshal(target)
 		return visible
+	}
+	switch inv.Call.Name {
 	case "read", "read_file", "write", "write_file", "edit", "edit_file", "apply_patch":
 		var target struct {
 			ComputerID string `json:"computer_id"`

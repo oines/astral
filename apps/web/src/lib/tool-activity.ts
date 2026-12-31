@@ -1,3 +1,4 @@
+import { displayToolName } from './tool-presentation'
 import type { toolActivityEn } from '../i18n/activity'
 import { object } from './api'
 import type { Entry, SessionEvent } from './types'
@@ -23,7 +24,7 @@ export function runningCall(entry: Entry): Call {
 
 export function toolActivity(calls: Call[], preparing: boolean, t: Translate, targets: Targets) {
   const first = calls[0]!
-  const name = first.name
+  const name = displayToolName(first.name)
   const count = calls.length
   const same = calls.every(call => call.name === name)
   // Keep a stable transition key while names and counts fill in.

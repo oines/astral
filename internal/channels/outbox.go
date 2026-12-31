@@ -172,7 +172,7 @@ func (s *Service) Enqueue(ctx context.Context, agentID, sessionID string, reques
 	if err != nil {
 		return nil, err
 	}
-	if request.BindingID != "" && request.BindingID != binding.ID {
+	if request.BindingID != "" && (request.BindingID != binding.ID || binding.SessionID != sessionID || !session.HasChatBinding(request.BindingID)) {
 		return nil, domain.Conflict("the original outbound binding is no longer active")
 	}
 	adapter, err := s.adapter(ctx, connection)

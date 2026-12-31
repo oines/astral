@@ -30,6 +30,7 @@ function focusFirstField(event: Event) {
         @open-auto-focus="focusFirstField"
       >
         <div class="row between">
+          <slot name="leading" />
           <DialogTitle class="modal-title">
             {{ title }}
           </DialogTitle>

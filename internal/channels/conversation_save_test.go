@@ -27,7 +27,11 @@ func TestSaveConversationPublishesMetadataOnlyAfterSuccess(t *testing.T) {
 		domain.Meta
 		Title bool `json:"title"`
 	}{Meta: domain.Meta{ID: "fixture-invalid-session"}}
+	binding := domain.ConversationBinding{Meta: domain.Meta{ID: "binding"}, AgentID: agent.ID, ConversationID: prior.ID, SessionID: invalid.ID, Enabled: true}
 	if err := store.Update(ctx, func(tx *persistence.Tx) error {
+		if err := tx.Save(ctx, "bindings", &binding.Meta, &binding); err != nil {
+			return err
+		}
 		if err := tx.Save(ctx, "agents", &agent.Meta, &agent); err != nil {
 			return err
 		}
@@ -52,6 +56,9 @@ func TestSaveConversationPublishesMetadataOnlyAfterSuccess(t *testing.T) {
 		t.Fatalf("failed save changed the durable conversation: %+v, %v", durable, err)
 	}
 	if err := store.Update(ctx, func(tx *persistence.Tx) error {
+		if err := tx.Purge(ctx, "bindings", binding.ID, binding.Revision); err != nil {
+			return err
+		}
 		return tx.Purge(ctx, "sessions", invalid.ID, invalid.Revision)
 	}); err != nil {
 		t.Fatal(err)

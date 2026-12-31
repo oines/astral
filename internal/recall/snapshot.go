@@ -64,6 +64,21 @@ type scope struct {
 	title          string
 }
 
+// ConversationID restricts the catalog to sessions currently bound to the
+// chat. It is a Session filter, not an assertion about each message's origin.
+func (filter scope) matches(record domain.Session) bool {
+	if filter.conversationID != "" {
+		if _, ok := record.ChatFor(filter.conversationID); !ok {
+			return false
+		}
+	}
+	return (filter.source == "" || record.Source == filter.source) &&
+		(filter.computerID == "" || record.ComputerID == filter.computerID) &&
+		matchesCWD(record.CWD, filter.cwd) &&
+		(filter.archived == nil || record.Archived == *filter.archived) &&
+		(filter.title == "" || strings.Contains(fold(record.Title), fold(filter.title)))
+}
+
 func normalizeDirFilter(path string) string {
 	path = strings.TrimSpace(filepath.ToSlash(path))
 	if path == "" || path == "/" {
@@ -103,12 +118,7 @@ func (s *Service) snapshot(ctx context.Context, db *sql.DB, agentID, kind string
 	sessions := make([]captured, 0, len(records))
 	ids := make([]string, 0, len(records))
 	for _, record := range records {
-		if filter.source != "" && record.Source != filter.source ||
-			filter.computerID != "" && record.ComputerID != filter.computerID ||
-			!matchesCWD(record.CWD, filter.cwd) ||
-			filter.conversationID != "" && record.ConversationID != filter.conversationID ||
-			filter.archived != nil && record.Archived != *filter.archived ||
-			filter.title != "" && !strings.Contains(fold(record.Title), fold(filter.title)) {
+		if !filter.matches(record) {
 			continue
 		}
 		state, readErr := s.core.LoadState(ctx, record.ID)
@@ -121,7 +131,7 @@ func (s *Service) snapshot(ctx context.Context, db *sql.DB, agentID, kind string
 		if err != nil {
 			return "", err
 		}
-		sessions = append(sessions, captured{summary(record, state.Branch.HeadID, activity), state.RolloutID, cacheActivity, activity})
+		sessions = append(sessions, captured{summary(record, state.Branch.HeadID, activity, filter.conversationID), state.RolloutID, cacheActivity, activity})
 		ids = append(ids, record.ID)
 	}
 	// The Host records erasure intent before entering Recall. Serialize
@@ -237,12 +247,7 @@ func (s *Service) prepareSearchScope(ctx context.Context, db *sql.DB, agentID st
 	seenTasks := map[taskKey]bool{}
 	var uncached []indexTask
 	for _, record := range records {
-		if filter.source != "" && record.Source != filter.source ||
-			filter.computerID != "" && record.ComputerID != filter.computerID ||
-			!matchesCWD(record.CWD, filter.cwd) ||
-			filter.conversationID != "" && record.ConversationID != filter.conversationID ||
-			filter.archived != nil && record.Archived != *filter.archived ||
-			filter.title != "" && !strings.Contains(fold(record.Title), fold(filter.title)) {
+		if !filter.matches(record) {
 			continue
 		}
 		state, readErr := s.core.LoadState(ctx, record.ID)
@@ -437,7 +442,7 @@ func (s *Service) persistSearchSnapshot(ctx context.Context, db *sql.DB, agentID
 				return "", domain.Conflict("history changed while preparing this search; start a new search")
 			}
 		}
-		view := summary(item.record, item.head, 0)
+		view := summary(item.record, item.head, 0, request.ConversationID)
 		data, marshalErr := json.Marshal(view)
 		if marshalErr != nil {
 			return "", marshalErr

@@ -35,6 +35,7 @@ type Service struct {
 	sending        map[string]string // conversation bucket to ConnectionID
 	statuses       map[string]Status
 	tokens         channelTokenCache
+	avatars        chatAvatarCache
 	weixinLogins   map[string]*weixinLogin
 	probeQuiet     time.Duration
 	probeMaxWait   time.Duration
@@ -333,21 +334,17 @@ func (s *Service) saveConversation(ctx context.Context, c *domain.Conversation) 
 		if err := tx.Save(ctx, "conversations", &candidate.Meta, &candidate); err != nil {
 			return err
 		}
-		records, err := tx.List(ctx, "sessions")
-		if err != nil {
+		binding, err := tx.ActiveConversationBinding(ctx, candidate.ID)
+		if err != nil || binding.ID == "" {
 			return err
 		}
-		sessions, err := decodeRecords[domain.Session](records)
-		if err != nil {
+		var session domain.Session
+		if err = tx.Get(ctx, "sessions", binding.SessionID, &session); err != nil {
 			return err
 		}
-		for _, session := range sessions {
-			if session.ConversationID == candidate.ID && session.BindingID != "" {
-				session.Title = candidate.Title
-				if err = tx.Save(ctx, "sessions", &session.Meta, &session); err != nil {
-					return err
-				}
-			}
+		if session.BindingID == binding.ID && session.TitleSource == "conversation" && session.Title != candidate.Title {
+			session.Title = candidate.Title
+			return tx.Save(ctx, "sessions", &session.Meta, &session)
 		}
 		return nil
 	})
@@ -517,15 +514,17 @@ func (s *Service) reconcile() error {
 		}()
 	}
 	s.mu.Unlock()
-	bindings, err := list[domain.ConversationBinding](s.ctx, s.Store, "bindings")
+	bindings, err := s.Store.ActiveConversationBindings(s.ctx)
 	if err != nil {
 		return err
 	}
+	active := make(map[string]bool, len(bindings))
 	s.mu.Lock()
 	for _, binding := range bindings {
-		if !binding.Enabled || s.deletingAgents[binding.AgentID] {
+		if s.deletingAgents[binding.AgentID] {
 			continue
 		}
+		active[binding.ID] = true
 		if _, exists := s.inboxes[binding.ID]; exists {
 			continue
 		}
@@ -537,7 +536,7 @@ func (s *Service) reconcile() error {
 		go func() { defer s.workers.Done(); defer group.workers.Done(); s.inbox(ctx, binding) }()
 	}
 	for id, cancel := range s.inboxes {
-		if slices.IndexFunc(bindings, func(b domain.ConversationBinding) bool { return b.ID == id && b.Enabled }) < 0 {
+		if !active[id] {
 			cancel()
 			delete(s.inboxes, id)
 		}
@@ -563,7 +562,7 @@ func (s *Service) receiveObservation(ctx context.Context, account domain.Connect
 	var binding domain.ConversationBinding
 	var err error
 	if direct && account.AccessMode == "all" {
-		binding, err = s.changeBinding(ctx, event.ConversationID, "", &event, nil)
+		binding, err = s.setBinding(ctx, event.ConversationID, "", bindingChange{first: &event})
 	} else {
 		if _, err := s.archiveEvent(ctx, event); err != nil || !direct {
 			return err

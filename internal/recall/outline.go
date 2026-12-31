@@ -699,6 +699,9 @@ func buildOutlineItems(blocks []outlineBlock, baseRef reference, view string, ex
 
 	for _, b := range blocks {
 		isAnchor := anchorEntryID != "" && b.EntryID == anchorEntryID && b.Part == anchorPart
+		// Only pre-metadata send_message records need text/time echo inference.
+		// Multi-chat calls have explicit Self metadata. Matching by text could
+		// incorrectly suppress another participant's message in a second chat.
 		if b.ToolName == "send_message" && b.Kind == "tool_call" {
 			if t := strings.TrimSpace(b.Body); t != "" {
 				sent = append(sent, sentMessage{time: b.Time, chars: b.Chars, text: t})
@@ -720,7 +723,7 @@ func buildOutlineItems(blocks []outlineBlock, baseRef reference, view string, ex
 			outlineKind = b.Kind
 		}
 		preview := compactSnippet(b.Body, outlinePreviewRunes)
-		if b.Kind == "tool_call" && b.ToolName != "send_message" {
+		if b.Kind == "tool_call" && !domain.IsMessageTool(b.ToolName) {
 			preview = summarizeToolCall(b.ToolName, b.Body)
 		} else if b.Kind == "tool_result" {
 			preview = compactSnippet(b.Body, outlineToolRunes)

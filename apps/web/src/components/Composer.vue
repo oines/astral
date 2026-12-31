@@ -37,7 +37,8 @@ const app = useAppStore()
 const images = useImagePreviewStore()
 const surface = useSurfaceStore()
 const { t, locale } = useI18n()
-const draftKey = props.view.id || `new:${props.view.agent_id}`
+const homeKey = () => `new:${props.view.agent_id}${props.view.group_id ? ':' + props.view.group_id : ''}`
+const draftKey = props.view.id || homeKey()
 if (!app.drafts[draftKey]) app.drafts[draftKey] = { text: '', files: [] }
 const draft = app.drafts[draftKey]!
 const workEnabled = computed(() => app.workGraphEnabled && props.view.agent_id === app.activeAgentID)
@@ -203,7 +204,7 @@ async function ensureSession() {
   const desired = { ...view.value }
   const explicitModel = homeSelection.value.profile_id ? clone({ profile_id: homeSelection.value.profile_id, reasoning: homeSelection.value.reasoning }) : undefined
   if (!draft.session) {
-    const created = await request(createSession({ ...sdk, body: { agent_id: desired.agent_id, title: '' } }))
+    const created = await request(createSession({ ...sdk, body: { agent_id: desired.agent_id, title: '', ...(desired.group_id && { group_id: desired.group_id }) } }))
     draft.session = created
   }
   const session = draft.session
@@ -304,7 +305,7 @@ async function uploadFiles(selected: globalThis.File[], target = attachmentTarge
   const desktop = globalThis.window?.astralDesktop
   function checkTarget() {
     const current = attachmentTarget()
-    if (view.value.archived || draftKey !== (props.view.id || `new:${props.view.agent_id}`) || current.id !== computerID || current.local !== target.local ||
+    if (view.value.archived || draftKey !== (props.view.id || homeKey()) || current.id !== computerID || current.local !== target.local ||
       (desktop && !computer.value) || (target.local && target.bootID !== current.bootID)) throw new Error(t('attachmentComputerChanged'))
   }
   uploading.value = true

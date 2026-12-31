@@ -3,20 +3,24 @@ import { useAstralHost } from '../host'
 import { useAstralConnection } from '../connection'
 import { useAstralNavigation } from '../navigation'
 import { computed, ref } from 'vue'
+import { useMenuDialog } from '../composables/useMenuDialog'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
-import { Button, Menu, MenuItem, MenuSeparator } from '@astral/ui'
-import { Clock3, Download, Ellipsis, FolderOpen, GitBranch, Lock, Pencil, Pin, Zap } from '@astral/icons'
+import { Button, Menu, MenuItem, MenuSeparator, MenuPortal, MenuSub, MenuSubContent, MenuSubTrigger } from '@astral/ui'
+import { ChevronRight, Clock3, Download, FolderInput, FolderPlus, ListEnd, Ellipsis, FolderOpen, GitBranch, Lock, Pencil, Pin, Zap } from '@astral/icons'
+import SessionChatMenu from './SessionChatMenu.vue'
 import type { Session } from '../lib/types'
-import { previewSessionAutomations, type SessionAutomations } from '../lib/sidebar-groups'
+import { previewSessionAutomations, type SessionAutomations, type SessionGroup, type SessionPatch } from '../lib/sidebar-groups'
 import { automationLocation } from '../lib/automation-links'
 const { features } = useAstralHost()
 const connectionConfig = useAstralConnection()
 const nav = useAstralNavigation()
 
-const props = defineProps<{ session: Session; busy: boolean; running?: boolean; automations?: SessionAutomations }>()
-const emit = defineEmits<{ rename: []; navigate: []; presentation: [patch: { pinned?: boolean; archived?: boolean; private?: boolean }] }>()
+const open = defineModel<boolean>('open', { default: false })
+const props = defineProps<{ groups?: SessionGroup[]; section?: string; session: Session; busy: boolean; running?: boolean; automations?: SessionAutomations }>()
+const emit = defineEmits<{ rename: []; navigate: []; createGroup: []; move: [group?: SessionGroup]; presentation: [patch: SessionPatch] }>()
 const { t } = useI18n()
+const dialog = useMenuDialog()
 const automated = computed(() => props.automations ? previewSessionAutomations(props.automations) : [])
 const remaining = computed(() => props.automations ? props.automations.timed.length + props.automations.events.length - automated.value.length : 0)
 const navigating = ref(false)
@@ -26,6 +30,7 @@ function navigateResource(event: MouseEvent) {
   emit('navigate')
 }
 function closeAutoFocus(event: Event) {
+  dialog.closed(event)
   if (!navigating.value) return
   event.preventDefault()
   navigating.value = false
@@ -33,6 +38,7 @@ function closeAutoFocus(event: Event) {
 </script>
 <template>
   <Menu
+    v-model:open="open"
     class="session-menu"
     side="bottom"
     align="start"
@@ -90,10 +96,9 @@ function closeAutoFocus(event: Event) {
       class="separator session-automation-separator"
     />
     <MenuItem
-      v-if="!session.binding_id"
       class="menu-item"
       :disabled="busy"
-      @select="emit('rename')"
+      @select="dialog.defer(() => emit('rename'))"
     >
       <Pencil />{{ t('rename') }}
     </MenuItem>
@@ -110,6 +115,61 @@ function closeAutoFocus(event: Event) {
       @select="emit('presentation', { pinned: !session.pinned })"
     >
       <Pin />{{ t(session.pinned ? 'unpin' : 'pin') }}
+    </MenuItem>
+    <MenuSub>
+      <MenuSubTrigger
+        class="menu-item sidebar-sub-trigger"
+        :disabled="busy"
+      >
+        <FolderInput /><span>{{ t('sidebarMove') }}</span><ChevronRight />
+      </MenuSubTrigger>
+      <MenuPortal>
+        <MenuSubContent
+          class="popover session-menu sidebar-submenu"
+          :collision-padding="8"
+          :side-offset="4"
+        >
+          <MenuItem
+            v-for="group in groups"
+            :key="group.id"
+            class="menu-item"
+            :disabled="session.group_id === group.id"
+            :title="group.name"
+            @select="dialog.defer(() => emit('move', group))"
+          >
+            <FolderOpen /><span>{{ group.name }}</span>
+          </MenuItem>
+          <MenuItem
+            v-if="session.group_id"
+            class="menu-item"
+            @select="dialog.defer(() => emit('move'))"
+          >
+            <ListEnd />{{ t('sidebarNoGroup') }}
+          </MenuItem>
+          <MenuSeparator
+            v-if="groups?.length"
+            class="separator session-automation-separator"
+          />
+          <MenuItem
+            class="menu-item"
+            @select="dialog.defer(() => emit('createGroup'))"
+          >
+            <FolderPlus />{{ t('sidebarNewGroup') }}
+          </MenuItem>
+        </MenuSubContent>
+      </MenuPortal>
+    </MenuSub>
+    <SessionChatMenu
+      v-if="features.channels"
+      :session="session"
+    />
+    <MenuItem
+      v-if="section === 'sidebarHistory'"
+      class="menu-item"
+      :disabled="busy"
+      @select="emit('presentation', { group_id: '' })"
+    >
+      <ListEnd />{{ t('sidebarRestore') }}
     </MenuItem>
     <MenuItem
       v-if="features.diagnostics"

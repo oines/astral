@@ -103,7 +103,8 @@ var postgresQueries = queries{
 	subtreeIDs: `WITH RECURSIVE bot_children(id, parent) AS MATERIALIZED (
 			SELECT id, astral_host.fields(data)->>'subagent_parent_id' FROM astral_host.documents
 			WHERE namespace_key=astral_host.scope() AND kind='sessions' AND astral_host.fields(data)->>'agent_id'=$1 AND astral_host.fields(data)->>'deletion' IS NULL
-			AND (astral_host.fields(data)->>'archived') IS DISTINCT FROM 'true'
+			AND astral_host.fields(data)->>'subagent_parent_id' IS NOT NULL
+			AND ($3::boolean OR (astral_host.fields(data)->>'archived') IS DISTINCT FROM 'true')
 		), subtree(id, depth) AS (
 			SELECT $2::text COLLATE "C", 0
 			UNION ALL

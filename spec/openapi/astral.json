@@ -2319,6 +2319,25 @@
         ],
         "type": "object"
       },
+      "astral_internal_domain_ChatRef": {
+        "properties": {
+          "binding_id": {
+            "type": "string"
+          },
+          "conversation_id": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "binding_id",
+          "conversation_id",
+          "platform"
+        ],
+        "type": "object"
+      },
       "astral_internal_domain_ComputerMaintenance": {
         "properties": {
           "can_update": {
@@ -3833,6 +3852,15 @@
           "channel_platform": {
             "type": "string"
           },
+          "chat_bindings": {
+            "items": {
+              "$ref": "#/components/schemas/astral_internal_domain_ChatRef"
+            },
+            "type": "array"
+          },
+          "chat_thread_id": {
+            "type": "string"
+          },
           "computer_id": {
             "type": "string"
           },
@@ -3852,7 +3880,19 @@
           "fork_entry_id": {
             "type": "string"
           },
+          "group_id": {
+            "type": "string"
+          },
+          "has_shared_chat_history": {
+            "type": "boolean"
+          },
+          "history_only": {
+            "type": "boolean"
+          },
           "id": {
+            "type": "string"
+          },
+          "owner_activity_at": {
             "type": "string"
           },
           "parent_session_id": {
@@ -3866,6 +3906,9 @@
           },
           "revision": {
             "type": "integer"
+          },
+          "schedule_id": {
+            "type": "string"
           },
           "source": {
             "type": "string"
@@ -3908,6 +3951,42 @@
         },
         "required": [
           "rollout_id"
+        ],
+        "type": "object"
+      },
+      "astral_internal_domain_SessionGroup": {
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "instructions": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "created_at",
+          "updated_at",
+          "agent_id",
+          "name"
         ],
         "type": "object"
       },
@@ -4985,6 +5064,30 @@
         ],
         "type": "object"
       },
+      "astral_internal_harness_GroupInput": {
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "instructions": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent_id",
+          "name"
+        ],
+        "type": "object"
+      },
       "astral_internal_harness_InputReceipt": {
         "properties": {
           "accepted_at": {
@@ -5240,6 +5343,15 @@
           "channel_platform": {
             "type": "string"
           },
+          "chat_bindings": {
+            "items": {
+              "$ref": "#/components/schemas/astral_internal_domain_ChatRef"
+            },
+            "type": "array"
+          },
+          "chat_thread_id": {
+            "type": "string"
+          },
           "computer_id": {
             "type": "string"
           },
@@ -5262,6 +5374,15 @@
           "fork_entry_id": {
             "type": "string"
           },
+          "group_id": {
+            "type": "string"
+          },
+          "has_shared_chat_history": {
+            "type": "boolean"
+          },
+          "history_only": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -5269,6 +5390,9 @@
             "type": "boolean"
           },
           "model_unavailable_reason": {
+            "type": "string"
+          },
+          "owner_activity_at": {
             "type": "string"
           },
           "parent_session_id": {
@@ -5290,6 +5414,9 @@
             "type": "integer"
           },
           "run_id": {
+            "type": "string"
+          },
+          "schedule_id": {
             "type": "string"
           },
           "selection": {
@@ -5371,6 +5498,15 @@
           "channel_platform": {
             "type": "string"
           },
+          "chat_bindings": {
+            "items": {
+              "$ref": "#/components/schemas/astral_internal_domain_ChatRef"
+            },
+            "type": "array"
+          },
+          "chat_thread_id": {
+            "type": "string"
+          },
           "computer_id": {
             "type": "string"
           },
@@ -5399,8 +5535,17 @@
           "fork_entry_id": {
             "type": "string"
           },
+          "group_id": {
+            "type": "string"
+          },
+          "has_shared_chat_history": {
+            "type": "boolean"
+          },
           "head_id": {
             "type": "string"
+          },
+          "history_only": {
+            "type": "boolean"
           },
           "id": {
             "type": "string"
@@ -5415,6 +5560,9 @@
             "type": "boolean"
           },
           "model_unavailable_reason": {
+            "type": "string"
+          },
+          "owner_activity_at": {
             "type": "string"
           },
           "parent_session_id": {
@@ -5449,6 +5597,9 @@
           },
           "run_progress": {
             "$ref": "#/components/schemas/astral_internal_harness_RunProgress"
+          },
+          "schedule_id": {
+            "type": "string"
           },
           "selection": {
             "$ref": "#/components/schemas/astral_core_ModelSelection"
@@ -5623,6 +5774,12 @@
             },
             "type": "array"
           },
+          "session_groups": {
+            "items": {
+              "$ref": "#/components/schemas/astral_internal_domain_SessionGroup"
+            },
+            "type": "array"
+          },
           "sessions": {
             "items": {
               "$ref": "#/components/schemas/astral_internal_domain_Session"
@@ -5760,6 +5917,20 @@
         ],
         "type": "object"
       },
+      "astral_internal_httpapi_ChatLinkInput": {
+        "properties": {
+          "conversation_id": {
+            "type": "string"
+          },
+          "previous_session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "conversation_id"
+        ],
+        "type": "object"
+      },
       "astral_internal_httpapi_ChatRetentionRequest": {
         "properties": {
           "retention_days": {
@@ -5769,6 +5940,14 @@
         "required": [
           "retention_days"
         ],
+        "type": "object"
+      },
+      "astral_internal_httpapi_ChatSwitchInput": {
+        "properties": {
+          "target_id": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "astral_internal_httpapi_ClearInputs": {
@@ -6782,6 +6961,9 @@
           "agent_id": {
             "type": "string"
           },
+          "group_id": {
+            "type": "string"
+          },
           "title": {
             "type": "string"
           }
@@ -6796,6 +6978,9 @@
         "properties": {
           "archived": {
             "type": "boolean"
+          },
+          "group_id": {
+            "type": "string"
           },
           "pinned": {
             "type": "boolean"
@@ -10328,6 +10513,59 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/astral_internal_httpcontract_OK"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "desktop": []
+          },
+          {
+            "webSessionHTTP": []
+          },
+          {
+            "webSessionHTTPS": []
+          }
+        ],
+        "tags": [
+          "Channels"
+        ]
+      }
+    },
+    "/api/v1/bindings/{id}/avatar": {
+      "get": {
+        "description": "Returns a PNG thumbnail for the current binding, or 204 when unavailable.",
+        "operationId": "bindingAvatar",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
                 }
               }
             },
@@ -16160,6 +16398,116 @@
         ]
       }
     },
+    "/api/v1/session-groups": {
+      "post": {
+        "operationId": "saveSessionGroup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/astral_internal_harness_GroupInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_domain_SessionGroup"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "desktop": []
+          },
+          {
+            "webSessionHTTP": []
+          },
+          {
+            "webSessionHTTPS": []
+          }
+        ],
+        "tags": [
+          "Sessions"
+        ]
+      }
+    },
+    "/api/v1/session-groups/{id}": {
+      "delete": {
+        "operationId": "deleteSessionGroup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_OK"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "desktop": []
+          },
+          {
+            "webSessionHTTP": []
+          },
+          {
+            "webSessionHTTPS": []
+          }
+        ],
+        "tags": [
+          "Sessions"
+        ]
+      }
+    },
     "/api/v1/sessions": {
       "get": {
         "operationId": "listSessions",
@@ -16818,6 +17166,187 @@
         ],
         "tags": [
           "Sessions"
+        ]
+      }
+    },
+    "/api/v1/sessions/{id}/chats": {
+      "post": {
+        "operationId": "linkSessionChat",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/astral_internal_httpapi_ChatLinkInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_domain_Session"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "desktop": []
+          },
+          {
+            "webSessionHTTP": []
+          },
+          {
+            "webSessionHTTPS": []
+          }
+        ],
+        "tags": [
+          "Channels"
+        ]
+      }
+    },
+    "/api/v1/sessions/{id}/chats/switch": {
+      "post": {
+        "operationId": "switchSessionChats",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/astral_internal_httpapi_ChatSwitchInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_domain_Session"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "desktop": []
+          },
+          {
+            "webSessionHTTP": []
+          },
+          {
+            "webSessionHTTPS": []
+          }
+        ],
+        "tags": [
+          "Channels"
+        ]
+      }
+    },
+    "/api/v1/sessions/{id}/chats/{chat}/split": {
+      "post": {
+        "operationId": "splitSessionChat",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "chat",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_domain_Session"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/astral_internal_httpcontract_Error"
+                }
+              }
+            },
+            "description": "Operation error"
+          }
+        },
+        "security": [
+          {
+            "desktop": []
+          },
+          {
+            "webSessionHTTP": []
+          },
+          {
+            "webSessionHTTPS": []
+          }
+        ],
+        "tags": [
+          "Channels"
         ]
       }
     },

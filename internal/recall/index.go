@@ -368,7 +368,7 @@ func extract(e core.Entry) []block {
 				}
 				tc := part.ToolCall
 				rawArgs := string(tc.Arguments)
-				if tc.Name == "send_message" {
+				if domain.IsMessageTool(tc.Name) {
 					text := extractSendMessageText(tc.Arguments)
 					if text == "" {
 						text = rawArgs
@@ -597,7 +597,12 @@ func authorizeRecord(ctx context.Context, agentID string, session domain.Session
 	return persistence.CheckSessionAccess(ctx, session, ancestry)
 }
 
-func summary(record domain.Session, head string, activity int64) Session {
+func summary(record domain.Session, head string, activity int64, conversationID string) Session {
+	if len(record.ChatBindings) > 0 {
+		// There is no default chat. If a query selected one, show that one.
+		match, _ := record.ChatFor(conversationID)
+		record.ConversationID, record.ChannelPlatform = match.ConversationID, match.Platform
+	}
 	last := record.CreatedAt
 	if at := time.Unix(0, activity).UTC(); activity != 0 && at.After(last) {
 		last = at

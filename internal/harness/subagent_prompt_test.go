@@ -41,7 +41,7 @@ func TestSubagentCoordinationPromptsKeepRolesAndChannels(t *testing.T) {
 		}
 		wanted := []string{"Role: root", "Stay responsive to the user", "Delegate long, independent or parallel work proactively", "Use work_title only for directions worth resuming", "Never poll, sleep or ask others to wait", "end your run", "Reuse subagents through agent_control"}
 		if scoped {
-			wanted = []string{"Role: subagent", `Name: "资料核查"`, "Parent session: " + root.id, "Work for your direct parent", "Do not contact the user, call send_message or delegate further", "before substantial work", "2–3 tool calls", "report alongside your next call", "Text alone may end your run", "without awaiting acknowledgment", "bounded checks", "Then end your run", "Without a work_id, report discoveries to your parent", "Cite it in refs"}
+			wanted = []string{"Role: subagent", `Name: "资料核查"`, "Parent session: " + root.id, "Work for your direct parent", "Do not contact the user, use IM messaging tools or delegate further", "before substantial work", "2–3 tool calls", "report alongside your next call", "Text alone may end your run", "without awaiting acknowledgment", "bounded checks", "Then end your run", "Without a work_id, report discoveries to your parent", "Cite it in refs"}
 		}
 		for _, fragment := range wanted {
 			if !strings.Contains(text, fragment) {
@@ -87,7 +87,7 @@ func TestSubagentCoordinationPromptsKeepRolesAndChannels(t *testing.T) {
 		if strings.Contains(prompt, personaSeparator) {
 			t.Fatal("blank lines in fixed System instructions hide Host metadata")
 		}
-		for _, fragment := range []string{sessionIdentityHeading, "Only the root may spawn subagents or call send_message", "only for your own direct children", "without waking it", "run end or failure reactivates an idle parent", "Check the report for the actual outcome"} {
+		for _, fragment := range []string{sessionIdentityHeading, "Only the root may spawn subagents or use IM messaging tools", "only for your own direct children", "without waking it", "run end or failure reactivates an idle parent", "Check the report for the actual outcome"} {
 			if !strings.Contains(prompt, fragment) {
 				t.Errorf("shared System lost %q", fragment)
 			}

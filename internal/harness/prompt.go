@@ -21,7 +21,7 @@ const sessionIdentityHeading = "Current Astral Session identity:"
 const identityInstruction = `Use the latest Host message headed "` + sessionIdentityHeading + `" for your role, session ID and API targets, even when the shared system prompt names the root session.`
 const delegationHeading = identityInstruction + " Only the root may spawn subagents"
 const controlInstruction = ". Use agent_control only for your own direct children."
-const hostPromptHeading = delegationHeading + " or call send_message" + controlInstruction
+const hostPromptHeading = delegationHeading + " or use IM messaging tools" + controlInstruction
 
 const progressInstructions = `
 Subagent progress reports reach the parent without waking it. A natural run end or failure reactivates an idle parent. Check the report for the actual outcome.
@@ -81,6 +81,9 @@ type promptIdentity struct {
 }
 
 func systemPromptFor(record domain.Session) string {
+	if len(record.ChatBindings) > 0 {
+		return multiChatPrompt(record.ChatBindings)
+	}
 	if record.BindingID != "" {
 		// Keep the request's chat identity together with its selected tool schema.
 		// Preparation expands this reference with fresh metadata for that chat.
@@ -139,7 +142,15 @@ func (r *runtime) currentSystemPrompt(ctx context.Context, hostPrompt string, to
 	var identity promptIdentity
 	identity.Agent.ID, identity.Agent.Name = agent.ID, agent.Name
 	identity.Session.ID, identity.Session.Source = record.ID, record.Source
-	if hostInstructions, _, _ := strings.Cut(hostPrompt, personaSeparator); strings.Contains(hostInstructions, "\n"+imPromptHeading) {
+	hostInstructions, _, _ := strings.Cut(hostPrompt, personaSeparator)
+	switch {
+	case strings.Contains(hostInstructions, "\n"+multiIMHeading):
+		directory, err := r.connectedChats(ctx, hostPrompt)
+		if err != nil {
+			return "", err
+		}
+		hostPrompt = r.instructionsWithReply(multiIMInstructions) + personaSeparator + directory
+	case strings.Contains(hostInstructions, "\n"+imPromptHeading):
 		conversationID, err := promptConversationID(hostPrompt)
 		if err != nil {
 			return "", err
@@ -157,7 +168,7 @@ func (r *runtime) currentSystemPrompt(ctx context.Context, hostPrompt string, to
 			return "", domain.Forbidden("chat account belongs to another Bot")
 		}
 		hostPrompt = r.activeInstructions(true) + personaSeparator + messages.ChatContext(connection, conversation)
-	} else {
+	default:
 		hostPrompt = r.activeInstructions(false)
 	}
 	var graph string
@@ -174,21 +185,45 @@ func (r *runtime) currentSystemPrompt(ctx context.Context, hostPrompt string, to
 			hostPrompt += personaSeparator + instructions
 		}
 	}
+	if record.GroupID != "" {
+		group, err := r.service.SessionGroup(ctx, record)
+		if err != nil {
+			return "", err
+		}
+		if instructions := messages.GroupInstructions(group); instructions != "" {
+			if strings.TrimSpace(agent.Persona) == "" {
+				agent.Persona = instructions
+			} else {
+				agent.Persona += personaSeparator + instructions
+			}
+		}
+	}
 	return composeSystemPrompt(hostPrompt, agent.Persona, agent.IntelligentUIEnabled), nil
 }
 
 // Keep the identity marker even for a child with no delegation tools.
 // Core's frozen prompt is also used to distinguish main calls from summaries.
 func (r *runtime) activeInstructions(im bool) string {
+	if im {
+		return r.instructionsWithReply(imReplyInstructions)
+	}
+	return r.instructionsWithReply(webReplyInstructions)
+}
+
+func (r *runtime) instructionsWithReply(reply string) string {
 	// Keep the full standalone variants as constants on the request path.
 	computer := r.usesComputers() && !r.application.OmitComputerInstructions
 	delegation := r.usesSubagents()
 	channels := r.service.options.Services.Channels
 	if computer && r.service.options.DescribeComputer == nil && delegation && channels {
-		if im {
+		switch reply {
+		case imReplyInstructions:
 			return imSystemPrompt
+		case multiIMInstructions:
+			return multiIMSystemPrompt
+		default:
+			return webSystemPrompt
 		}
-		return webSystemPrompt
 	}
 	coordination := identityInstruction + "\n"
 	if delegation {
@@ -197,16 +232,15 @@ func (r *runtime) activeInstructions(im bool) string {
 			coordination = delegationHeading + controlInstruction + progressInstructions
 		}
 	}
-	environment, reply := environmentInstructions, webReplyInstructions
+	environment := environmentInstructions
 	if computer {
 		environment = computerInstructions
 		if r.service.options.DescribeComputer != nil {
 			environment = computerBasics + selectedEnvironmentInstructions + computerAPIInstructions
 		}
-		reply = webReplyInstructions + webFileInstructions
-	}
-	if im {
-		reply = imReplyInstructions
+		if reply == webReplyInstructions {
+			reply += webFileInstructions
+		}
 	}
 	return coordination + environment + reply
 }

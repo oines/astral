@@ -53,7 +53,7 @@ func TestBindingArchivedSessionRequiresExplicitRestore(t *testing.T) {
 	if err := p.Store.Get(p.Context, "sessions", before.ID, &after); err != nil {
 		t.Fatal(err)
 	}
-	if after.Archived || after.BindingID != binding.ID || after.ConversationID != conversation.ID || after.Title != conversation.Title || after.Revision != restored.Revision+1 {
+	if after.Archived || after.BindingID != binding.ID || after.ConversationID != conversation.ID || after.Title != restored.Title || after.TitleSource != domain.TitleManual || after.Revision != restored.Revision+1 {
 		t.Fatalf("binding did not attach the explicitly restored Session: %+v", after)
 	}
 	if err := p.Store.Version(p.Context, "sessions", before.ID, before.Revision, &previous); err != nil || !previous.Archived || previous.BindingID != "" {

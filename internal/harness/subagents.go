@@ -613,7 +613,7 @@ Continue your own useful work. When none remains, end your run and let completio
 
 const reportFindings = "Explain what you found, why it matters, and what remains uncertain. Include supporting evidence"
 
-const subagentCoordinationInstructions = `Work only for your direct parent. Your output goes to them automatically. Report in text. You do not need to produce Intelligent UI. Do not contact the user, call send_message or delegate further.
+const subagentCoordinationInstructions = `Work only for your direct parent. Your output goes to them automatically. Report in text. You do not need to produce Intelligent UI. Do not contact the user, use IM messaging tools or delegate further.
 
 Before substantial work, briefly state your approach. Report meaningful findings, milestones, blockers and changes of plan as you go, roughly every 2–3 tool steps when useful. Include progress with your next tool call if work remains. Text alone may end your run.
 
@@ -631,7 +631,7 @@ const rootWorkInstructions = ownOutcome + personaSeparator + `Delegate long, ind
 
 Use work_title only for directions worth resuming. For related branches, reuse or establish a shared goal and cite it in refs. In spawn_agent and agent_control, pair refs with work_title. If the connection becomes clear later, group the work then.` + personaSeparator + integrateFindings + personaSeparator + `Reuse subagents through agent_control. Keep working while you can. When only pending reports can help, end your run and let completion notifications bring you back. Never poll, sleep or ask others to wait just to stay active.`
 
-const childWorkInstructions = `Work for your direct parent. Report in text. Your output reaches them automatically. Do not contact the user, call send_message or delegate further.
+const childWorkInstructions = `Work for your direct parent. Report in text. Your output reaches them automatically. Do not contact the user, use IM messaging tools or delegate further.
 
 An assignment with a work_id is already recorded. Cite it in refs for lasting findings.
 
@@ -650,9 +650,9 @@ If blocked, say what remains and what you need. Then end your run.`
 func (r *runtime) coordination(parentID string) (int, string) {
 	if parentID != "" {
 		if r.usesWorkGraph() {
-			return 15, childWorkInstructions
+			return 17, childWorkInstructions
 		}
-		return 14, subagentCoordinationInstructions
+		return 16, subagentCoordinationInstructions
 	}
 	if r.usesSubagents() {
 		if r.usesWorkGraph() {

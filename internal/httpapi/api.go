@@ -69,20 +69,21 @@ type Preferences struct {
 	domain.Preferences
 }
 type Bootstrap struct {
-	WorkGraph   bool                         `json:"work_graph,omitempty"`
-	Auth        auth.View                    `json:"auth"`
-	Version     string                       `json:"version"`
-	PublicURL   string                       `json:"public_url"`
-	Network     NetworkSettings              `json:"network"`
-	Host        domain.HostInfo              `json:"host"`
-	Preferences Preferences                  `json:"preferences"`
-	Timezone    timezone.View                `json:"timezone"`
-	Onboarding  harness.Onboarding           `json:"onboarding"`
-	Agents      []domain.Agent               `json:"agents"`
-	Sessions    []domain.Session             `json:"sessions"`
-	Schedules   []domain.Schedule            `json:"schedules"`
-	Computers   []domain.OwnerComputerStatus `json:"computers"`
-	Models      []domain.ModelProfile        `json:"models"`
+	SessionGroups []domain.SessionGroup        `json:"session_groups,omitempty"`
+	WorkGraph     bool                         `json:"work_graph,omitempty"`
+	Auth          auth.View                    `json:"auth"`
+	Version       string                       `json:"version"`
+	PublicURL     string                       `json:"public_url"`
+	Network       NetworkSettings              `json:"network"`
+	Host          domain.HostInfo              `json:"host"`
+	Preferences   Preferences                  `json:"preferences"`
+	Timezone      timezone.View                `json:"timezone"`
+	Onboarding    harness.Onboarding           `json:"onboarding"`
+	Agents        []domain.Agent               `json:"agents"`
+	Sessions      []domain.Session             `json:"sessions"`
+	Schedules     []domain.Schedule            `json:"schedules"`
+	Computers     []domain.OwnerComputerStatus `json:"computers"`
+	Models        []domain.ModelProfile        `json:"models"`
 }
 type ProviderInput struct {
 	domain.Provider
@@ -99,6 +100,7 @@ type ConnectionInput struct {
 	Token *string `json:"token,omitempty"`
 }
 type SessionInput struct {
+	GroupID string `json:"group_id,omitempty"`
 	AgentID string `json:"agent_id"`
 	Title   string `json:"title"`
 }
@@ -107,6 +109,7 @@ type BotSessionInput struct {
 	Title   string `json:"title"`
 }
 type SessionPresentation struct {
+	GroupID  *string `json:"group_id,omitempty"`
 	Title    *string `json:"title,omitempty"`
 	Pinned   *bool   `json:"pinned,omitempty"`
 	Archived *bool   `json:"archived,omitempty"`
@@ -435,6 +438,9 @@ func (a *API) RegisterOverview(includeSchedules, includeComputers bool) {
 			return v, err
 		}
 		if v.Agents, err = readAll[domain.Agent](r.Context(), h.Store, "agents"); err != nil {
+			return v, err
+		}
+		if v.SessionGroups, err = readAll[domain.SessionGroup](r.Context(), h.Store, "session_groups"); err != nil {
 			return v, err
 		}
 		compact := r.URL.Query().Get("compact") == "true"
@@ -801,6 +807,8 @@ func (a *API) RegisterSearch() {
 }
 
 func (a *API) RegisterChannels() {
+	a.registerSessionChats()
+	a.registerChatAvatar()
 	h, c := a.Config.Harness, a.Config.Channels
 	route[channels.WeixinLoginInput, channels.WeixinLoginView](a, "POST", "/agents/{id}/weixin/login", "startWeixinLogin", "Channels", func(r *http.Request, input channels.WeixinLoginInput) (channels.WeixinLoginView, error) {
 		return c.StartWeixinLogin(r.Context(), r.PathValue("id"), input)
@@ -883,32 +891,42 @@ func (a *API) RegisterChannels() {
 	}, httpcontract.Parameter{Name: "session_id"})
 }
 func (a *API) sessionRoutes() {
+	a.registerSessionGroups()
 	h := a.Config.Harness
 	directoryRoute(a, "/sessions", "listSessions", "Sessions", func() uint64 { return h.DirectoryRevision() }, func(ctx context.Context) ([]harness.SessionSummary, error) { return h.Summaries(ctx) }, "sessions", "agents", "models", "providers", "im_inbox_pause", "bindings")
 	botRoute[httpcontract.Empty, []harness.SessionSummary](a, "GET", "/sessions", "listSessions", "Sessions", func(r *http.Request, _ httpcontract.Empty) ([]harness.SessionSummary, error) {
 		return h.BotSummaries(r.Context(), botID(r), "")
 	})
-	create := func(r *http.Request, agentID, title string) (harness.View, error) {
-		record, err := h.CreateSession(r.Context(), agentID, title)
+	create := func(r *http.Request, agentID, title, groupID string) (harness.View, error) {
+		record, err := h.CreateGroupedSession(r.Context(), agentID, title, groupID)
 		if err != nil {
 			return harness.View{}, err
 		}
 		return h.View(r.Context(), record.ID)
 	}
 	route[SessionInput, harness.View](a, "POST", "/sessions", "createSession", "Sessions", func(r *http.Request, input SessionInput) (harness.View, error) {
-		return create(r, input.AgentID, input.Title)
+		return create(r, input.AgentID, input.Title, input.GroupID)
 	})
 	botRoute[BotSessionInput, harness.View](a, "POST", "/sessions", "createSession", "Sessions", func(r *http.Request, input BotSessionInput) (harness.View, error) {
 		bot := botID(r)
 		if input.AgentID != "" && input.AgentID != bot {
 			return harness.View{}, domain.Forbidden("Session must belong to this Bot")
 		}
-		return create(r, bot, input.Title)
+		return create(r, bot, input.Title, "")
 	})
 	sessionRoute[httpcontract.Empty, harness.View](a, "GET", "/sessions/{id}", "getSession", "Sessions", func(r *http.Request, _ httpcontract.Empty) (harness.View, error) {
 		return h.View(r.Context(), r.PathValue("id"))
 	})
 	sessionRoute[SessionPresentation, httpcontract.OK](a, "PATCH", "/sessions/{id}", "updateSession", "Sessions", func(r *http.Request, input SessionPresentation) (httpcontract.OK, error) {
+		if input.GroupID != nil {
+			if botID(r) != "" {
+				return httpcontract.OK{}, domain.Forbidden("Only the Owner can organize sessions")
+			}
+			if input.Private != nil || input.Title != nil || input.Archived != nil {
+				return httpcontract.OK{}, domain.Invalid("Organize the session separately from other settings")
+			}
+			return httpcontract.OK{OK: true}, h.OrganizeSession(r.Context(), r.PathValue("id"), *input.GroupID, input.Pinned)
+		}
 		if botID(r) != "" && input.Private != nil {
 			return httpcontract.OK{}, domain.Forbidden("Session visibility is managed by the Owner")
 		}

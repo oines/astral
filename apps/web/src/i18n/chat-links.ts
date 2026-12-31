@@ -1,0 +1,28 @@
+export const chatLinksZh = {
+  replyMode: '回复方式', privateChat: '私聊', link: '绑定聊天', add: '添加聊天', manage: '管理聊天', switch: '切换会话', pick: '选择其他会话',
+  start: '开启新会话', current: '当前会话', history: '查看全部历史', move: '移至已有会话', split: '单独新开会话',
+  moveDetail: '改用所选会话的上下文', splitDetail: '只让这个聊天从空白上下文开始',
+  openSettings: '前往账号设置', connect: '连接平台', lookup: '接入新聊天', choose: '选择聊天', search: '搜索聊天或账号', sessionSearch: '搜索会话',
+  noMatch: '没有匹配的聊天', none: '没有可切换的会话', noPast: '还没有历史会话',
+  settings: '聊天设置', back: '返回', retry: '重试',
+  moveFrom: '原会话「{previous}」保留之前的消息。', share: '绑定后，Bot 会参考「{title}」中的历史和其他聊天来回复。请确认这些内容可以共用。',
+  splitHint: '「{name}」将继续接收消息，之前的记录留在「{title}」。其他聊天保持不变。',
+  switchHint: '当前绑定的 {count} 个聊天将改用「{title}」的上下文和分组指令。原会话保留在历史中。',
+  newHint: '当前绑定的 {count} 个聊天将一起切换到新会话。原会话保留在历史中。',
+  stopHint: '继续会停止相关会话中正在进行的工作。', stopStart: '停止并开启新会话',
+  stale: '聊天绑定已变更，请重新选择。', keepHistory: '聊天历史', code: '聊天 ID', topic: '话题 ID（可选）', verify: '查找聊天', identify: '绑定聊天',
+}
+export const chatLinksEn: typeof chatLinksZh = {
+  replyMode: 'Replies', privateChat: 'Private chat', link: 'Link chat', add: 'Add chat', manage: 'Manage chats', switch: 'Switch session', pick: 'Choose another session',
+  start: 'Start a new session', current: 'Current session', history: 'View all history', move: 'Move to an existing session', split: 'Start a separate session',
+  moveDetail: 'Use the selected session’s context', splitDetail: 'Start fresh for this chat only',
+  openSettings: 'Account settings', connect: 'Connect a chat platform', lookup: 'Connect another chat', choose: 'Choose a chat', search: 'Search chats and accounts', sessionSearch: 'Search sessions',
+  noMatch: 'No matching chats', none: 'No available sessions', noPast: 'No previous sessions yet',
+  settings: 'Chat settings', back: 'Back', retry: 'Retry',
+  moveFrom: 'Earlier messages will stay in “{previous}”.', share: 'The Bot can use earlier messages in “{title}” and other linked chats in its replies. Check for private information before linking.',
+  splitHint: '“{name}” will keep receiving messages. Earlier messages will stay in “{title}”. Other chats stay linked.',
+  switchHint: 'The {count} linked chats will use the context and group instructions of “{title}”. The previous session will remain in history.',
+  newHint: 'The {count} linked chats will start fresh. The current session will remain in history.',
+  stopHint: 'Continuing will stop work in progress in the affected sessions.', stopStart: 'Stop and start a new session',
+  stale: 'These chats have changed. Please select them again.', keepHistory: 'Chat history', code: 'Chat ID', topic: 'Topic ID (optional)', verify: 'Find chat', identify: 'Link chat',
+}

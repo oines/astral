@@ -181,7 +181,7 @@ func TestOwnerScheduleAuthenticationAndTargetValidation(t *testing.T) {
 	}
 }
 
-func TestOwnerBoundIMSessionRejectsRenameAndArchiveWithoutChangingPin(t *testing.T) {
+func TestOwnerBoundIMSessionAllowsRenameButRejectsArchive(t *testing.T) {
 	p := testkit.New(t, 0, func(context.Context, int, map[string]any) any { return testkit.Text("unused") })
 	_, server := apiFixture(t, p)
 	target := p.Session
@@ -192,18 +192,16 @@ func TestOwnerBoundIMSessionRejectsRenameAndArchiveWithoutChangingPin(t *testing
 	}
 	path := "/api/v1/sessions/" + target.ID
 	for _, input := range []any{
-		map[string]any{"title": "Renamed"}, map[string]any{"archived": true}, map[string]any{"archived": false},
-		map[string]any{"title": "Renamed", "pinned": true}, map[string]any{"archived": true, "pinned": true},
+		map[string]any{"archived": true}, map[string]any{"archived": false},
+		map[string]any{"archived": true, "pinned": true},
 	} {
 		scheduleOwnerCall(t, p, server, "PATCH", path, input, nil, http.StatusConflict)
 	}
 	if err := p.Store.Get(p.Context, "sessions", target.ID, &target); err != nil || target.Title != "Platform chat title" || target.Archived || target.Pinned {
 		t.Fatalf("rejected combined edit partially changed the IM Session: %+v %v", target, err)
 	}
-	// Pinning remains an Owner presentation operation, independent of the IM
-	// title/archive restrictions and absent from the Agent's Gateway schema.
-	scheduleOwnerCall(t, p, server, "PATCH", path, map[string]any{"pinned": true}, nil, http.StatusOK)
-	if err := p.Store.Get(p.Context, "sessions", target.ID, &target); err != nil || !target.Pinned || target.Title != "Platform chat title" {
-		t.Fatalf("Owner could not pin the IM Session: %+v %v", target, err)
+	scheduleOwnerCall(t, p, server, "PATCH", path, map[string]any{"title": "Renamed", "pinned": true}, nil, http.StatusOK)
+	if err := p.Store.Get(p.Context, "sessions", target.ID, &target); err != nil || target.Title != "Renamed" || target.TitleSource != domain.TitleManual || !target.Pinned {
+		t.Fatalf("owner rename and pin: %+v %v", target, err)
 	}
 }

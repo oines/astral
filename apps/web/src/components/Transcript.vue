@@ -185,7 +185,8 @@ function senderInfo(entry: Entry) {
   const sender = object(meta.sender)
   const name = [sender.name, sender.username, sender.id].find(value => typeof value === 'string' && value.trim())
   const platform = typeof meta.platform === 'string' && meta.platform.trim() ? platformLabel(meta.platform.trim(), locale.value) : ''
-  return [name, platform].filter(Boolean).join(' · ')
+  const chat = typeof meta.conversation_id === 'string' ? app.chatTitles?.[meta.conversation_id] : ''
+  return [name, platform, chat].filter(Boolean).join(' · ')
 }
 function imageDimensions(image: Content) {
   const metadata = object(image.metadata)

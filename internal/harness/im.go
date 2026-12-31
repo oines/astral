@@ -3,7 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
-	"reflect"
+	"slices"
 	"strings"
 
 	core "github.com/oines/astral-core"
@@ -29,11 +29,29 @@ type Messenger interface {
 	SendMessage(context.Context, string, string, string, MessageTarget, MessageArgs) ([]domain.Outbox, error)
 }
 
-type sendMessageTool struct{ runtime *runtime }
+// Multi-chat schemas are resolved on a binding change, not for every
+// received observation or tool call. Core pins these to one configuration.
+type imTools struct {
+	single core.ToolDefinition
+	multi  []imDestination
+}
+
+type imDestination struct {
+	chat       domain.ChatRef
+	definition core.ToolDefinition
+}
+
+type sendMessageTool struct {
+	runtime *runtime
+	channel *imDestination
+}
 
 func (t sendMessageTool) Definition() core.ToolDefinition {
-	if t.runtime != nil && t.runtime.messageTool.Name != "" {
-		return t.runtime.messageTool
+	if t.channel != nil {
+		return t.channel.definition
+	}
+	if t.runtime != nil && t.runtime.messageTools.single.Name != "" {
+		return t.runtime.messageTools.single
 	}
 	return DefaultMessageTool()
 }
@@ -46,30 +64,52 @@ func DefaultMessageTool() core.ToolDefinition {
 		Parameters:  json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"},"reply_to":{"type":"string"},"attachments":{"type":"array","items":{"type":"string","minLength":1}}},"required":["text"],"additionalProperties":false}`)}
 }
 
-func (r *runtime) messageToolFor(ctx context.Context, record domain.Session) (core.ToolDefinition, error) {
-	if record.BindingID == "" || r.service.IM == nil {
-		return DefaultMessageTool(), nil
+func (r *runtime) messageToolsFor(ctx context.Context, record domain.Session) (imTools, error) {
+	resolve := func(conversationID string) (core.ToolDefinition, error) {
+		if conversationID == "" || r.service.IM == nil {
+			return DefaultMessageTool(), nil
+		}
+		return r.service.IM.MessageTool(ctx, record.AgentID, conversationID)
 	}
-	return r.service.IM.MessageTool(ctx, record.AgentID, record.ConversationID)
+	if len(record.ChatBindings) == 0 {
+		def, err := resolve(record.ConversationID)
+		return imTools{single: def}, err
+	}
+	tools := imTools{multi: make([]imDestination, 0, len(record.ChatBindings))}
+	for _, chat := range record.ChatBindings {
+		def, err := resolve(chat.ConversationID)
+		if err != nil {
+			return imTools{}, err
+		}
+		def.Name = domain.MessageToolName(chat.ConversationID)
+		def.Description = "Destination conversation-id: " + string(encode(chat.ConversationID)) + ". " + def.Description
+		tools.multi = append(tools.multi, imDestination{chat: chat, definition: def})
+	}
+	return tools, nil
 }
 
 // Core registers immutable tool declarations and compaction policy. A stopped
 // binding change opens the same committed Session with its new configuration,
 // keeping the tool backend (including running Computer processes) and history.
 func (r *runtime) syncBindingConfig(ctx context.Context, record domain.Session) error {
-	definition, err := r.messageToolFor(ctx, record)
 	prompt := r.compactionPromptFor(record)
-	if err != nil || reflect.DeepEqual(definition, r.messageTool) && prompt == r.compactionPrompt {
+	if len(record.ChatBindings) > 0 && prompt == r.compactionPrompt &&
+		slices.EqualFunc(r.messageTools.multi, record.ChatBindings, func(tool imDestination, ref domain.ChatRef) bool { return tool.chat == ref }) {
+		return nil
+	}
+	definition, err := r.messageToolsFor(ctx, record)
+	if err != nil || len(definition.multi) == 0 && len(r.messageTools.multi) == 0 &&
+		sameToolDefinition(definition.single, r.messageTools.single) && prompt == r.compactionPrompt {
 		return err
 	}
 	if err = r.closeCoreForReopen(ctx, true); err != nil {
 		return err
 	}
 	r.imInspector = nil
-	previousTool, previousPrompt := r.messageTool, r.compactionPrompt
-	r.messageTool, r.compactionPrompt = definition, prompt
+	previousTool, previousPrompt := r.messageTools, r.compactionPrompt
+	r.messageTools, r.compactionPrompt = definition, prompt
 	if err = r.reopenCore(ctx, r.coreConfig(record)); err != nil {
-		r.messageTool, r.compactionPrompt = previousTool, previousPrompt
+		r.messageTools, r.compactionPrompt = previousTool, previousPrompt
 		return err
 	}
 	return nil
@@ -92,6 +132,15 @@ func (t sendMessageTool) Bind(ctx context.Context, inv core.Invocation) (json.Ra
 		return nil, err
 	}
 	target := MessageTarget{BindingID: record.BindingID, ConversationID: record.ConversationID}
+	if t.channel != nil {
+		chat, ok := record.ChatFor(t.channel.chat.ConversationID)
+		if !ok || len(record.ChatBindings) == 0 || chat.BindingID != t.channel.chat.BindingID || inv.Call.Name != t.channel.definition.Name {
+			return nil, notExecuted("chat_unbound", domain.Conflict("the destination changed before the message could be sent"))
+		}
+		target.BindingID, target.ConversationID = chat.BindingID, chat.ConversationID
+	} else if len(record.ChatBindings) > 0 {
+		return nil, notExecuted("chat_unbound", domain.Conflict("choose a specific chat tool for this Session"))
+	}
 	needsComputer := false
 	for _, attachment := range args.Attachments {
 		needsComputer = needsComputer || !strings.HasPrefix(attachment, "astral-file://")
@@ -136,17 +185,25 @@ func (t sendMessageTool) Execute(ctx context.Context, inv core.Invocation, _ fun
 			return core.ToolExecution{}, notExecuted("computer_unavailable", err)
 		}
 	}
+	var destination string
+	if t.channel != nil {
+		if target.ConversationID != t.channel.chat.ConversationID || inv.Call.Name != t.channel.definition.Name {
+			return core.ToolExecution{}, notExecuted("invalid_target", domain.Conflict("the send does not match its frozen destination"))
+		}
+		destination = target.ConversationID
+	}
 	receipts, err := r.service.IM.SendMessage(ctx, r.agentID, r.id, inv.ExecutionID, target, args)
-	return messageSendResult(receipts, err), nil
+	return messageSendResult(receipts, err, destination), nil
 }
 
-func messageSendResult(receipts []domain.Outbox, err error) core.ToolExecution {
+func messageSendResult(receipts []domain.Outbox, err error, destination string) core.ToolExecution {
 	sent := err == nil
 	result := struct {
-		Sent       *bool    `json:"sent"`
-		Error      string   `json:"error,omitempty"`
-		MessageIDs []string `json:"message_ids,omitempty"`
-	}{Sent: &sent}
+		Sent           *bool    `json:"sent"`
+		Error          string   `json:"error,omitempty"`
+		MessageIDs     []string `json:"message_ids,omitempty"`
+		ConversationID string   `json:"conversation_id,omitempty"`
+	}{Sent: &sent, ConversationID: destination}
 	for _, receipt := range receipts {
 		result.MessageIDs = append(result.MessageIDs, receipt.PlatformMessageIDs...)
 		if err != nil && (receipt.Status == "unknown" || receipt.Status == "dispatching" || receipt.Status == "pending") {
