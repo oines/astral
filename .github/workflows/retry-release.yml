@@ -1,4 +1,4 @@
-name: Retry release runner allocation
+name: Retry transient release failures
 
 on:
   workflow_run:
@@ -30,7 +30,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Retry only jobs that never acquired a hosted runner
+      - name: Check for runner allocation failures and interrupted artifact downloads
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/rolling-release-retry.mjs

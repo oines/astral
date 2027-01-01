@@ -182,6 +182,78 @@ test('valid download extracts the exact artifact and keeps GitHub authentication
   assert.deepEqual(await readdir(output), ['astral-linux-amd64'])
 })
 
+test('a dropped connection mid-body starts a fresh download against the original digest', async t => {
+  const f = await fixture(t)
+  const output = path.join(f.root, 'out')
+  const waits = [], urls = []
+  let redirects = 0
+  const request = async (url, options) => {
+    if (url.endsWith('/102/zip')) {
+      return globalThis.Response.redirect(`https://artifact-store.example.test/102?attempt=${++redirects}`)
+    }
+    if (url.includes('artifact-store.example.test')) {
+      urls.push(url)
+      assert.equal(options.headers?.Authorization, undefined)
+      if (urls.length === 1) return { status: 200, ok: true, body: (async function* () {
+        yield f.payloads.get(102).subarray(0, 32)
+        throw new TypeError('terminated', { cause: { code: 'UND_ERR_SOCKET' } })
+      })() }
+    }
+    return f.request(url, options)
+  }
+  const result = await downloadArtifact({
+    artifactID: 102, runID: 501, output, environment: f.environment, fetch: request,
+    sleep: async wait => {
+      waits.push(wait)
+      assert.deepEqual(await readdir(f.root), [], 'No extraction before verification')
+    },
+  })
+  assert.deepEqual(waits, [2000])
+  assert.deepEqual(urls, [1, 2].map(attempt => `https://artifact-store.example.test/102?attempt=${attempt}`))
+  assert.equal(f.requests.filter(item => item.url.endsWith('/artifacts/102')).length, 1)
+  assert.equal(result.digest, f.artifacts[1].digest)
+  assert.equal(await readFile(path.join(output, 'astral-linux-amd64'), 'utf8'), 'Fixture binary')
+})
+
+test('metadata, redirect and archive errors share a bounded retry budget', async t => {
+  const f = await fixture(t)
+  const waits = []
+  let metadata = 0, archive = 0
+  const request = async (url, options) => {
+    if (url.endsWith('/artifacts/102') && ++metadata === 1) return new globalThis.Response(null, { status: 429 })
+    if (url.endsWith('/zip') && ++archive === 1) return new globalThis.Response(null, { status: 503 })
+    if (url.includes('artifact-store.example.test')) throw new TypeError('terminated')
+    return f.request(url, options)
+  }
+  await assert.rejects(downloadArtifact({
+    artifactID: 102, runID: 501, environment: f.environment, output: path.join(f.root, 'out'),
+    fetch: request, sleep: wait => waits.push(wait),
+  }), /stopped after 4 attempt/)
+  assert.deepEqual(waits, [2000, 4000, 8000])
+  assert.equal(metadata, 2)
+  assert.equal(archive, 3)
+  assert.deepEqual(await readdir(f.root), [])
+})
+
+test('authorization, cancellation, unsafe redirects and corrupt data never trigger another download', async t => {
+  const f = await fixture(t)
+  for (const [response, expected] of [
+    ...[401, 403, 404].map(status => [() => new globalThis.Response(null, { status }), new RegExp(`HTTP ${status}`)]),
+    [() => { throw new globalThis.DOMException('cancelled', 'AbortError') }, /cancelled/],
+    [() => { throw new TypeError('fetch failed', { cause: { code: 'CERT_HAS_EXPIRED' } }) }, /fetch failed/],
+    [() => globalThis.Response.redirect('http://artifact-store.example.test/102'), /Unsafe artifact/],
+    [() => new globalThis.Response(Buffer.alloc(f.artifacts[1].size_in_bytes)), /immutable GitHub SHA256 digest/],
+    [() => new globalThis.Response(Buffer.alloc(f.artifacts[1].size_in_bytes + 1)), /exceeds/],
+  ]) {
+    await assert.rejects(downloadArtifact({
+      artifactID: 102, runID: 501, environment: f.environment, output: path.join(f.root, 'out'),
+      fetch: (url, options) => url.endsWith('/zip') ? response() : f.request(url, options),
+      sleep: () => assert.fail('Permanent failure retried'),
+    }), expected)
+  }
+  assert.deepEqual(await readdir(f.root), [])
+})
+
 test('artifact extraction rejects traversal, aliases, duplicate paths and symbolic links', async t => {
   for (const entries of [
     [{ name: '../escape', value: 'bad' }], [{ name: '/absolute', value: 'bad' }],

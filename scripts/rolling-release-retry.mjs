@@ -1,9 +1,33 @@
 import { appendFile, readFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isDirectInvocation } from './release-version.mjs'
+import { downloadRetryExhausted } from './rolling-release-inputs.mjs'
 
 const maxAttempts = 6
 const noRunner = /^The job was not acquired by Runner of type hosted even after multiple attempts\.?$/i
+// These downloads run before signing, notarization, tagging or publication.
+// A new job or a renamed step must opt in explicitly.
+const signedPrograms = 'Download the exact signed unified programs'
+const downloadSteps = new Map([
+  ['Sign unified Mac programs', 'Download the once-built unsigned distribution'],
+  ['Notarize unified Mac programs', signedPrograms],
+  ['Native signed Mac (x64)', signedPrograms],
+  ['Native signed Mac (arm64)', signedPrograms],
+  ['Native Desktop (win)', signedPrograms],
+  ['Native Desktop (linux)', signedPrograms],
+  ['Native program lifecycle (macos-15-intel)', signedPrograms],
+  ['Native program lifecycle (windows-2022)', signedPrograms],
+  ['Native program lifecycle (ubuntu-24.04)', signedPrograms],
+  ['Real container environment and in-place update', signedPrograms],
+  ['Promote the sealed release', 'Download the sealed bundle by its immutable ID'],
+])
+
+function failedOnlyDuringDownload(job) {
+  const download = downloadSteps.get(job.name)
+  if (!download || job.conclusion !== 'failure') return false
+  const failed = job.steps?.filter(step => !['success', 'skipped'].includes(step.conclusion))
+  return failed?.length === 1 && failed[0].conclusion === 'failure' && failed[0].name === download
+}
 
 export async function retryRelease({ run, repository, api }) {
   const { id, run_attempt: attempt } = run
@@ -19,19 +43,26 @@ export async function retryRelease({ run, repository, api }) {
   const failed = jobs.filter(job => !['success', 'skipped'].includes(job.conclusion))
   if (!failed.length) return 'No failed jobs to retry.'
 
-  // GitHub marks a scheduling failure as a cancelled job inside a failed run.
-  // A manual cancellation, a queue notice or an empty step list alone is insufficient.
+  // GitHub retries all failed jobs together. Each needs independent evidence.
   for (const job of failed) {
+    // GitHub can mark a scheduling failure as a cancelled, unassigned job.
+    const unassigned = !job.runner_id && !job.runner_name && job.steps?.length === 0
     if (job.status !== 'completed' || !['cancelled', 'failure'].includes(job.conclusion) ||
-        job.runner_id || job.runner_name || job.steps?.length !== 0) {
-      return `Stopped because job ${job.id} started or failed for a different reason.`
+        (!unassigned && !failedOnlyDuringDownload(job))) {
+      return `Stopped because job ${job.id} is not eligible for automatic recovery.`
     }
     const check = job.check_run_url?.match(/\/check-runs\/(\d+)$/)?.[1]
     if (!check) return `No check run for job ${job.id}.`
     const annotations = await api(`/check-runs/${check}/annotations?per_page=100`)
-    const errors = annotations.filter(item => item.annotation_level === 'failure')
-    if (!errors.length || !errors.every(item => noRunner.test(item.message))) {
-      return `No confirmed runner allocation failure for job ${job.id}.`
+    if (annotations.length >= 100) return `Cannot confirm all annotations for job ${job.id}.`
+    const errors = annotations.filter(item => item.annotation_level === 'failure').map(item => item.message)
+    if (unassigned) {
+      if (!errors.length || !errors.every(message => noRunner.test(message))) {
+        return `No confirmed runner allocation failure for job ${job.id}.`
+      }
+    } else if (!errors.includes(downloadRetryExhausted) ||
+        errors.some(message => message !== downloadRetryExhausted && message !== 'Process completed with exit code 1.')) {
+      return `No confirmed transient download failure for job ${job.id}.`
     }
   }
 

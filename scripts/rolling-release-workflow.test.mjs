@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import test from 'node:test'
 import { parse } from 'yaml'
+import { downloadRetryExhausted } from './rolling-release-inputs.mjs'
 import { retryRelease } from './rolling-release-retry.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -150,7 +151,7 @@ test('new release Actions are pinned and only credentialed Mac jobs access the s
   assert.notEqual(release.jobs.publish.environment, 'mac-signing')
 })
 
-test('runner recovery only watches completed main releases and runs the trusted controller', () => {
+test('release recovery only watches completed main releases and runs the trusted controller', () => {
   assert.deepEqual(retry.on, { workflow_run: { workflows: [release.name], types: ['completed'], branches: ['main'] } })
   assert.equal(retry.concurrency.group, 'astral-release-retry-${{ github.event.workflow_run.id }}')
   const job = retry.jobs.retry
@@ -171,6 +172,26 @@ const unassigned = {
   runner_id: 0, runner_name: '', steps: [], check_run_url: 'https://api.github.com/repos/oines/astral/check-runs/10',
 }
 const other = { ...unassigned, id: 11, name: 'Native Desktop (win)', check_run_url: 'https://api.github.com/repos/oines/astral/check-runs/11' }
+const exhausted = { annotation_level: 'failure', message: downloadRetryExhausted }
+const exitFailure = { annotation_level: 'failure', message: 'Process completed with exit code 1.' }
+
+function interruptedDownload(key, matrix = {}) {
+  const job = release.jobs[key]
+  const name = job.name.replace(/\$\{\{ matrix\.(\w+) \}\}/g, (_, field) => matrix[field])
+  const download = job.steps.find(step => step.run?.startsWith('node scripts/rolling-release-inputs.mjs download '))
+  assert.ok(download?.name && !download['continue-on-error'], name)
+  const beforeDownload = job.steps.slice(0, job.steps.indexOf(download))
+  assert.doesNotMatch(script({ steps: beforeDownload }), /mac-(credentials|signing|notarize)\.mjs|rolling-release-tag\.mjs|release-draft\.mjs/, name)
+  return {
+    ...unassigned, name, conclusion: 'failure', runner_id: 42, runner_name: 'runner',
+    steps: [
+      { name: 'Set up job', conclusion: 'success' },
+      { name: download.name, conclusion: 'failure' },
+      { name: 'Next step', conclusion: 'skipped' },
+      { name: 'Post checkout', conclusion: 'success' },
+    ],
+  }
+}
 
 async function retryRequests({ event, latest, jobs = [unassigned], annotations = [capacity, notice], otherAnnotations = [capacity] } = {}) {
   const repository = 'oines/astral'
@@ -195,6 +216,57 @@ test('one or several confirmed allocation failures request only failed jobs in t
   const expected = [['POST', '/actions/runs/116/rerun-failed-jobs']]
   assert.deepEqual(await retryRequests({ jobs: [{ conclusion: 'success' }, unassigned, { conclusion: 'skipped' }] }), expected)
   assert.deepEqual(await retryRequests({ jobs: [unassigned, other], event: { run_attempt: 5 } }), expected)
+})
+
+test('the release workflow can recover exhausted input downloads across all supported job matrices', async () => {
+  const expected = [['POST', '/actions/runs/116/rerun-failed-jobs']]
+  for (const key of ['mac-programs', 'mac-binaries-notary', 'mac', 'desktop', 'native', 'containers', 'publish']) {
+    const matrix = release.jobs[key].strategy?.matrix
+    for (const entry of matrix?.include ?? matrix?.os?.map(os => ({ os })) ?? [{}]) {
+      const job = interruptedDownload(key, entry)
+      assert.deepEqual(await retryRequests({ jobs: [job], annotations: [notice, exhausted, exitFailure] }), expected, job.name)
+    }
+  }
+  const notary = interruptedDownload('mac-binaries-notary')
+  const request = { jobs: [notary, other], annotations: [exhausted] }
+  assert.deepEqual(await retryRequests(request), expected)
+  assert.deepEqual(await retryRequests({ ...request, otherAnnotations: [exitFailure] }), [])
+  assert.deepEqual(await retryRequests({ ...request, event: { run_attempt: 6 } }), [])
+  assert.deepEqual(await retryRequests({ ...request, latest: { id: 117 } }), [])
+})
+
+test('download recovery needs the exact failure signal without other errors or incomplete evidence', async () => {
+  const jobs = [interruptedDownload('mac-binaries-notary')]
+  for (const annotations of [
+    [], [exitFailure], [capacity], [{ ...exhausted, annotation_level: 'notice' }],
+    [{ ...exhausted, message: 'terminated' }], [exhausted, { ...exitFailure, message: 'SHA256 mismatch' }],
+    [exhausted, ...Array(99).fill(notice)],
+  ]) {
+    assert.deepEqual(await retryRequests({ jobs, annotations }), [])
+  }
+  assert.deepEqual(await retryRequests({ jobs: [unassigned], annotations: [exhausted] }), [])
+})
+
+test('a download marker cannot authorize other jobs, cancellations, extra failures or later release steps', async () => {
+  const notary = interruptedDownload('mac-binaries-notary')
+  const promote = interruptedDownload('publish')
+  for (const job of [
+    { ...notary, name: 'Another Mac job' },
+    { ...notary, conclusion: 'cancelled' },
+    { ...notary, steps: promote.steps },
+    { ...notary, steps: [...notary.steps, { name: 'Cleanup', conclusion: 'failure' }] },
+    { ...notary, steps: [...notary.steps, { name: 'Cleanup', conclusion: 'cancelled' }] },
+  ]) {
+    assert.deepEqual(await retryRequests({ jobs: [job], annotations: [exhausted] }), [])
+  }
+  for (const key of ['mac-programs', 'mac-binaries-notary', 'publish']) {
+    const job = interruptedDownload(key)
+    const download = job.steps.find(step => step.conclusion === 'failure')
+    for (const step of release.jobs[key].steps.filter(step => step.name && step.name !== download.name)) {
+      const failed = { ...job, steps: [{ name: step.name, conclusion: 'failure' }] }
+      assert.deepEqual(await retryRequests({ jobs: [failed], annotations: [exhausted] }), [], step.name)
+    }
+  }
 })
 
 test('a queue notice, manual cancellation or any other failed job prevents automatic recovery', async () => {

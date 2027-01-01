@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
 import { execFile, execFileSync } from 'node:child_process'
-import { once } from 'node:events'
 import { createWriteStream } from 'node:fs'
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { pipeline } from 'node:stream/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { isDirectInvocation, repositoryRoot } from './release-version.mjs'
 import { releaseWorkflowPath, validateBuildMetadata } from './rolling-release-version.mjs'
@@ -93,46 +94,90 @@ async function emptyDestination(output) {
   }
 }
 
-export async function downloadArtifact({ artifactID, runID, output, expectedSHA, environment = process.env, fetch: request = globalThis.fetch, execute = executeAsync, platform = process.platform }) {
+export const downloadRetryExhausted = 'Astral artifact download exhausted transient retries.'
+class DownloadRetriesExhausted extends Error {}
+const retryDelays = [2_000, 4_000, 8_000]
+const networkErrors = new Set([
+  'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'EPIPE', 'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+])
+
+function transientReason(error) {
+  if (error.name === 'AbortError') return
+  if (error.name === 'TimeoutError') return 'timeout'
+  if ([408, 429, 500, 502, 503, 504].includes(error.status)) return `HTTP ${error.status}`
+  const code = error.cause?.code ?? error.code
+  if (networkErrors.has(code)) return code
+  // Node fetch can report an interrupted response body without a socket code.
+  if (!code && error instanceof TypeError && ['terminated', 'fetch failed'].includes(error.message)) return error.message
+}
+
+async function streamArchive(ctx, artifact, archive) {
+  let response = await ctx.api(`/actions/artifacts/${artifact.id}/zip`, true)
+  for (let count = 0; response.status >= 300 && response.status < 400; count++) {
+    await response.body?.cancel()
+    requireValue(count < 5, 'Too many artifact download redirects.')
+    const location = new URL(response.headers.get('location'))
+    requireValue(location.protocol === 'https:' && !location.username && !location.password && !location.hash, 'Unsafe artifact download redirect.')
+    // Credentials are deliberately sent only to the fixed GitHub API origin.
+    response = await ctx.request(location.href, { redirect: 'manual' })
+  }
+  requireValue(response.ok && response.body, `Artifact archive download failed (HTTP ${response.status}).`)
+  const hash = createHash('sha256')
+  let size = 0
+  await pipeline(response.body, async function* (chunks) {
+    for await (const chunk of chunks) {
+      size += chunk.length
+      requireValue(size <= artifact.size_in_bytes, 'Artifact archive exceeds its immutable declared size.')
+      hash.update(chunk)
+      yield chunk
+    }
+  }, createWriteStream(archive, { flags: 'wx', mode: 0o600 }))
+  requireValue(size === artifact.size_in_bytes && `sha256:${hash.digest('hex')}` === artifact.digest, 'Artifact archive does not match its immutable GitHub SHA256 digest and size.')
+}
+
+async function transferArtifact({ id, producer, expectedSHA, archive, environment, request, sleep }) {
+  const deadline = AbortSignal.timeout(15 * 60_000)
+  const ctx = context(environment, async (url, options) => {
+    const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline
+    const response = await request(url, { ...options, signal })
+    if (response.status >= 400) {
+      await response.body?.cancel()
+      throw Object.assign(new Error(`Artifact request failed (HTTP ${response.status}).`), { status: response.status })
+    }
+    return response
+  })
+
+  // Keep the original identity and digest. Each attempt obtains a fresh signed URL.
+  let artifact
+  for (let attempt = 0; ; attempt++) {
+    try {
+      deadline.throwIfAborted()
+      artifact ??= artifactIdentity(await ctx.api(`/actions/artifacts/${id}`), id, producer, expectedSHA)
+      await streamArchive(ctx, artifact, archive)
+      return artifact
+    } catch (error) {
+      const reason = transientReason(error)
+      if (!reason) throw error
+      const wait = retryDelays[attempt]
+      if (!wait || deadline.aborted) {
+        throw new DownloadRetriesExhausted(`Artifact ${id} transfer stopped after ${attempt + 1} attempt(s) (${reason}).`)
+      }
+      await rm(archive, { force: true })
+      console.warn(`Artifact ${id} download interrupted (${reason}). Retrying in ${wait / 1000}s.`)
+      await sleep(wait)
+    }
+  }
+}
+
+export async function downloadArtifact({ artifactID, runID, output, expectedSHA, environment = process.env, fetch: request = globalThis.fetch, execute = executeAsync, platform = process.platform, sleep = delay }) {
   const id = positive(artifactID, 'Artifact ID'), producer = positive(runID, 'Producer run ID')
   if (expectedSHA !== undefined) sourceSHA(expectedSHA)
-  const ctx = context(environment, request)
-  const artifact = artifactIdentity(await ctx.api(`/actions/artifacts/${id}`), id, producer, expectedSHA)
   const temporary = await mkdtemp(path.join(tmpdir(), 'astral-artifact-'))
   const archive = path.join(temporary, 'artifact.zip')
   let createdOutput = false
   try {
-    let response = await ctx.api(`/actions/artifacts/${id}/zip`, true)
-    for (let count = 0; response.status >= 300 && response.status < 400; count++) {
-      requireValue(count < 5, 'Too many artifact download redirects.')
-      const location = new URL(response.headers.get('location'))
-      requireValue(location.protocol === 'https:' && !location.username && !location.password && !location.hash, 'Unsafe artifact download redirect.')
-      // Credentials are deliberately sent only to the fixed GitHub API origin.
-      response = await request(location.href, { redirect: 'manual', signal: AbortSignal.timeout(15 * 60_000) })
-    }
-    requireValue(response.ok && response.body, `Artifact archive download failed (HTTP ${response.status}).`)
-    const stream = createWriteStream(archive, { flags: 'wx', mode: 0o600 })
-    const closed = new Promise((resolve, reject) => {
-      stream.once('close', resolve)
-      stream.once('error', reject)
-    })
-    let size = 0
-    const hash = createHash('sha256')
-    try {
-      for await (const chunk of response.body) {
-        size += chunk.length
-        requireValue(size <= artifact.size_in_bytes, 'Artifact archive exceeds its immutable declared size.')
-        hash.update(chunk)
-        if (!stream.write(chunk)) await once(stream, 'drain')
-      }
-      stream.end()
-      await closed
-    } catch (error) {
-      stream.destroy()
-      await closed.catch(() => {})
-      throw error
-    }
-    requireValue(size === artifact.size_in_bytes && `sha256:${hash.digest('hex')}` === artifact.digest, 'Artifact archive does not match its immutable GitHub SHA256 digest and size.')
+    const artifact = await transferArtifact({ id, producer, expectedSHA, archive, environment, request, sleep })
     safeEntries(await inspectArchive(archive, platform, execute))
     createdOutput = await emptyDestination(output)
     if (platform === 'win32') await execute('pwsh', ['-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath $env:ASTRAL_ARCHIVE_ZIP -DestinationPath $env:ASTRAL_ARCHIVE_OUTPUT"], { timeout: 15 * 60_000, stdio: 'pipe', env: { ...process.env, ASTRAL_ARCHIVE_ZIP: archive, ASTRAL_ARCHIVE_OUTPUT: path.resolve(output) } })
@@ -237,4 +282,10 @@ async function main() {
   } else throw new Error('Usage: rolling-release-inputs.mjs resolve --output-dir DIR | download --artifact-id ID --run-id RUN [--source-sha SHA] --output DIR')
 }
 function environmentRunID() { return process.env.ASTRAL_BUILD_RUN_ID }
-if (await isDirectInvocation(import.meta.url)) main().catch(error => { console.error(error.message); process.exitCode = 1 })
+if (await isDirectInvocation(import.meta.url)) main().catch(error => {
+  console.error(error.message)
+  if (process.argv[2] === 'download' && error instanceof DownloadRetriesExhausted) {
+    console.error(`::error::${downloadRetryExhausted}`)
+  }
+  process.exitCode = 1
+})
