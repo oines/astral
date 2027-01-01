@@ -1,5 +1,5 @@
 /* eslint-disable vue/one-component-per-file -- Shared controls are isolated SSR test stubs. */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createSSRApp, defineComponent, getCurrentInstance, h, nextTick, reactive } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import SchedulesPage from './SchedulesPage.vue'
@@ -49,6 +49,8 @@ async function render() {
   return renderToString(app)
 }
 beforeEach(() => {
+  // The delivered task is in October 2026 and both one-time inputs are in 2027.
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-01T00:00:00Z') })
   fixture.setup = undefined
   fixture.app = reactive({ ...fixture.app })
   fixture.route = reactive({ path: '/schedules', query: {} })
@@ -62,6 +64,7 @@ beforeEach(() => {
   fixture.app.sessions = [{ id: 'session', agent_id: 'bot', title: 'My conversation', archived: false }]
   vi.clearAllMocks()
 })
+afterEach(() => { vi.useRealTimers() })
 describe('shared Gateway and UI schedules', () => {
   it('opens the requested Bot’s full task list without creating or opening an editor', async () => {
     fixture.route.query = { agent: 'other-bot' }

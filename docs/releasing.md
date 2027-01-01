@@ -44,9 +44,14 @@ Publication remains serialized and compares numeric versions, so an older comple
 
 Before tag creation, you can restart **Rolling Release** on `main` with the `build_run_id` of the latest manual **Prepare Release** run on `main`. That preparation must have succeeded. Historical push-triggered builds are ineligible even when you supply their IDs. After tag creation, use **Re-run failed jobs** in the original **Rolling Release** run to preserve the sealed artifacts.
 
-When GitHub cannot assign a hosted runner, `retry-release.yml` requests **Re-run failed jobs** in the same Rolling Release run. GitHub resumes the affected jobs and their dependents, preserving successful results. This also covers a missing Mac during public update verification after publication.
+If an artifact download is interrupted, the downloader waits 2, 4 and 8 seconds between attempts, with a shared 15-minute deadline. Each retry discards partial bytes and requests a fresh URL for the same artifact ID. The original producer, size and SHA256 checks still apply. Authentication errors, unsafe redirects and invalid artifacts stop immediately.
 
-Recovery applies only to the latest failed run on `main`. Every unsuccessful job must have no assigned runner, no executed steps and an explicit GitHub runner acquisition failure. A manual cancellation, a job that started, or a newer release request stops recovery. The limit is six total attempts per run, including manual retries. The recovery workflow can read check annotations and request Actions retries. It has no signing credentials or permission to write repository contents.
+For the latest failed **Rolling Release** on `main`, `retry-release.yml` automatically requests **Re-run failed jobs** when every unsuccessful job meets one of these conditions.
+
+- GitHub explicitly reported that it could not assign a hosted runner. The job had no runner and executed no steps.
+- A direct download of the unsigned distribution, signed programs or sealed bundle exhausted its transient retries. The downloader must report this explicitly, and the download must be the only failed step in the job, before signing, notarization, tagging or publication.
+
+GitHub resumes failed jobs and their dependents in the original run, preserving successful results. Manual cancellation, any other failure or a newer release run stops recovery. The limit is six total attempts per run, including manual retries. The recovery workflow can read check annotations and request Actions retries. It has no signing credentials or permission to write repository contents.
 
 A failed required stage blocks publication and retains its stage-specific diagnostics. For Apple delays, preserve the original submitted archive or DMG together with its receipt and SHA256; use the explicit same-ID resume command described in [Apple signing](apple-signing.md#checking-a-delayed-submission). Restarting a packaging job is a rebuild, not proof that it resumed the old Apple input.
 
